@@ -1,0 +1,57 @@
+{
+ "claim": "Whole three-card DFly2.1 draft step: replace 16-byte 3-value exchange cells by 64-byte lines holding 15 values + one check word over all 60 bytes and the tag (same arithmetic as split core/hy41_line.hpp, 4 lanes per line, wave-lockstep validation with 0.2 s timeout); 20% fewer exchange bytes/stores, old cell kernels kept as baseline arm sw.lines.",
+ "baseline_us": 3255,
+ "forecast_us": 3190,
+ "inputs": [
+  {
+   "value": 3255.4,
+   "label": "MEASURED",
+   "source": "draft/work/cards/whole10.log arm best6+tail3 case0 pos1 median 3255.4 us (long 3975.5)"
+  },
+  {
+   "value": 496.8,
+   "label": "MEASURED",
+   "source": "whole10 COST short card0: ar 13 launches total 496.8 us (10 big sums n=21504 + 3 tail low sums n=128)"
+  },
+  {
+   "value": 5736,
+   "label": "DERIVED",
+   "source": "n=21504 floats: 1434 lines x 4 lanes (5736 x 16 B stores per peer) vs 7168 cells x 16 B; lines 91,776 B/peer vs cells 114,688 B/peer (-20%)"
+  },
+  {
+   "value": 65,
+   "label": "ESTIMATE",
+   "source": "13% of measured 496.8 us ar exchange (conservative vs 20% payload/store reduction; spin/latency terms stay)"
+  }
+ ],
+ "iron_rule": [
+  [
+   "inspect",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "all"
+  ]
+ ],
+ "refuted_if": "best6+tail3+lines is not at least 35 us faster than best6+tail3 at pos1 or pos2048 in the same load, or any checked tokens/conf/cards differ from reference, or stored-row verifier fails limits 2e-5/5e-5",
+ "impact": {
+  "rows": 7,
+  "parts": [
+   {
+    "op": "draft_exchange",
+    "layers": 13,
+    "delta_us": 5
+   }
+  ],
+  "step_us_saved": 65
+ },
+ "checks": {
+  "correct": "tests/test_hy41_draft_ex_emu.cpp line sum n=128/21504 3 cards scaled/plain exact card-order bits and relL2 <=1e-6 vs double; sender packs valid lines matching partials; wrong-tag and one-word torn line rejected with status 1 and zeroed failed lines; pick 1/158 tie-to-lower-id and failure token 0; cell baseline still exact; emustep13 two consecutive whole 3-card steps 4 arms equal after every launch PASS; program14 PASS; stored-row limits unchanged 2e-5/5e-5",
+  "addresses": "tests/test_hy41_draft_addr.cpp 15 arms incl cell and line exchange both cases x 3 cards x stamped/plain PASS 37458 launches / 158646 addresses (work/addrcheck17.log); 64B/16B alignment and inbox extents checked; negatives rejected"
+ },
+ "cpu_check": {
+  "log": "draft/work/gpu-cpu.log"
+ }
+}

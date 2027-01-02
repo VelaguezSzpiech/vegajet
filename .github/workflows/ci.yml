@@ -77,6 +77,13 @@ jobs:
           clang-offload-bundler --version || /usr/lib/llvm-21/bin/clang-offload-bundler --version
       - name: Configure (upstream clang, no ROCm)
         run: cmake --preset hsaco-upstream-${{ matrix.arch }}
+      - name: EQ2 real-code-object numerical qualification (CPU only)
+        if: matrix.arch == 'gfx906'
+        env:
+          PYTHON: /usr/bin/python3
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-numpy python3-msgpack
+          bash tools/qualify_eq2_irongate.sh
       - name: Compile .hsaco code objects (blocking, explicit kernel list)
         run: cmake --build --preset hsaco-upstream-${{ matrix.arch }} --target hsaco_upstream
       - name: Audit against the pinned baseline (blocking, no new spill/VGPR/ISA finding)

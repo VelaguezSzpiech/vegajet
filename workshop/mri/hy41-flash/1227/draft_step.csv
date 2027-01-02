@@ -1,0 +1,2449 @@
+text,launch,kernel,card,us_with_stamp
+code drafts,0,empty,0,1.44
+code drafts,1,vj_hy41_draft_start@39,0,8.48
+code drafts,2,vj_hy41_draft_q8w16_1@48,0,29.28
+code drafts,3,vj_hy41_draft_fuse@36,0,24.0
+code drafts,4,vj_hy41_draft_normv@3,0,7.52
+code drafts,5,vj_hy41_draft_q8w8_3v3072@69,0,25.92
+code drafts,6,vj_hy41_draft_qa_append@6,0,5.28
+code drafts,7,vj_hy41_draft_q8w8_3v1024@44,0,10.24
+code drafts,8,vj_hy41_draft_q_r3@352,0,12.48
+code drafts,9,vj_hy41_draft_score_r3@33,0,8.0
+code drafts,10,vj_hy41_draft_softmax_r3@33,0,6.08
+code drafts,11,vj_hy41_draft_sum4_r3@352,0,8.0
+code drafts,12,vj_hy41_draft_value_r3@176,0,12.48
+code drafts,13,vj_hy41_draft_q8w8_3v2816@48,0,17.12
+code drafts,14,vj_hy41_draft_site@2,0,36.64
+code drafts,15,vj_hy41_draft_q8w8_3v3072@96,0,27.68
+code drafts,16,vj_hy41_draft_silu@36,0,3.04
+code drafts,17,vj_hy41_draft_q8w8_3v3072@48,0,17.12
+code drafts,18,vj_hy41_draft_site@2,0,23.68
+code drafts,19,vj_hy41_draft_q8w8_3v3072@69,0,25.76
+code drafts,20,vj_hy41_draft_qa_append@6,0,5.44
+code drafts,21,vj_hy41_draft_q8w8_3v1024@44,0,9.28
+code drafts,22,vj_hy41_draft_q_r3@352,0,10.24
+code drafts,23,vj_hy41_draft_score_r3@33,0,7.84
+code drafts,24,vj_hy41_draft_softmax_r3@33,0,5.92
+code drafts,25,vj_hy41_draft_sum4_r3@352,0,7.84
+code drafts,26,vj_hy41_draft_value_r3@176,0,12.48
+code drafts,27,vj_hy41_draft_q8w8_3v2816@48,0,15.84
+code drafts,28,vj_hy41_draft_site@2,0,23.84
+code drafts,29,vj_hy41_draft_q8w8_3v3072@96,0,27.68
+code drafts,30,vj_hy41_draft_silu@36,0,3.04
+code drafts,31,vj_hy41_draft_q8w8_3v3072@48,0,17.6
+code drafts,32,vj_hy41_draft_site@2,0,22.72
+code drafts,33,vj_hy41_draft_q8w8_3v3072@69,0,25.92
+code drafts,34,vj_hy41_draft_qa_append@6,0,5.6
+code drafts,35,vj_hy41_draft_q8w8_3v1024@44,0,9.12
+code drafts,36,vj_hy41_draft_q_r3@352,0,11.2
+code drafts,37,vj_hy41_draft_score_r3@33,0,8.0
+code drafts,38,vj_hy41_draft_softmax_r3@33,0,5.92
+code drafts,39,vj_hy41_draft_sum4_r3@352,0,7.84
+code drafts,40,vj_hy41_draft_value_r3@176,0,12.32
+code drafts,41,vj_hy41_draft_q8w8_3v2816@48,0,16.16
+code drafts,42,vj_hy41_draft_site@2,0,23.52
+code drafts,43,vj_hy41_draft_q8w8_3v3072@96,0,28.0
+code drafts,44,vj_hy41_draft_silu@36,0,3.04
+code drafts,45,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+code drafts,46,vj_hy41_draft_site@2,0,22.24
+code drafts,47,vj_hy41_draft_q8w8_3v3072@69,0,26.24
+code drafts,48,vj_hy41_draft_qa_append@6,0,5.44
+code drafts,49,vj_hy41_draft_q8w8_3v1024@44,0,8.8
+code drafts,50,vj_hy41_draft_q_r3@352,0,11.2
+code drafts,51,vj_hy41_draft_score_r3@33,0,8.0
+code drafts,52,vj_hy41_draft_softmax_r3@33,0,5.6
+code drafts,53,vj_hy41_draft_sum4_r3@352,0,8.0
+code drafts,54,vj_hy41_draft_value_r3@176,0,12.48
+code drafts,55,vj_hy41_draft_q8w8_3v2816@48,0,15.84
+code drafts,56,vj_hy41_draft_site@2,0,21.76
+code drafts,57,vj_hy41_draft_q8w8_3v3072@96,0,28.0
+code drafts,58,vj_hy41_draft_silu@36,0,3.04
+code drafts,59,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+code drafts,60,vj_hy41_draft_site@2,0,22.24
+code drafts,61,vj_hy41_draft_q8w8_3v3072@69,0,25.6
+code drafts,62,vj_hy41_draft_qa_append@6,0,5.44
+code drafts,63,vj_hy41_draft_q8w8_3v1024@44,0,8.96
+code drafts,64,vj_hy41_draft_q_r3@352,0,10.88
+code drafts,65,vj_hy41_draft_score_r3@33,0,7.84
+code drafts,66,vj_hy41_draft_softmax_r3@33,0,5.6
+code drafts,67,vj_hy41_draft_sum4_r3@352,0,7.84
+code drafts,68,vj_hy41_draft_value_r3@176,0,12.16
+code drafts,69,vj_hy41_draft_q8w8_3v2816@48,0,16.32
+code drafts,70,vj_hy41_draft_site@2,0,22.56
+code drafts,71,vj_hy41_draft_q8w8_3v3072@96,0,27.52
+code drafts,72,vj_hy41_draft_silu@36,0,3.04
+code drafts,73,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+code drafts,74,vj_hy41_draft_site@2,0,21.44
+code drafts,75,vj_hy41_draft_normSv@3,0,5.6
+code drafts,76,vj_hy41_draft_hs_rows3@630,0,154.4
+code drafts,77,vj_hy41_draft_q8w16_1@32,0,22.24
+code drafts,78,vj_hy41_draft_silu@4,0,2.88
+code drafts,79,vj_hy41_draft_q8w8_1@2,0,7.84
+code drafts,80,vj_hy41_draft_ar_cell@1,0,9.6
+code drafts,81,vj_hy41_draft_bound_wide@159,0,26.56
+code drafts,82,vj_hy41_draft_hs_pick@60,0,11.36
+code drafts,83,vj_hy41_draft_pick_cell@1,0,13.12
+code drafts,84,vj_hy41_draft_embed@12,0,3.84
+code drafts,85,vj_hy41_draft_normv@1,0,7.36
+code drafts,86,vj_hy41_draft_q8w16_s@32,0,23.84
+code drafts,87,vj_hy41_draft_silu@4,0,3.2
+code drafts,88,vj_hy41_draft_q8w8_1@2,0,8.0
+code drafts,89,vj_hy41_draft_ar_cell_s@1,0,9.28
+code drafts,90,vj_hy41_draft_bound_wide@159,0,21.28
+code drafts,91,vj_hy41_draft_hs_pick_s@60,0,11.68
+code drafts,92,vj_hy41_draft_pick_cell_s@1,0,13.92
+code drafts,93,vj_hy41_draft_embed@12,0,4.0
+code drafts,94,vj_hy41_draft_normv@1,0,7.2
+code drafts,95,vj_hy41_draft_q8w16_s@32,0,23.04
+code drafts,96,vj_hy41_draft_silu@4,0,3.36
+code drafts,97,vj_hy41_draft_q8w8_1@2,0,8.0
+code drafts,98,vj_hy41_draft_ar_cell_s@1,0,7.68
+code drafts,99,vj_hy41_draft_bound_wide@159,0,20.96
+code drafts,100,vj_hy41_draft_hs_pick_s@60,0,10.56
+code drafts,101,vj_hy41_draft_pick_cell_s@1,0,13.12
+code drafts,0,empty,1,1.6
+code drafts,1,vj_hy41_draft_start@39,1,8.16
+code drafts,2,vj_hy41_draft_q8w16_1@48,1,29.44
+code drafts,3,vj_hy41_draft_fuse@36,1,28.32
+code drafts,4,vj_hy41_draft_normv@3,1,7.68
+code drafts,5,vj_hy41_draft_q8w8_3v3072@69,1,26.56
+code drafts,6,vj_hy41_draft_qa_append@6,1,5.28
+code drafts,7,vj_hy41_draft_q8w8_3v1024@44,1,10.72
+code drafts,8,vj_hy41_draft_q_r3@352,1,11.68
+code drafts,9,vj_hy41_draft_score_r3@33,1,8.16
+code drafts,10,vj_hy41_draft_softmax_r3@33,1,6.08
+code drafts,11,vj_hy41_draft_sum4_r3@352,1,8.0
+code drafts,12,vj_hy41_draft_value_r3@176,1,12.64
+code drafts,13,vj_hy41_draft_q8w8_3v2816@48,1,17.12
+code drafts,14,vj_hy41_draft_site@2,1,27.84
+code drafts,15,vj_hy41_draft_q8w8_3v3072@96,1,27.52
+code drafts,16,vj_hy41_draft_silu@36,1,3.04
+code drafts,17,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+code drafts,18,vj_hy41_draft_site@2,1,22.56
+code drafts,19,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+code drafts,20,vj_hy41_draft_qa_append@6,1,5.12
+code drafts,21,vj_hy41_draft_q8w8_3v1024@44,1,9.76
+code drafts,22,vj_hy41_draft_q_r3@352,1,11.36
+code drafts,23,vj_hy41_draft_score_r3@33,1,8.0
+code drafts,24,vj_hy41_draft_softmax_r3@33,1,5.92
+code drafts,25,vj_hy41_draft_sum4_r3@352,1,7.84
+code drafts,26,vj_hy41_draft_value_r3@176,1,12.48
+code drafts,27,vj_hy41_draft_q8w8_3v2816@48,1,16.0
+code drafts,28,vj_hy41_draft_site@2,1,23.36
+code drafts,29,vj_hy41_draft_q8w8_3v3072@96,1,27.84
+code drafts,30,vj_hy41_draft_silu@36,1,3.04
+code drafts,31,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+code drafts,32,vj_hy41_draft_site@2,1,22.56
+code drafts,33,vj_hy41_draft_q8w8_3v3072@69,1,26.72
+code drafts,34,vj_hy41_draft_qa_append@6,1,5.28
+code drafts,35,vj_hy41_draft_q8w8_3v1024@44,1,8.64
+code drafts,36,vj_hy41_draft_q_r3@352,1,11.68
+code drafts,37,vj_hy41_draft_score_r3@33,1,7.68
+code drafts,38,vj_hy41_draft_softmax_r3@33,1,5.92
+code drafts,39,vj_hy41_draft_sum4_r3@352,1,7.84
+code drafts,40,vj_hy41_draft_value_r3@176,1,12.32
+code drafts,41,vj_hy41_draft_q8w8_3v2816@48,1,16.32
+code drafts,42,vj_hy41_draft_site@2,1,23.04
+code drafts,43,vj_hy41_draft_q8w8_3v3072@96,1,28.16
+code drafts,44,vj_hy41_draft_silu@36,1,2.88
+code drafts,45,vj_hy41_draft_q8w8_3v3072@48,1,17.28
+code drafts,46,vj_hy41_draft_site@2,1,22.4
+code drafts,47,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+code drafts,48,vj_hy41_draft_qa_append@6,1,5.12
+code drafts,49,vj_hy41_draft_q8w8_3v1024@44,1,8.8
+code drafts,50,vj_hy41_draft_q_r3@352,1,10.72
+code drafts,51,vj_hy41_draft_score_r3@33,1,7.84
+code drafts,52,vj_hy41_draft_softmax_r3@33,1,5.6
+code drafts,53,vj_hy41_draft_sum4_r3@352,1,7.84
+code drafts,54,vj_hy41_draft_value_r3@176,1,12.32
+code drafts,55,vj_hy41_draft_q8w8_3v2816@48,1,16.0
+code drafts,56,vj_hy41_draft_site@2,1,23.36
+code drafts,57,vj_hy41_draft_q8w8_3v3072@96,1,27.84
+code drafts,58,vj_hy41_draft_silu@36,1,3.04
+code drafts,59,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+code drafts,60,vj_hy41_draft_site@2,1,22.4
+code drafts,61,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+code drafts,62,vj_hy41_draft_qa_append@6,1,5.12
+code drafts,63,vj_hy41_draft_q8w8_3v1024@44,1,8.48
+code drafts,64,vj_hy41_draft_q_r3@352,1,11.36
+code drafts,65,vj_hy41_draft_score_r3@33,1,7.68
+code drafts,66,vj_hy41_draft_softmax_r3@33,1,5.6
+code drafts,67,vj_hy41_draft_sum4_r3@352,1,7.68
+code drafts,68,vj_hy41_draft_value_r3@176,1,12.64
+code drafts,69,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+code drafts,70,vj_hy41_draft_site@2,1,23.04
+code drafts,71,vj_hy41_draft_q8w8_3v3072@96,1,27.84
+code drafts,72,vj_hy41_draft_silu@36,1,3.04
+code drafts,73,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+code drafts,74,vj_hy41_draft_site@2,1,21.44
+code drafts,75,vj_hy41_draft_normSv@3,1,5.6
+code drafts,76,vj_hy41_draft_hs_rows3@629,1,154.4
+code drafts,77,vj_hy41_draft_q8w16_1@32,1,22.24
+code drafts,78,vj_hy41_draft_silu@4,1,2.88
+code drafts,79,vj_hy41_draft_q8w8_1@2,1,8.0
+code drafts,80,vj_hy41_draft_ar_cell@1,1,8.96
+code drafts,81,vj_hy41_draft_bound_wide@159,1,24.0
+code drafts,82,vj_hy41_draft_hs_pick@60,1,11.2
+code drafts,83,vj_hy41_draft_pick_cell@1,1,16.64
+code drafts,84,vj_hy41_draft_embed@12,1,4.0
+code drafts,85,vj_hy41_draft_normv@1,1,7.36
+code drafts,86,vj_hy41_draft_q8w16_s@32,1,23.84
+code drafts,87,vj_hy41_draft_silu@4,1,3.2
+code drafts,88,vj_hy41_draft_q8w8_1@2,1,8.0
+code drafts,89,vj_hy41_draft_ar_cell_s@1,1,8.48
+code drafts,90,vj_hy41_draft_bound_wide@159,1,21.44
+code drafts,91,vj_hy41_draft_hs_pick_s@60,1,11.68
+code drafts,92,vj_hy41_draft_pick_cell_s@1,1,13.6
+code drafts,93,vj_hy41_draft_embed@12,1,4.0
+code drafts,94,vj_hy41_draft_normv@1,1,7.2
+code drafts,95,vj_hy41_draft_q8w16_s@32,1,22.88
+code drafts,96,vj_hy41_draft_silu@4,1,3.2
+code drafts,97,vj_hy41_draft_q8w8_1@2,1,8.0
+code drafts,98,vj_hy41_draft_ar_cell_s@1,1,7.84
+code drafts,99,vj_hy41_draft_bound_wide@159,1,21.28
+code drafts,100,vj_hy41_draft_hs_pick_s@60,1,10.72
+code drafts,101,vj_hy41_draft_pick_cell_s@1,1,12.8
+code drafts,0,empty,2,1.6
+code drafts,1,vj_hy41_draft_start@39,2,8.16
+code drafts,2,vj_hy41_draft_q8w16_1@48,2,28.96
+code drafts,3,vj_hy41_draft_fuse@36,2,35.2
+code drafts,4,vj_hy41_draft_normv@3,2,7.68
+code drafts,5,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+code drafts,6,vj_hy41_draft_qa_append@6,2,5.28
+code drafts,7,vj_hy41_draft_q8w8_3v1024@40,2,10.72
+code drafts,8,vj_hy41_draft_q_r3@320,2,11.52
+code drafts,9,vj_hy41_draft_score_r3@30,2,8.16
+code drafts,10,vj_hy41_draft_softmax_r3@30,2,6.24
+code drafts,11,vj_hy41_draft_sum4_r3@320,2,8.0
+code drafts,12,vj_hy41_draft_value_r3@160,2,12.32
+code drafts,13,vj_hy41_draft_q8w8_3v2560@48,2,16.32
+code drafts,14,vj_hy41_draft_site@2,2,20.16
+code drafts,15,vj_hy41_draft_q8w8_3v3072@96,2,28.0
+code drafts,16,vj_hy41_draft_silu@36,2,3.04
+code drafts,17,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+code drafts,18,vj_hy41_draft_site@2,2,22.4
+code drafts,19,vj_hy41_draft_q8w8_3v3072@65,2,25.44
+code drafts,20,vj_hy41_draft_qa_append@6,2,5.28
+code drafts,21,vj_hy41_draft_q8w8_3v1024@40,2,8.96
+code drafts,22,vj_hy41_draft_q_r3@320,2,11.04
+code drafts,23,vj_hy41_draft_score_r3@30,2,8.0
+code drafts,24,vj_hy41_draft_softmax_r3@30,2,5.92
+code drafts,25,vj_hy41_draft_sum4_r3@320,2,7.36
+code drafts,26,vj_hy41_draft_value_r3@160,2,12.16
+code drafts,27,vj_hy41_draft_q8w8_3v2560@48,2,15.84
+code drafts,28,vj_hy41_draft_site@2,2,24.8
+code drafts,29,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+code drafts,30,vj_hy41_draft_silu@36,2,3.04
+code drafts,31,vj_hy41_draft_q8w8_3v3072@48,2,17.76
+code drafts,32,vj_hy41_draft_site@2,2,22.24
+code drafts,33,vj_hy41_draft_q8w8_3v3072@65,2,25.76
+code drafts,34,vj_hy41_draft_qa_append@6,2,5.44
+code drafts,35,vj_hy41_draft_q8w8_3v1024@40,2,9.12
+code drafts,36,vj_hy41_draft_q_r3@320,2,11.68
+code drafts,37,vj_hy41_draft_score_r3@30,2,8.0
+code drafts,38,vj_hy41_draft_softmax_r3@30,2,5.92
+code drafts,39,vj_hy41_draft_sum4_r3@320,2,7.52
+code drafts,40,vj_hy41_draft_value_r3@160,2,11.84
+code drafts,41,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+code drafts,42,vj_hy41_draft_site@2,2,24.96
+code drafts,43,vj_hy41_draft_q8w8_3v3072@96,2,28.0
+code drafts,44,vj_hy41_draft_silu@36,2,3.04
+code drafts,45,vj_hy41_draft_q8w8_3v3072@48,2,17.28
+code drafts,46,vj_hy41_draft_site@2,2,21.92
+code drafts,47,vj_hy41_draft_q8w8_3v3072@65,2,25.76
+code drafts,48,vj_hy41_draft_qa_append@6,2,5.28
+code drafts,49,vj_hy41_draft_q8w8_3v1024@40,2,8.48
+code drafts,50,vj_hy41_draft_q_r3@320,2,10.88
+code drafts,51,vj_hy41_draft_score_r3@30,2,8.0
+code drafts,52,vj_hy41_draft_softmax_r3@30,2,5.6
+code drafts,53,vj_hy41_draft_sum4_r3@320,2,7.52
+code drafts,54,vj_hy41_draft_value_r3@160,2,12.0
+code drafts,55,vj_hy41_draft_q8w8_3v2560@48,2,15.52
+code drafts,56,vj_hy41_draft_site@2,2,23.52
+code drafts,57,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+code drafts,58,vj_hy41_draft_silu@36,2,3.04
+code drafts,59,vj_hy41_draft_q8w8_3v3072@48,2,17.76
+code drafts,60,vj_hy41_draft_site@2,2,21.76
+code drafts,61,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+code drafts,62,vj_hy41_draft_qa_append@6,2,5.28
+code drafts,63,vj_hy41_draft_q8w8_3v1024@40,2,8.64
+code drafts,64,vj_hy41_draft_q_r3@320,2,11.04
+code drafts,65,vj_hy41_draft_score_r3@30,2,7.84
+code drafts,66,vj_hy41_draft_softmax_r3@30,2,5.6
+code drafts,67,vj_hy41_draft_sum4_r3@320,2,7.52
+code drafts,68,vj_hy41_draft_value_r3@160,2,12.32
+code drafts,69,vj_hy41_draft_q8w8_3v2560@48,2,15.52
+code drafts,70,vj_hy41_draft_site@2,2,23.84
+code drafts,71,vj_hy41_draft_q8w8_3v3072@96,2,27.68
+code drafts,72,vj_hy41_draft_silu@36,2,3.2
+code drafts,73,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+code drafts,74,vj_hy41_draft_site@2,2,20.96
+code drafts,75,vj_hy41_draft_normSv@3,2,5.6
+code drafts,76,vj_hy41_draft_hs_rows3@629,2,154.08
+code drafts,77,vj_hy41_draft_q8w16_1@32,2,21.92
+code drafts,78,vj_hy41_draft_silu@4,2,2.88
+code drafts,79,vj_hy41_draft_q8w8_1@2,2,8.0
+code drafts,80,vj_hy41_draft_ar_cell@1,2,9.76
+code drafts,81,vj_hy41_draft_bound_wide@159,2,24.16
+code drafts,82,vj_hy41_draft_hs_pick@60,2,11.68
+code drafts,83,vj_hy41_draft_pick_cell@1,2,16.16
+code drafts,84,vj_hy41_draft_embed@12,2,4.0
+code drafts,85,vj_hy41_draft_normv@1,2,7.52
+code drafts,86,vj_hy41_draft_q8w16_s@32,2,23.68
+code drafts,87,vj_hy41_draft_silu@4,2,3.36
+code drafts,88,vj_hy41_draft_q8w8_1@2,2,8.16
+code drafts,89,vj_hy41_draft_ar_cell_s@1,2,8.0
+code drafts,90,vj_hy41_draft_bound_wide@159,2,21.44
+code drafts,91,vj_hy41_draft_hs_pick_s@60,2,11.68
+code drafts,92,vj_hy41_draft_pick_cell_s@1,2,13.92
+code drafts,93,vj_hy41_draft_embed@12,2,4.0
+code drafts,94,vj_hy41_draft_normv@1,2,7.36
+code drafts,95,vj_hy41_draft_q8w16_s@32,2,22.88
+code drafts,96,vj_hy41_draft_silu@4,2,3.36
+code drafts,97,vj_hy41_draft_q8w8_1@2,2,8.0
+code drafts,98,vj_hy41_draft_ar_cell_s@1,2,7.52
+code drafts,99,vj_hy41_draft_bound_wide@159,2,21.28
+code drafts,100,vj_hy41_draft_hs_pick_s@60,2,9.76
+code drafts,101,vj_hy41_draft_pick_cell_s@1,2,13.12
+en drafts,0,empty,0,1.44
+en drafts,1,vj_hy41_draft_start@39,0,8.32
+en drafts,2,vj_hy41_draft_q8w16_1@48,0,29.44
+en drafts,3,vj_hy41_draft_fuse@36,0,24.48
+en drafts,4,vj_hy41_draft_normv@3,0,7.52
+en drafts,5,vj_hy41_draft_q8w8_3v3072@69,0,25.76
+en drafts,6,vj_hy41_draft_qa_append@6,0,5.44
+en drafts,7,vj_hy41_draft_q8w8_3v1024@44,0,10.24
+en drafts,8,vj_hy41_draft_q_r3@352,0,12.32
+en drafts,9,vj_hy41_draft_score_r3@33,0,8.32
+en drafts,10,vj_hy41_draft_softmax_r3@33,0,6.08
+en drafts,11,vj_hy41_draft_sum4_r3@352,0,8.32
+en drafts,12,vj_hy41_draft_value_r3@176,0,12.64
+en drafts,13,vj_hy41_draft_q8w8_3v2816@48,0,17.12
+en drafts,14,vj_hy41_draft_site@2,0,36.64
+en drafts,15,vj_hy41_draft_q8w8_3v3072@96,0,27.68
+en drafts,16,vj_hy41_draft_silu@36,0,3.04
+en drafts,17,vj_hy41_draft_q8w8_3v3072@48,0,17.28
+en drafts,18,vj_hy41_draft_site@2,0,23.84
+en drafts,19,vj_hy41_draft_q8w8_3v3072@69,0,25.76
+en drafts,20,vj_hy41_draft_qa_append@6,0,5.6
+en drafts,21,vj_hy41_draft_q8w8_3v1024@44,0,9.28
+en drafts,22,vj_hy41_draft_q_r3@352,0,10.4
+en drafts,23,vj_hy41_draft_score_r3@33,0,8.16
+en drafts,24,vj_hy41_draft_softmax_r3@33,0,5.92
+en drafts,25,vj_hy41_draft_sum4_r3@352,0,8.16
+en drafts,26,vj_hy41_draft_value_r3@176,0,12.48
+en drafts,27,vj_hy41_draft_q8w8_3v2816@48,0,15.84
+en drafts,28,vj_hy41_draft_site@2,0,24.48
+en drafts,29,vj_hy41_draft_q8w8_3v3072@96,0,27.84
+en drafts,30,vj_hy41_draft_silu@36,0,3.04
+en drafts,31,vj_hy41_draft_q8w8_3v3072@48,0,17.76
+en drafts,32,vj_hy41_draft_site@2,0,22.4
+en drafts,33,vj_hy41_draft_q8w8_3v3072@69,0,25.92
+en drafts,34,vj_hy41_draft_qa_append@6,0,5.6
+en drafts,35,vj_hy41_draft_q8w8_3v1024@44,0,8.96
+en drafts,36,vj_hy41_draft_q_r3@352,0,11.52
+en drafts,37,vj_hy41_draft_score_r3@33,0,8.0
+en drafts,38,vj_hy41_draft_softmax_r3@33,0,5.92
+en drafts,39,vj_hy41_draft_sum4_r3@352,0,8.16
+en drafts,40,vj_hy41_draft_value_r3@176,0,12.32
+en drafts,41,vj_hy41_draft_q8w8_3v2816@48,0,16.16
+en drafts,42,vj_hy41_draft_site@2,0,23.68
+en drafts,43,vj_hy41_draft_q8w8_3v3072@96,0,28.0
+en drafts,44,vj_hy41_draft_silu@36,0,3.04
+en drafts,45,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+en drafts,46,vj_hy41_draft_site@2,0,21.92
+en drafts,47,vj_hy41_draft_q8w8_3v3072@69,0,26.24
+en drafts,48,vj_hy41_draft_qa_append@6,0,5.44
+en drafts,49,vj_hy41_draft_q8w8_3v1024@44,0,8.8
+en drafts,50,vj_hy41_draft_q_r3@352,0,11.36
+en drafts,51,vj_hy41_draft_score_r3@33,0,8.0
+en drafts,52,vj_hy41_draft_softmax_r3@33,0,5.6
+en drafts,53,vj_hy41_draft_sum4_r3@352,0,8.16
+en drafts,54,vj_hy41_draft_value_r3@176,0,12.48
+en drafts,55,vj_hy41_draft_q8w8_3v2816@48,0,15.84
+en drafts,56,vj_hy41_draft_site@2,0,21.28
+en drafts,57,vj_hy41_draft_q8w8_3v3072@96,0,28.16
+en drafts,58,vj_hy41_draft_silu@36,0,3.04
+en drafts,59,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+en drafts,60,vj_hy41_draft_site@2,0,21.92
+en drafts,61,vj_hy41_draft_q8w8_3v3072@69,0,25.76
+en drafts,62,vj_hy41_draft_qa_append@6,0,5.28
+en drafts,63,vj_hy41_draft_q8w8_3v1024@44,0,8.96
+en drafts,64,vj_hy41_draft_q_r3@352,0,11.68
+en drafts,65,vj_hy41_draft_score_r3@33,0,8.0
+en drafts,66,vj_hy41_draft_softmax_r3@33,0,5.6
+en drafts,67,vj_hy41_draft_sum4_r3@352,0,8.0
+en drafts,68,vj_hy41_draft_value_r3@176,0,12.16
+en drafts,69,vj_hy41_draft_q8w8_3v2816@48,0,16.32
+en drafts,70,vj_hy41_draft_site@2,0,22.08
+en drafts,71,vj_hy41_draft_q8w8_3v3072@96,0,27.52
+en drafts,72,vj_hy41_draft_silu@36,0,3.04
+en drafts,73,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+en drafts,74,vj_hy41_draft_site@2,0,21.76
+en drafts,75,vj_hy41_draft_normSv@3,0,5.6
+en drafts,76,vj_hy41_draft_hs_rows3@630,0,154.24
+en drafts,77,vj_hy41_draft_q8w16_1@32,0,22.24
+en drafts,78,vj_hy41_draft_silu@4,0,2.88
+en drafts,79,vj_hy41_draft_q8w8_1@2,0,8.0
+en drafts,80,vj_hy41_draft_ar_cell@1,0,9.6
+en drafts,81,vj_hy41_draft_bound_wide@159,0,26.72
+en drafts,82,vj_hy41_draft_hs_pick@60,0,11.52
+en drafts,83,vj_hy41_draft_pick_cell@1,0,12.96
+en drafts,84,vj_hy41_draft_embed@12,0,4.0
+en drafts,85,vj_hy41_draft_normv@1,0,7.36
+en drafts,86,vj_hy41_draft_q8w16_s@32,0,23.84
+en drafts,87,vj_hy41_draft_silu@4,0,3.2
+en drafts,88,vj_hy41_draft_q8w8_1@2,0,8.0
+en drafts,89,vj_hy41_draft_ar_cell_s@1,0,9.28
+en drafts,90,vj_hy41_draft_bound_wide@159,0,21.44
+en drafts,91,vj_hy41_draft_hs_pick_s@60,0,11.52
+en drafts,92,vj_hy41_draft_pick_cell_s@1,0,13.76
+en drafts,93,vj_hy41_draft_embed@12,0,4.0
+en drafts,94,vj_hy41_draft_normv@1,0,7.2
+en drafts,95,vj_hy41_draft_q8w16_s@32,0,23.04
+en drafts,96,vj_hy41_draft_silu@4,0,3.36
+en drafts,97,vj_hy41_draft_q8w8_1@2,0,8.0
+en drafts,98,vj_hy41_draft_ar_cell_s@1,0,7.52
+en drafts,99,vj_hy41_draft_bound_wide@159,0,21.12
+en drafts,100,vj_hy41_draft_hs_pick_s@60,0,10.88
+en drafts,101,vj_hy41_draft_pick_cell_s@1,0,13.44
+en drafts,0,empty,1,1.6
+en drafts,1,vj_hy41_draft_start@39,1,8.32
+en drafts,2,vj_hy41_draft_q8w16_1@48,1,29.44
+en drafts,3,vj_hy41_draft_fuse@36,1,30.08
+en drafts,4,vj_hy41_draft_normv@3,1,7.68
+en drafts,5,vj_hy41_draft_q8w8_3v3072@69,1,26.72
+en drafts,6,vj_hy41_draft_qa_append@6,1,5.28
+en drafts,7,vj_hy41_draft_q8w8_3v1024@44,1,10.72
+en drafts,8,vj_hy41_draft_q_r3@352,1,11.84
+en drafts,9,vj_hy41_draft_score_r3@33,1,8.48
+en drafts,10,vj_hy41_draft_softmax_r3@33,1,6.08
+en drafts,11,vj_hy41_draft_sum4_r3@352,1,8.16
+en drafts,12,vj_hy41_draft_value_r3@176,1,12.64
+en drafts,13,vj_hy41_draft_q8w8_3v2816@48,1,17.12
+en drafts,14,vj_hy41_draft_site@2,1,28.16
+en drafts,15,vj_hy41_draft_q8w8_3v3072@96,1,27.52
+en drafts,16,vj_hy41_draft_silu@36,1,3.04
+en drafts,17,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+en drafts,18,vj_hy41_draft_site@2,1,22.56
+en drafts,19,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+en drafts,20,vj_hy41_draft_qa_append@6,1,5.28
+en drafts,21,vj_hy41_draft_q8w8_3v1024@44,1,9.92
+en drafts,22,vj_hy41_draft_q_r3@352,1,11.52
+en drafts,23,vj_hy41_draft_score_r3@33,1,8.32
+en drafts,24,vj_hy41_draft_softmax_r3@33,1,5.92
+en drafts,25,vj_hy41_draft_sum4_r3@352,1,8.16
+en drafts,26,vj_hy41_draft_value_r3@176,1,12.48
+en drafts,27,vj_hy41_draft_q8w8_3v2816@48,1,15.84
+en drafts,28,vj_hy41_draft_site@2,1,23.36
+en drafts,29,vj_hy41_draft_q8w8_3v3072@96,1,28.16
+en drafts,30,vj_hy41_draft_silu@36,1,3.04
+en drafts,31,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+en drafts,32,vj_hy41_draft_site@2,1,22.56
+en drafts,33,vj_hy41_draft_q8w8_3v3072@69,1,26.72
+en drafts,34,vj_hy41_draft_qa_append@6,1,5.12
+en drafts,35,vj_hy41_draft_q8w8_3v1024@44,1,8.64
+en drafts,36,vj_hy41_draft_q_r3@352,1,11.68
+en drafts,37,vj_hy41_draft_score_r3@33,1,8.16
+en drafts,38,vj_hy41_draft_softmax_r3@33,1,5.92
+en drafts,39,vj_hy41_draft_sum4_r3@352,1,8.16
+en drafts,40,vj_hy41_draft_value_r3@176,1,12.48
+en drafts,41,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+en drafts,42,vj_hy41_draft_site@2,1,23.36
+en drafts,43,vj_hy41_draft_q8w8_3v3072@96,1,28.0
+en drafts,44,vj_hy41_draft_silu@36,1,2.88
+en drafts,45,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+en drafts,46,vj_hy41_draft_site@2,1,22.08
+en drafts,47,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+en drafts,48,vj_hy41_draft_qa_append@6,1,5.12
+en drafts,49,vj_hy41_draft_q8w8_3v1024@44,1,9.12
+en drafts,50,vj_hy41_draft_q_r3@352,1,10.56
+en drafts,51,vj_hy41_draft_score_r3@33,1,8.16
+en drafts,52,vj_hy41_draft_softmax_r3@33,1,5.6
+en drafts,53,vj_hy41_draft_sum4_r3@352,1,8.0
+en drafts,54,vj_hy41_draft_value_r3@176,1,12.32
+en drafts,55,vj_hy41_draft_q8w8_3v2816@48,1,16.0
+en drafts,56,vj_hy41_draft_site@2,1,23.2
+en drafts,57,vj_hy41_draft_q8w8_3v3072@96,1,27.84
+en drafts,58,vj_hy41_draft_silu@36,1,2.88
+en drafts,59,vj_hy41_draft_q8w8_3v3072@48,1,17.6
+en drafts,60,vj_hy41_draft_site@2,1,22.24
+en drafts,61,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+en drafts,62,vj_hy41_draft_qa_append@6,1,5.12
+en drafts,63,vj_hy41_draft_q8w8_3v1024@44,1,8.48
+en drafts,64,vj_hy41_draft_q_r3@352,1,11.2
+en drafts,65,vj_hy41_draft_score_r3@33,1,8.0
+en drafts,66,vj_hy41_draft_softmax_r3@33,1,5.6
+en drafts,67,vj_hy41_draft_sum4_r3@352,1,8.0
+en drafts,68,vj_hy41_draft_value_r3@176,1,12.48
+en drafts,69,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+en drafts,70,vj_hy41_draft_site@2,1,22.88
+en drafts,71,vj_hy41_draft_q8w8_3v3072@96,1,28.0
+en drafts,72,vj_hy41_draft_silu@36,1,2.88
+en drafts,73,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+en drafts,74,vj_hy41_draft_site@2,1,21.76
+en drafts,75,vj_hy41_draft_normSv@3,1,5.6
+en drafts,76,vj_hy41_draft_hs_rows3@629,1,154.24
+en drafts,77,vj_hy41_draft_q8w16_1@32,1,22.08
+en drafts,78,vj_hy41_draft_silu@4,1,2.88
+en drafts,79,vj_hy41_draft_q8w8_1@2,1,8.0
+en drafts,80,vj_hy41_draft_ar_cell@1,1,8.8
+en drafts,81,vj_hy41_draft_bound_wide@159,1,24.0
+en drafts,82,vj_hy41_draft_hs_pick@60,1,11.2
+en drafts,83,vj_hy41_draft_pick_cell@1,1,16.64
+en drafts,84,vj_hy41_draft_embed@12,1,4.0
+en drafts,85,vj_hy41_draft_normv@1,1,7.36
+en drafts,86,vj_hy41_draft_q8w16_s@32,1,24.0
+en drafts,87,vj_hy41_draft_silu@4,1,3.2
+en drafts,88,vj_hy41_draft_q8w8_1@2,1,7.84
+en drafts,89,vj_hy41_draft_ar_cell_s@1,1,8.48
+en drafts,90,vj_hy41_draft_bound_wide@159,1,21.6
+en drafts,91,vj_hy41_draft_hs_pick_s@60,1,11.68
+en drafts,92,vj_hy41_draft_pick_cell_s@1,1,13.6
+en drafts,93,vj_hy41_draft_embed@12,1,4.0
+en drafts,94,vj_hy41_draft_normv@1,1,7.2
+en drafts,95,vj_hy41_draft_q8w16_s@32,1,22.88
+en drafts,96,vj_hy41_draft_silu@4,1,3.2
+en drafts,97,vj_hy41_draft_q8w8_1@2,1,8.0
+en drafts,98,vj_hy41_draft_ar_cell_s@1,1,7.68
+en drafts,99,vj_hy41_draft_bound_wide@159,1,21.28
+en drafts,100,vj_hy41_draft_hs_pick_s@60,1,10.72
+en drafts,101,vj_hy41_draft_pick_cell_s@1,1,13.12
+en drafts,0,empty,2,1.6
+en drafts,1,vj_hy41_draft_start@39,2,8.16
+en drafts,2,vj_hy41_draft_q8w16_1@48,2,29.12
+en drafts,3,vj_hy41_draft_fuse@36,2,36.48
+en drafts,4,vj_hy41_draft_normv@3,2,7.84
+en drafts,5,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+en drafts,6,vj_hy41_draft_qa_append@6,2,5.28
+en drafts,7,vj_hy41_draft_q8w8_3v1024@40,2,10.72
+en drafts,8,vj_hy41_draft_q_r3@320,2,11.52
+en drafts,9,vj_hy41_draft_score_r3@30,2,8.16
+en drafts,10,vj_hy41_draft_softmax_r3@30,2,6.24
+en drafts,11,vj_hy41_draft_sum4_r3@320,2,8.0
+en drafts,12,vj_hy41_draft_value_r3@160,2,12.32
+en drafts,13,vj_hy41_draft_q8w8_3v2560@48,2,16.48
+en drafts,14,vj_hy41_draft_site@2,2,20.16
+en drafts,15,vj_hy41_draft_q8w8_3v3072@96,2,28.0
+en drafts,16,vj_hy41_draft_silu@36,2,3.04
+en drafts,17,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+en drafts,18,vj_hy41_draft_site@2,2,22.08
+en drafts,19,vj_hy41_draft_q8w8_3v3072@65,2,25.44
+en drafts,20,vj_hy41_draft_qa_append@6,2,5.28
+en drafts,21,vj_hy41_draft_q8w8_3v1024@40,2,8.8
+en drafts,22,vj_hy41_draft_q_r3@320,2,10.88
+en drafts,23,vj_hy41_draft_score_r3@30,2,8.0
+en drafts,24,vj_hy41_draft_softmax_r3@30,2,5.92
+en drafts,25,vj_hy41_draft_sum4_r3@320,2,7.68
+en drafts,26,vj_hy41_draft_value_r3@160,2,12.16
+en drafts,27,vj_hy41_draft_q8w8_3v2560@48,2,15.84
+en drafts,28,vj_hy41_draft_site@2,2,26.08
+en drafts,29,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+en drafts,30,vj_hy41_draft_silu@36,2,3.2
+en drafts,31,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+en drafts,32,vj_hy41_draft_site@2,2,22.08
+en drafts,33,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+en drafts,34,vj_hy41_draft_qa_append@6,2,5.44
+en drafts,35,vj_hy41_draft_q8w8_3v1024@40,2,8.96
+en drafts,36,vj_hy41_draft_q_r3@320,2,11.68
+en drafts,37,vj_hy41_draft_score_r3@30,2,8.0
+en drafts,38,vj_hy41_draft_softmax_r3@30,2,5.92
+en drafts,39,vj_hy41_draft_sum4_r3@320,2,7.84
+en drafts,40,vj_hy41_draft_value_r3@160,2,11.84
+en drafts,41,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+en drafts,42,vj_hy41_draft_site@2,2,25.12
+en drafts,43,vj_hy41_draft_q8w8_3v3072@96,2,28.16
+en drafts,44,vj_hy41_draft_silu@36,2,3.2
+en drafts,45,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+en drafts,46,vj_hy41_draft_site@2,2,21.92
+en drafts,47,vj_hy41_draft_q8w8_3v3072@65,2,25.76
+en drafts,48,vj_hy41_draft_qa_append@6,2,5.28
+en drafts,49,vj_hy41_draft_q8w8_3v1024@40,2,8.64
+en drafts,50,vj_hy41_draft_q_r3@320,2,10.88
+en drafts,51,vj_hy41_draft_score_r3@30,2,8.16
+en drafts,52,vj_hy41_draft_softmax_r3@30,2,5.6
+en drafts,53,vj_hy41_draft_sum4_r3@320,2,7.52
+en drafts,54,vj_hy41_draft_value_r3@160,2,12.16
+en drafts,55,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+en drafts,56,vj_hy41_draft_site@2,2,24.48
+en drafts,57,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+en drafts,58,vj_hy41_draft_silu@36,2,3.04
+en drafts,59,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+en drafts,60,vj_hy41_draft_site@2,2,21.44
+en drafts,61,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+en drafts,62,vj_hy41_draft_qa_append@6,2,5.28
+en drafts,63,vj_hy41_draft_q8w8_3v1024@40,2,8.64
+en drafts,64,vj_hy41_draft_q_r3@320,2,10.88
+en drafts,65,vj_hy41_draft_score_r3@30,2,8.0
+en drafts,66,vj_hy41_draft_softmax_r3@30,2,5.6
+en drafts,67,vj_hy41_draft_sum4_r3@320,2,7.84
+en drafts,68,vj_hy41_draft_value_r3@160,2,12.16
+en drafts,69,vj_hy41_draft_q8w8_3v2560@48,2,15.52
+en drafts,70,vj_hy41_draft_site@2,2,24.16
+en drafts,71,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+en drafts,72,vj_hy41_draft_silu@36,2,3.2
+en drafts,73,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+en drafts,74,vj_hy41_draft_site@2,2,20.8
+en drafts,75,vj_hy41_draft_normSv@3,2,5.6
+en drafts,76,vj_hy41_draft_hs_rows3@629,2,153.92
+en drafts,77,vj_hy41_draft_q8w16_1@32,2,21.76
+en drafts,78,vj_hy41_draft_silu@4,2,2.88
+en drafts,79,vj_hy41_draft_q8w8_1@2,2,8.0
+en drafts,80,vj_hy41_draft_ar_cell@1,2,10.08
+en drafts,81,vj_hy41_draft_bound_wide@159,2,24.0
+en drafts,82,vj_hy41_draft_hs_pick@60,2,11.68
+en drafts,83,vj_hy41_draft_pick_cell@1,2,16.16
+en drafts,84,vj_hy41_draft_embed@12,2,4.0
+en drafts,85,vj_hy41_draft_normv@1,2,7.36
+en drafts,86,vj_hy41_draft_q8w16_s@32,2,23.68
+en drafts,87,vj_hy41_draft_silu@4,2,3.36
+en drafts,88,vj_hy41_draft_q8w8_1@2,2,8.32
+en drafts,89,vj_hy41_draft_ar_cell_s@1,2,8.0
+en drafts,90,vj_hy41_draft_bound_wide@159,2,21.44
+en drafts,91,vj_hy41_draft_hs_pick_s@60,2,11.68
+en drafts,92,vj_hy41_draft_pick_cell_s@1,2,13.92
+en drafts,93,vj_hy41_draft_embed@12,2,4.16
+en drafts,94,vj_hy41_draft_normv@1,2,7.36
+en drafts,95,vj_hy41_draft_q8w16_s@32,2,22.88
+en drafts,96,vj_hy41_draft_silu@4,2,3.52
+en drafts,97,vj_hy41_draft_q8w8_1@2,2,8.0
+en drafts,98,vj_hy41_draft_ar_cell_s@1,2,7.36
+en drafts,99,vj_hy41_draft_bound_wide@159,2,21.12
+en drafts,100,vj_hy41_draft_hs_pick_s@60,2,10.72
+en drafts,101,vj_hy41_draft_pick_cell_s@1,2,13.6
+8K drafts,0,empty,0,1.44
+8K drafts,1,vj_hy41_draft_start@39,0,8.32
+8K drafts,2,vj_hy41_draft_q8w16_1@48,0,29.44
+8K drafts,3,vj_hy41_draft_fuse@36,0,24.8
+8K drafts,4,vj_hy41_draft_normv@3,0,7.68
+8K drafts,5,vj_hy41_draft_q8w8_3v3072@69,0,25.76
+8K drafts,6,vj_hy41_draft_qa_append@6,0,5.44
+8K drafts,7,vj_hy41_draft_q8w8_3v1024@44,0,10.24
+8K drafts,8,vj_hy41_draft_q_r3@352,0,12.32
+8K drafts,9,vj_hy41_draft_score_r3@1419,0,39.84
+8K drafts,10,vj_hy41_draft_softmax_r3@33,0,12.16
+8K drafts,11,vj_hy41_draft_sum4_r3@352,0,53.6
+8K drafts,12,vj_hy41_draft_value_r3@176,0,12.64
+8K drafts,13,vj_hy41_draft_q8w8_3v2816@48,0,17.12
+8K drafts,14,vj_hy41_draft_site@2,0,35.68
+8K drafts,15,vj_hy41_draft_q8w8_3v3072@96,0,27.68
+8K drafts,16,vj_hy41_draft_silu@36,0,3.04
+8K drafts,17,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+8K drafts,18,vj_hy41_draft_site@2,0,22.88
+8K drafts,19,vj_hy41_draft_q8w8_3v3072@69,0,25.76
+8K drafts,20,vj_hy41_draft_qa_append@6,0,5.44
+8K drafts,21,vj_hy41_draft_q8w8_3v1024@44,0,9.28
+8K drafts,22,vj_hy41_draft_q_r3@352,0,10.56
+8K drafts,23,vj_hy41_draft_score_r3@1419,0,39.36
+8K drafts,24,vj_hy41_draft_softmax_r3@33,0,11.84
+8K drafts,25,vj_hy41_draft_sum4_r3@352,0,53.44
+8K drafts,26,vj_hy41_draft_value_r3@176,0,12.48
+8K drafts,27,vj_hy41_draft_q8w8_3v2816@48,0,16.0
+8K drafts,28,vj_hy41_draft_site@2,0,24.8
+8K drafts,29,vj_hy41_draft_q8w8_3v3072@96,0,27.84
+8K drafts,30,vj_hy41_draft_silu@36,0,3.04
+8K drafts,31,vj_hy41_draft_q8w8_3v3072@48,0,17.6
+8K drafts,32,vj_hy41_draft_site@2,0,22.4
+8K drafts,33,vj_hy41_draft_q8w8_3v3072@69,0,25.92
+8K drafts,34,vj_hy41_draft_qa_append@6,0,5.6
+8K drafts,35,vj_hy41_draft_q8w8_3v1024@44,0,9.28
+8K drafts,36,vj_hy41_draft_q_r3@352,0,11.36
+8K drafts,37,vj_hy41_draft_score_r3@1419,0,39.36
+8K drafts,38,vj_hy41_draft_softmax_r3@33,0,11.84
+8K drafts,39,vj_hy41_draft_sum4_r3@352,0,53.6
+8K drafts,40,vj_hy41_draft_value_r3@176,0,12.48
+8K drafts,41,vj_hy41_draft_q8w8_3v2816@48,0,16.16
+8K drafts,42,vj_hy41_draft_site@2,0,24.0
+8K drafts,43,vj_hy41_draft_q8w8_3v3072@96,0,28.0
+8K drafts,44,vj_hy41_draft_silu@36,0,3.04
+8K drafts,45,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+8K drafts,46,vj_hy41_draft_site@2,0,21.76
+8K drafts,47,vj_hy41_draft_q8w8_3v3072@69,0,26.24
+8K drafts,48,vj_hy41_draft_qa_append@6,0,5.44
+8K drafts,49,vj_hy41_draft_q8w8_3v1024@44,0,8.8
+8K drafts,50,vj_hy41_draft_q_r3@352,0,11.2
+8K drafts,51,vj_hy41_draft_score_r3@1419,0,39.36
+8K drafts,52,vj_hy41_draft_softmax_r3@33,0,11.84
+8K drafts,53,vj_hy41_draft_sum4_r3@352,0,53.44
+8K drafts,54,vj_hy41_draft_value_r3@176,0,12.64
+8K drafts,55,vj_hy41_draft_q8w8_3v2816@48,0,16.0
+8K drafts,56,vj_hy41_draft_site@2,0,21.6
+8K drafts,57,vj_hy41_draft_q8w8_3v3072@96,0,28.0
+8K drafts,58,vj_hy41_draft_silu@36,0,3.04
+8K drafts,59,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+8K drafts,60,vj_hy41_draft_site@2,0,21.44
+8K drafts,61,vj_hy41_draft_q8w8_3v3072@69,0,25.6
+8K drafts,62,vj_hy41_draft_qa_append@6,0,5.44
+8K drafts,63,vj_hy41_draft_q8w8_3v1024@44,0,8.96
+8K drafts,64,vj_hy41_draft_q_r3@352,0,10.88
+8K drafts,65,vj_hy41_draft_score_r3@1419,0,39.36
+8K drafts,66,vj_hy41_draft_softmax_r3@33,0,12.0
+8K drafts,67,vj_hy41_draft_sum4_r3@352,0,53.44
+8K drafts,68,vj_hy41_draft_value_r3@176,0,12.32
+8K drafts,69,vj_hy41_draft_q8w8_3v2816@48,0,16.32
+8K drafts,70,vj_hy41_draft_site@2,0,23.36
+8K drafts,71,vj_hy41_draft_q8w8_3v3072@96,0,27.52
+8K drafts,72,vj_hy41_draft_silu@36,0,3.04
+8K drafts,73,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+8K drafts,74,vj_hy41_draft_site@2,0,21.76
+8K drafts,75,vj_hy41_draft_normSv@3,0,5.6
+8K drafts,76,vj_hy41_draft_hs_rows3@630,0,154.24
+8K drafts,77,vj_hy41_draft_q8w16_1@32,0,22.08
+8K drafts,78,vj_hy41_draft_silu@4,0,3.04
+8K drafts,79,vj_hy41_draft_q8w8_1@2,0,8.0
+8K drafts,80,vj_hy41_draft_ar_cell@1,0,9.6
+8K drafts,81,vj_hy41_draft_bound_wide@159,0,26.56
+8K drafts,82,vj_hy41_draft_hs_pick@60,0,11.36
+8K drafts,83,vj_hy41_draft_pick_cell@1,0,13.12
+8K drafts,84,vj_hy41_draft_embed@12,0,4.0
+8K drafts,85,vj_hy41_draft_normv@1,0,7.36
+8K drafts,86,vj_hy41_draft_q8w16_s@32,0,23.84
+8K drafts,87,vj_hy41_draft_silu@4,0,3.2
+8K drafts,88,vj_hy41_draft_q8w8_1@2,0,8.0
+8K drafts,89,vj_hy41_draft_ar_cell_s@1,0,9.12
+8K drafts,90,vj_hy41_draft_bound_wide@159,0,21.28
+8K drafts,91,vj_hy41_draft_hs_pick_s@60,0,11.68
+8K drafts,92,vj_hy41_draft_pick_cell_s@1,0,13.76
+8K drafts,93,vj_hy41_draft_embed@12,0,4.0
+8K drafts,94,vj_hy41_draft_normv@1,0,7.2
+8K drafts,95,vj_hy41_draft_q8w16_s@32,0,3.52
+8K drafts,96,vj_hy41_draft_silu@4,0,3.36
+8K drafts,97,vj_hy41_draft_q8w8_1@2,0,7.84
+8K drafts,98,vj_hy41_draft_ar_cell_s@1,0,3.2
+8K drafts,99,vj_hy41_draft_bound_wide@159,0,3.04
+8K drafts,100,vj_hy41_draft_hs_pick_s@60,0,4.32
+8K drafts,101,vj_hy41_draft_pick_cell_s@1,0,2.72
+8K drafts,0,empty,1,1.6
+8K drafts,1,vj_hy41_draft_start@39,1,8.16
+8K drafts,2,vj_hy41_draft_q8w16_1@48,1,29.44
+8K drafts,3,vj_hy41_draft_fuse@36,1,30.56
+8K drafts,4,vj_hy41_draft_normv@3,1,7.68
+8K drafts,5,vj_hy41_draft_q8w8_3v3072@69,1,26.56
+8K drafts,6,vj_hy41_draft_qa_append@6,1,5.28
+8K drafts,7,vj_hy41_draft_q8w8_3v1024@44,1,10.88
+8K drafts,8,vj_hy41_draft_q_r3@352,1,11.36
+8K drafts,9,vj_hy41_draft_score_r3@1419,1,40.0
+8K drafts,10,vj_hy41_draft_softmax_r3@33,1,12.0
+8K drafts,11,vj_hy41_draft_sum4_r3@352,1,53.92
+8K drafts,12,vj_hy41_draft_value_r3@176,1,12.8
+8K drafts,13,vj_hy41_draft_q8w8_3v2816@48,1,17.12
+8K drafts,14,vj_hy41_draft_site@2,1,24.48
+8K drafts,15,vj_hy41_draft_q8w8_3v3072@96,1,27.52
+8K drafts,16,vj_hy41_draft_silu@36,1,3.04
+8K drafts,17,vj_hy41_draft_q8w8_3v3072@48,1,17.6
+8K drafts,18,vj_hy41_draft_site@2,1,22.56
+8K drafts,19,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+8K drafts,20,vj_hy41_draft_qa_append@6,1,5.12
+8K drafts,21,vj_hy41_draft_q8w8_3v1024@44,1,9.76
+8K drafts,22,vj_hy41_draft_q_r3@352,1,11.36
+8K drafts,23,vj_hy41_draft_score_r3@1419,1,39.68
+8K drafts,24,vj_hy41_draft_softmax_r3@33,1,11.84
+8K drafts,25,vj_hy41_draft_sum4_r3@352,1,53.76
+8K drafts,26,vj_hy41_draft_value_r3@176,1,12.64
+8K drafts,27,vj_hy41_draft_q8w8_3v2816@48,1,15.84
+8K drafts,28,vj_hy41_draft_site@2,1,23.2
+8K drafts,29,vj_hy41_draft_q8w8_3v3072@96,1,28.16
+8K drafts,30,vj_hy41_draft_silu@36,1,3.04
+8K drafts,31,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+8K drafts,32,vj_hy41_draft_site@2,1,22.56
+8K drafts,33,vj_hy41_draft_q8w8_3v3072@69,1,26.56
+8K drafts,34,vj_hy41_draft_qa_append@6,1,5.12
+8K drafts,35,vj_hy41_draft_q8w8_3v1024@44,1,8.64
+8K drafts,36,vj_hy41_draft_q_r3@352,1,11.68
+8K drafts,37,vj_hy41_draft_score_r3@1419,1,39.52
+8K drafts,38,vj_hy41_draft_softmax_r3@33,1,12.0
+8K drafts,39,vj_hy41_draft_sum4_r3@352,1,53.76
+8K drafts,40,vj_hy41_draft_value_r3@176,1,12.48
+8K drafts,41,vj_hy41_draft_q8w8_3v2816@48,1,16.32
+8K drafts,42,vj_hy41_draft_site@2,1,23.2
+8K drafts,43,vj_hy41_draft_q8w8_3v3072@96,1,28.0
+8K drafts,44,vj_hy41_draft_silu@36,1,2.88
+8K drafts,45,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+8K drafts,46,vj_hy41_draft_site@2,1,22.24
+8K drafts,47,vj_hy41_draft_q8w8_3v3072@69,1,25.44
+8K drafts,48,vj_hy41_draft_qa_append@6,1,5.12
+8K drafts,49,vj_hy41_draft_q8w8_3v1024@44,1,8.8
+8K drafts,50,vj_hy41_draft_q_r3@352,1,10.08
+8K drafts,51,vj_hy41_draft_score_r3@1419,1,39.52
+8K drafts,52,vj_hy41_draft_softmax_r3@33,1,11.84
+8K drafts,53,vj_hy41_draft_sum4_r3@352,1,53.92
+8K drafts,54,vj_hy41_draft_value_r3@176,1,12.32
+8K drafts,55,vj_hy41_draft_q8w8_3v2816@48,1,16.0
+8K drafts,56,vj_hy41_draft_site@2,1,23.04
+8K drafts,57,vj_hy41_draft_q8w8_3v3072@96,1,27.84
+8K drafts,58,vj_hy41_draft_silu@36,1,3.04
+8K drafts,59,vj_hy41_draft_q8w8_3v3072@48,1,17.6
+8K drafts,60,vj_hy41_draft_site@2,1,22.08
+8K drafts,61,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+8K drafts,62,vj_hy41_draft_qa_append@6,1,5.12
+8K drafts,63,vj_hy41_draft_q8w8_3v1024@44,1,8.48
+8K drafts,64,vj_hy41_draft_q_r3@352,1,11.36
+8K drafts,65,vj_hy41_draft_score_r3@1419,1,39.52
+8K drafts,66,vj_hy41_draft_softmax_r3@33,1,12.0
+8K drafts,67,vj_hy41_draft_sum4_r3@352,1,53.92
+8K drafts,68,vj_hy41_draft_value_r3@176,1,12.8
+8K drafts,69,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+8K drafts,70,vj_hy41_draft_site@2,1,22.88
+8K drafts,71,vj_hy41_draft_q8w8_3v3072@96,1,28.0
+8K drafts,72,vj_hy41_draft_silu@36,1,3.04
+8K drafts,73,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+8K drafts,74,vj_hy41_draft_site@2,1,21.6
+8K drafts,75,vj_hy41_draft_normSv@3,1,5.6
+8K drafts,76,vj_hy41_draft_hs_rows3@629,1,154.24
+8K drafts,77,vj_hy41_draft_q8w16_1@32,1,22.08
+8K drafts,78,vj_hy41_draft_silu@4,1,2.88
+8K drafts,79,vj_hy41_draft_q8w8_1@2,1,8.0
+8K drafts,80,vj_hy41_draft_ar_cell@1,1,8.96
+8K drafts,81,vj_hy41_draft_bound_wide@159,1,24.0
+8K drafts,82,vj_hy41_draft_hs_pick@60,1,11.2
+8K drafts,83,vj_hy41_draft_pick_cell@1,1,16.48
+8K drafts,84,vj_hy41_draft_embed@12,1,4.0
+8K drafts,85,vj_hy41_draft_normv@1,1,7.2
+8K drafts,86,vj_hy41_draft_q8w16_s@32,1,23.84
+8K drafts,87,vj_hy41_draft_silu@4,1,3.2
+8K drafts,88,vj_hy41_draft_q8w8_1@2,1,8.0
+8K drafts,89,vj_hy41_draft_ar_cell_s@1,1,8.48
+8K drafts,90,vj_hy41_draft_bound_wide@159,1,21.6
+8K drafts,91,vj_hy41_draft_hs_pick_s@60,1,11.68
+8K drafts,92,vj_hy41_draft_pick_cell_s@1,1,13.44
+8K drafts,93,vj_hy41_draft_embed@12,1,4.0
+8K drafts,94,vj_hy41_draft_normv@1,1,7.2
+8K drafts,95,vj_hy41_draft_q8w16_s@32,1,3.52
+8K drafts,96,vj_hy41_draft_silu@4,1,3.2
+8K drafts,97,vj_hy41_draft_q8w8_1@2,1,8.0
+8K drafts,98,vj_hy41_draft_ar_cell_s@1,1,3.2
+8K drafts,99,vj_hy41_draft_bound_wide@159,1,3.2
+8K drafts,100,vj_hy41_draft_hs_pick_s@60,1,2.72
+8K drafts,101,vj_hy41_draft_pick_cell_s@1,1,2.72
+8K drafts,0,empty,2,1.6
+8K drafts,1,vj_hy41_draft_start@39,2,8.32
+8K drafts,2,vj_hy41_draft_q8w16_1@48,2,29.12
+8K drafts,3,vj_hy41_draft_fuse@36,2,36.48
+8K drafts,4,vj_hy41_draft_normv@3,2,7.84
+8K drafts,5,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+8K drafts,6,vj_hy41_draft_qa_append@6,2,5.28
+8K drafts,7,vj_hy41_draft_q8w8_3v1024@40,2,10.72
+8K drafts,8,vj_hy41_draft_q_r3@320,2,11.36
+8K drafts,9,vj_hy41_draft_score_r3@1290,2,37.12
+8K drafts,10,vj_hy41_draft_softmax_r3@30,2,12.32
+8K drafts,11,vj_hy41_draft_sum4_r3@320,2,50.72
+8K drafts,12,vj_hy41_draft_value_r3@160,2,12.48
+8K drafts,13,vj_hy41_draft_q8w8_3v2560@48,2,16.48
+8K drafts,14,vj_hy41_draft_site@2,2,21.6
+8K drafts,15,vj_hy41_draft_q8w8_3v3072@96,2,28.0
+8K drafts,16,vj_hy41_draft_silu@36,2,3.04
+8K drafts,17,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+8K drafts,18,vj_hy41_draft_site@2,2,22.08
+8K drafts,19,vj_hy41_draft_q8w8_3v3072@65,2,25.44
+8K drafts,20,vj_hy41_draft_qa_append@6,2,5.28
+8K drafts,21,vj_hy41_draft_q8w8_3v1024@40,2,8.96
+8K drafts,22,vj_hy41_draft_q_r3@320,2,10.72
+8K drafts,23,vj_hy41_draft_score_r3@1290,2,36.8
+8K drafts,24,vj_hy41_draft_softmax_r3@30,2,12.0
+8K drafts,25,vj_hy41_draft_sum4_r3@320,2,50.24
+8K drafts,26,vj_hy41_draft_value_r3@160,2,12.32
+8K drafts,27,vj_hy41_draft_q8w8_3v2560@48,2,15.84
+8K drafts,28,vj_hy41_draft_site@2,2,31.36
+8K drafts,29,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+8K drafts,30,vj_hy41_draft_silu@36,2,3.04
+8K drafts,31,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+8K drafts,32,vj_hy41_draft_site@2,2,22.24
+8K drafts,33,vj_hy41_draft_q8w8_3v3072@65,2,26.08
+8K drafts,34,vj_hy41_draft_qa_append@6,2,5.28
+8K drafts,35,vj_hy41_draft_q8w8_3v1024@40,2,9.28
+8K drafts,36,vj_hy41_draft_q_r3@320,2,11.52
+8K drafts,37,vj_hy41_draft_score_r3@1290,2,36.64
+8K drafts,38,vj_hy41_draft_softmax_r3@30,2,12.0
+8K drafts,39,vj_hy41_draft_sum4_r3@320,2,50.4
+8K drafts,40,vj_hy41_draft_value_r3@160,2,12.0
+8K drafts,41,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+8K drafts,42,vj_hy41_draft_site@2,2,30.72
+8K drafts,43,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+8K drafts,44,vj_hy41_draft_silu@36,2,3.04
+8K drafts,45,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+8K drafts,46,vj_hy41_draft_site@2,2,21.92
+8K drafts,47,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+8K drafts,48,vj_hy41_draft_qa_append@6,2,5.28
+8K drafts,49,vj_hy41_draft_q8w8_3v1024@40,2,8.48
+8K drafts,50,vj_hy41_draft_q_r3@320,2,10.88
+8K drafts,51,vj_hy41_draft_score_r3@1290,2,36.8
+8K drafts,52,vj_hy41_draft_softmax_r3@30,2,12.0
+8K drafts,53,vj_hy41_draft_sum4_r3@320,2,50.72
+8K drafts,54,vj_hy41_draft_value_r3@160,2,12.0
+8K drafts,55,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+8K drafts,56,vj_hy41_draft_site@2,2,29.12
+8K drafts,57,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+8K drafts,58,vj_hy41_draft_silu@36,2,3.04
+8K drafts,59,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+8K drafts,60,vj_hy41_draft_site@2,2,21.6
+8K drafts,61,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+8K drafts,62,vj_hy41_draft_qa_append@6,2,5.28
+8K drafts,63,vj_hy41_draft_q8w8_3v1024@40,2,8.64
+8K drafts,64,vj_hy41_draft_q_r3@320,2,11.04
+8K drafts,65,vj_hy41_draft_score_r3@1290,2,36.8
+8K drafts,66,vj_hy41_draft_softmax_r3@30,2,12.0
+8K drafts,67,vj_hy41_draft_sum4_r3@320,2,50.24
+8K drafts,68,vj_hy41_draft_value_r3@160,2,12.32
+8K drafts,69,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+8K drafts,70,vj_hy41_draft_site@2,2,30.24
+8K drafts,71,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+8K drafts,72,vj_hy41_draft_silu@36,2,3.2
+8K drafts,73,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+8K drafts,74,vj_hy41_draft_site@2,2,21.12
+8K drafts,75,vj_hy41_draft_normSv@3,2,5.6
+8K drafts,76,vj_hy41_draft_hs_rows3@629,2,154.08
+8K drafts,77,vj_hy41_draft_q8w16_1@32,2,21.92
+8K drafts,78,vj_hy41_draft_silu@4,2,2.88
+8K drafts,79,vj_hy41_draft_q8w8_1@2,2,8.0
+8K drafts,80,vj_hy41_draft_ar_cell@1,2,9.76
+8K drafts,81,vj_hy41_draft_bound_wide@159,2,24.16
+8K drafts,82,vj_hy41_draft_hs_pick@60,2,11.68
+8K drafts,83,vj_hy41_draft_pick_cell@1,2,16.0
+8K drafts,84,vj_hy41_draft_embed@12,2,4.0
+8K drafts,85,vj_hy41_draft_normv@1,2,7.36
+8K drafts,86,vj_hy41_draft_q8w16_s@32,2,23.68
+8K drafts,87,vj_hy41_draft_silu@4,2,3.36
+8K drafts,88,vj_hy41_draft_q8w8_1@2,2,8.16
+8K drafts,89,vj_hy41_draft_ar_cell_s@1,2,8.0
+8K drafts,90,vj_hy41_draft_bound_wide@159,2,21.28
+8K drafts,91,vj_hy41_draft_hs_pick_s@60,2,11.52
+8K drafts,92,vj_hy41_draft_pick_cell_s@1,2,14.08
+8K drafts,93,vj_hy41_draft_embed@12,2,4.0
+8K drafts,94,vj_hy41_draft_normv@1,2,7.36
+8K drafts,95,vj_hy41_draft_q8w16_s@32,2,3.68
+8K drafts,96,vj_hy41_draft_silu@4,2,3.36
+8K drafts,97,vj_hy41_draft_q8w8_1@2,2,8.0
+8K drafts,98,vj_hy41_draft_ar_cell_s@1,2,3.2
+8K drafts,99,vj_hy41_draft_bound_wide@159,2,3.2
+8K drafts,100,vj_hy41_draft_hs_pick_s@60,2,2.88
+8K drafts,101,vj_hy41_draft_pick_cell_s@1,2,2.88
+8K drafts 2,0,empty,0,1.44
+8K drafts 2,1,vj_hy41_draft_start@39,0,8.16
+8K drafts 2,2,vj_hy41_draft_q8w16_1@48,0,29.44
+8K drafts 2,3,vj_hy41_draft_fuse@36,0,24.64
+8K drafts 2,4,vj_hy41_draft_normv@3,0,7.52
+8K drafts 2,5,vj_hy41_draft_q8w8_3v3072@69,0,25.44
+8K drafts 2,6,vj_hy41_draft_qa_append@6,0,5.28
+8K drafts 2,7,vj_hy41_draft_q8w8_3v1024@44,0,10.24
+8K drafts 2,8,vj_hy41_draft_q_r3@352,0,12.32
+8K drafts 2,9,vj_hy41_draft_score_r3@1419,0,39.84
+8K drafts 2,10,vj_hy41_draft_softmax_r3@33,0,12.16
+8K drafts 2,11,vj_hy41_draft_sum4_r3@352,0,53.6
+8K drafts 2,12,vj_hy41_draft_value_r3@176,0,12.64
+8K drafts 2,13,vj_hy41_draft_q8w8_3v2816@48,0,17.12
+8K drafts 2,14,vj_hy41_draft_site@2,0,35.68
+8K drafts 2,15,vj_hy41_draft_q8w8_3v3072@96,0,27.52
+8K drafts 2,16,vj_hy41_draft_silu@36,0,3.04
+8K drafts 2,17,vj_hy41_draft_q8w8_3v3072@48,0,17.28
+8K drafts 2,18,vj_hy41_draft_site@2,0,22.88
+8K drafts 2,19,vj_hy41_draft_q8w8_3v3072@69,0,25.6
+8K drafts 2,20,vj_hy41_draft_qa_append@6,0,5.44
+8K drafts 2,21,vj_hy41_draft_q8w8_3v1024@44,0,9.28
+8K drafts 2,22,vj_hy41_draft_q_r3@352,0,10.08
+8K drafts 2,23,vj_hy41_draft_score_r3@1419,0,39.36
+8K drafts 2,24,vj_hy41_draft_softmax_r3@33,0,11.84
+8K drafts 2,25,vj_hy41_draft_sum4_r3@352,0,53.44
+8K drafts 2,26,vj_hy41_draft_value_r3@176,0,12.48
+8K drafts 2,27,vj_hy41_draft_q8w8_3v2816@48,0,15.84
+8K drafts 2,28,vj_hy41_draft_site@2,0,25.12
+8K drafts 2,29,vj_hy41_draft_q8w8_3v3072@96,0,27.84
+8K drafts 2,30,vj_hy41_draft_silu@36,0,3.04
+8K drafts 2,31,vj_hy41_draft_q8w8_3v3072@48,0,17.6
+8K drafts 2,32,vj_hy41_draft_site@2,0,22.24
+8K drafts 2,33,vj_hy41_draft_q8w8_3v3072@69,0,25.92
+8K drafts 2,34,vj_hy41_draft_qa_append@6,0,5.6
+8K drafts 2,35,vj_hy41_draft_q8w8_3v1024@44,0,9.28
+8K drafts 2,36,vj_hy41_draft_q_r3@352,0,11.2
+8K drafts 2,37,vj_hy41_draft_score_r3@1419,0,39.2
+8K drafts 2,38,vj_hy41_draft_softmax_r3@33,0,11.84
+8K drafts 2,39,vj_hy41_draft_sum4_r3@352,0,53.28
+8K drafts 2,40,vj_hy41_draft_value_r3@176,0,12.32
+8K drafts 2,41,vj_hy41_draft_q8w8_3v2816@48,0,16.16
+8K drafts 2,42,vj_hy41_draft_site@2,0,24.64
+8K drafts 2,43,vj_hy41_draft_q8w8_3v3072@96,0,27.68
+8K drafts 2,44,vj_hy41_draft_silu@36,0,3.04
+8K drafts 2,45,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+8K drafts 2,46,vj_hy41_draft_site@2,0,22.24
+8K drafts 2,47,vj_hy41_draft_q8w8_3v3072@69,0,26.08
+8K drafts 2,48,vj_hy41_draft_qa_append@6,0,5.44
+8K drafts 2,49,vj_hy41_draft_q8w8_3v1024@44,0,8.8
+8K drafts 2,50,vj_hy41_draft_q_r3@352,0,10.72
+8K drafts 2,51,vj_hy41_draft_score_r3@1419,0,39.52
+8K drafts 2,52,vj_hy41_draft_softmax_r3@33,0,11.84
+8K drafts 2,53,vj_hy41_draft_sum4_r3@352,0,53.44
+8K drafts 2,54,vj_hy41_draft_value_r3@176,0,12.48
+8K drafts 2,55,vj_hy41_draft_q8w8_3v2816@48,0,15.84
+8K drafts 2,56,vj_hy41_draft_site@2,0,22.24
+8K drafts 2,57,vj_hy41_draft_q8w8_3v3072@96,0,28.0
+8K drafts 2,58,vj_hy41_draft_silu@36,0,3.04
+8K drafts 2,59,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+8K drafts 2,60,vj_hy41_draft_site@2,0,21.6
+8K drafts 2,61,vj_hy41_draft_q8w8_3v3072@69,0,25.44
+8K drafts 2,62,vj_hy41_draft_qa_append@6,0,5.44
+8K drafts 2,63,vj_hy41_draft_q8w8_3v1024@44,0,8.96
+8K drafts 2,64,vj_hy41_draft_q_r3@352,0,10.88
+8K drafts 2,65,vj_hy41_draft_score_r3@1419,0,39.36
+8K drafts 2,66,vj_hy41_draft_softmax_r3@33,0,12.16
+8K drafts 2,67,vj_hy41_draft_sum4_r3@352,0,53.28
+8K drafts 2,68,vj_hy41_draft_value_r3@176,0,12.16
+8K drafts 2,69,vj_hy41_draft_q8w8_3v2816@48,0,16.32
+8K drafts 2,70,vj_hy41_draft_site@2,0,23.52
+8K drafts 2,71,vj_hy41_draft_q8w8_3v3072@96,0,27.52
+8K drafts 2,72,vj_hy41_draft_silu@36,0,3.04
+8K drafts 2,73,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+8K drafts 2,74,vj_hy41_draft_site@2,0,21.76
+8K drafts 2,75,vj_hy41_draft_normSv@3,0,5.6
+8K drafts 2,76,vj_hy41_draft_hs_rows3@630,0,154.24
+8K drafts 2,77,vj_hy41_draft_q8w16_1@32,0,22.08
+8K drafts 2,78,vj_hy41_draft_silu@4,0,2.88
+8K drafts 2,79,vj_hy41_draft_q8w8_1@2,0,8.0
+8K drafts 2,80,vj_hy41_draft_ar_cell@1,0,9.6
+8K drafts 2,81,vj_hy41_draft_bound_wide@159,0,26.72
+8K drafts 2,82,vj_hy41_draft_hs_pick@60,0,11.36
+8K drafts 2,83,vj_hy41_draft_pick_cell@1,0,13.12
+8K drafts 2,84,vj_hy41_draft_embed@12,0,4.0
+8K drafts 2,85,vj_hy41_draft_normv@1,0,7.36
+8K drafts 2,86,vj_hy41_draft_q8w16_s@32,0,3.84
+8K drafts 2,87,vj_hy41_draft_silu@4,0,3.36
+8K drafts 2,88,vj_hy41_draft_q8w8_1@2,0,8.0
+8K drafts 2,89,vj_hy41_draft_ar_cell_s@1,0,3.36
+8K drafts 2,90,vj_hy41_draft_bound_wide@159,0,3.04
+8K drafts 2,91,vj_hy41_draft_hs_pick_s@60,0,3.2
+8K drafts 2,92,vj_hy41_draft_pick_cell_s@1,0,3.2
+8K drafts 2,93,vj_hy41_draft_embed@12,0,3.68
+8K drafts 2,94,vj_hy41_draft_normv@1,0,5.92
+8K drafts 2,95,vj_hy41_draft_q8w16_s@32,0,3.2
+8K drafts 2,96,vj_hy41_draft_silu@4,0,3.2
+8K drafts 2,97,vj_hy41_draft_q8w8_1@2,0,5.44
+8K drafts 2,98,vj_hy41_draft_ar_cell_s@1,0,2.88
+8K drafts 2,99,vj_hy41_draft_bound_wide@159,0,2.88
+8K drafts 2,100,vj_hy41_draft_hs_pick_s@60,0,2.56
+8K drafts 2,101,vj_hy41_draft_pick_cell_s@1,0,2.56
+8K drafts 2,0,empty,1,1.6
+8K drafts 2,1,vj_hy41_draft_start@39,1,8.16
+8K drafts 2,2,vj_hy41_draft_q8w16_1@48,1,29.6
+8K drafts 2,3,vj_hy41_draft_fuse@36,1,30.08
+8K drafts 2,4,vj_hy41_draft_normv@3,1,7.52
+8K drafts 2,5,vj_hy41_draft_q8w8_3v3072@69,1,26.56
+8K drafts 2,6,vj_hy41_draft_qa_append@6,1,5.28
+8K drafts 2,7,vj_hy41_draft_q8w8_3v1024@44,1,10.88
+8K drafts 2,8,vj_hy41_draft_q_r3@352,1,11.36
+8K drafts 2,9,vj_hy41_draft_score_r3@1419,1,40.0
+8K drafts 2,10,vj_hy41_draft_softmax_r3@33,1,12.0
+8K drafts 2,11,vj_hy41_draft_sum4_r3@352,1,54.08
+8K drafts 2,12,vj_hy41_draft_value_r3@176,1,12.8
+8K drafts 2,13,vj_hy41_draft_q8w8_3v2816@48,1,17.12
+8K drafts 2,14,vj_hy41_draft_site@2,1,24.48
+8K drafts 2,15,vj_hy41_draft_q8w8_3v3072@96,1,27.52
+8K drafts 2,16,vj_hy41_draft_silu@36,1,3.04
+8K drafts 2,17,vj_hy41_draft_q8w8_3v3072@48,1,17.6
+8K drafts 2,18,vj_hy41_draft_site@2,1,22.56
+8K drafts 2,19,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+8K drafts 2,20,vj_hy41_draft_qa_append@6,1,5.12
+8K drafts 2,21,vj_hy41_draft_q8w8_3v1024@44,1,9.76
+8K drafts 2,22,vj_hy41_draft_q_r3@352,1,11.2
+8K drafts 2,23,vj_hy41_draft_score_r3@1419,1,39.84
+8K drafts 2,24,vj_hy41_draft_softmax_r3@33,1,11.84
+8K drafts 2,25,vj_hy41_draft_sum4_r3@352,1,53.76
+8K drafts 2,26,vj_hy41_draft_value_r3@176,1,12.48
+8K drafts 2,27,vj_hy41_draft_q8w8_3v2816@48,1,15.84
+8K drafts 2,28,vj_hy41_draft_site@2,1,23.36
+8K drafts 2,29,vj_hy41_draft_q8w8_3v3072@96,1,28.0
+8K drafts 2,30,vj_hy41_draft_silu@36,1,3.04
+8K drafts 2,31,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+8K drafts 2,32,vj_hy41_draft_site@2,1,22.56
+8K drafts 2,33,vj_hy41_draft_q8w8_3v3072@69,1,26.56
+8K drafts 2,34,vj_hy41_draft_qa_append@6,1,5.28
+8K drafts 2,35,vj_hy41_draft_q8w8_3v1024@44,1,8.64
+8K drafts 2,36,vj_hy41_draft_q_r3@352,1,11.52
+8K drafts 2,37,vj_hy41_draft_score_r3@1419,1,39.52
+8K drafts 2,38,vj_hy41_draft_softmax_r3@33,1,11.84
+8K drafts 2,39,vj_hy41_draft_sum4_r3@352,1,53.92
+8K drafts 2,40,vj_hy41_draft_value_r3@176,1,12.48
+8K drafts 2,41,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+8K drafts 2,42,vj_hy41_draft_site@2,1,23.04
+8K drafts 2,43,vj_hy41_draft_q8w8_3v3072@96,1,27.84
+8K drafts 2,44,vj_hy41_draft_silu@36,1,2.88
+8K drafts 2,45,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+8K drafts 2,46,vj_hy41_draft_site@2,1,22.24
+8K drafts 2,47,vj_hy41_draft_q8w8_3v3072@69,1,25.44
+8K drafts 2,48,vj_hy41_draft_qa_append@6,1,5.12
+8K drafts 2,49,vj_hy41_draft_q8w8_3v1024@44,1,8.8
+8K drafts 2,50,vj_hy41_draft_q_r3@352,1,10.08
+8K drafts 2,51,vj_hy41_draft_score_r3@1419,1,39.68
+8K drafts 2,52,vj_hy41_draft_softmax_r3@33,1,11.84
+8K drafts 2,53,vj_hy41_draft_sum4_r3@352,1,54.08
+8K drafts 2,54,vj_hy41_draft_value_r3@176,1,12.48
+8K drafts 2,55,vj_hy41_draft_q8w8_3v2816@48,1,16.0
+8K drafts 2,56,vj_hy41_draft_site@2,1,23.04
+8K drafts 2,57,vj_hy41_draft_q8w8_3v3072@96,1,27.84
+8K drafts 2,58,vj_hy41_draft_silu@36,1,3.04
+8K drafts 2,59,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+8K drafts 2,60,vj_hy41_draft_site@2,1,21.92
+8K drafts 2,61,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+8K drafts 2,62,vj_hy41_draft_qa_append@6,1,5.12
+8K drafts 2,63,vj_hy41_draft_q8w8_3v1024@44,1,8.48
+8K drafts 2,64,vj_hy41_draft_q_r3@352,1,11.36
+8K drafts 2,65,vj_hy41_draft_score_r3@1419,1,39.68
+8K drafts 2,66,vj_hy41_draft_softmax_r3@33,1,12.0
+8K drafts 2,67,vj_hy41_draft_sum4_r3@352,1,53.76
+8K drafts 2,68,vj_hy41_draft_value_r3@176,1,12.64
+8K drafts 2,69,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+8K drafts 2,70,vj_hy41_draft_site@2,1,22.72
+8K drafts 2,71,vj_hy41_draft_q8w8_3v3072@96,1,28.0
+8K drafts 2,72,vj_hy41_draft_silu@36,1,3.04
+8K drafts 2,73,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+8K drafts 2,74,vj_hy41_draft_site@2,1,21.6
+8K drafts 2,75,vj_hy41_draft_normSv@3,1,5.6
+8K drafts 2,76,vj_hy41_draft_hs_rows3@629,1,154.08
+8K drafts 2,77,vj_hy41_draft_q8w16_1@32,1,22.08
+8K drafts 2,78,vj_hy41_draft_silu@4,1,2.88
+8K drafts 2,79,vj_hy41_draft_q8w8_1@2,1,8.0
+8K drafts 2,80,vj_hy41_draft_ar_cell@1,1,8.64
+8K drafts 2,81,vj_hy41_draft_bound_wide@159,1,24.16
+8K drafts 2,82,vj_hy41_draft_hs_pick@60,1,11.36
+8K drafts 2,83,vj_hy41_draft_pick_cell@1,1,16.64
+8K drafts 2,84,vj_hy41_draft_embed@12,1,4.0
+8K drafts 2,85,vj_hy41_draft_normv@1,1,7.36
+8K drafts 2,86,vj_hy41_draft_q8w16_s@32,1,3.84
+8K drafts 2,87,vj_hy41_draft_silu@4,1,3.36
+8K drafts 2,88,vj_hy41_draft_q8w8_1@2,1,7.84
+8K drafts 2,89,vj_hy41_draft_ar_cell_s@1,1,3.36
+8K drafts 2,90,vj_hy41_draft_bound_wide@159,1,3.04
+8K drafts 2,91,vj_hy41_draft_hs_pick_s@60,1,3.2
+8K drafts 2,92,vj_hy41_draft_pick_cell_s@1,1,3.2
+8K drafts 2,93,vj_hy41_draft_embed@12,1,3.52
+8K drafts 2,94,vj_hy41_draft_normv@1,1,5.76
+8K drafts 2,95,vj_hy41_draft_q8w16_s@32,1,3.2
+8K drafts 2,96,vj_hy41_draft_silu@4,1,3.2
+8K drafts 2,97,vj_hy41_draft_q8w8_1@2,1,5.44
+8K drafts 2,98,vj_hy41_draft_ar_cell_s@1,1,2.88
+8K drafts 2,99,vj_hy41_draft_bound_wide@159,1,2.88
+8K drafts 2,100,vj_hy41_draft_hs_pick_s@60,1,2.56
+8K drafts 2,101,vj_hy41_draft_pick_cell_s@1,1,2.56
+8K drafts 2,0,empty,2,1.6
+8K drafts 2,1,vj_hy41_draft_start@39,2,7.84
+8K drafts 2,2,vj_hy41_draft_q8w16_1@48,2,28.96
+8K drafts 2,3,vj_hy41_draft_fuse@36,2,36.48
+8K drafts 2,4,vj_hy41_draft_normv@3,2,7.68
+8K drafts 2,5,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+8K drafts 2,6,vj_hy41_draft_qa_append@6,2,5.28
+8K drafts 2,7,vj_hy41_draft_q8w8_3v1024@40,2,10.72
+8K drafts 2,8,vj_hy41_draft_q_r3@320,2,11.2
+8K drafts 2,9,vj_hy41_draft_score_r3@1290,2,37.12
+8K drafts 2,10,vj_hy41_draft_softmax_r3@30,2,12.32
+8K drafts 2,11,vj_hy41_draft_sum4_r3@320,2,50.72
+8K drafts 2,12,vj_hy41_draft_value_r3@160,2,12.48
+8K drafts 2,13,vj_hy41_draft_q8w8_3v2560@48,2,16.48
+8K drafts 2,14,vj_hy41_draft_site@2,2,21.6
+8K drafts 2,15,vj_hy41_draft_q8w8_3v3072@96,2,28.0
+8K drafts 2,16,vj_hy41_draft_silu@36,2,3.04
+8K drafts 2,17,vj_hy41_draft_q8w8_3v3072@48,2,17.28
+8K drafts 2,18,vj_hy41_draft_site@2,2,22.08
+8K drafts 2,19,vj_hy41_draft_q8w8_3v3072@65,2,25.44
+8K drafts 2,20,vj_hy41_draft_qa_append@6,2,5.28
+8K drafts 2,21,vj_hy41_draft_q8w8_3v1024@40,2,8.8
+8K drafts 2,22,vj_hy41_draft_q_r3@320,2,10.24
+8K drafts 2,23,vj_hy41_draft_score_r3@1290,2,36.8
+8K drafts 2,24,vj_hy41_draft_softmax_r3@30,2,12.0
+8K drafts 2,25,vj_hy41_draft_sum4_r3@320,2,50.24
+8K drafts 2,26,vj_hy41_draft_value_r3@160,2,12.32
+8K drafts 2,27,vj_hy41_draft_q8w8_3v2560@48,2,15.84
+8K drafts 2,28,vj_hy41_draft_site@2,2,31.2
+8K drafts 2,29,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+8K drafts 2,30,vj_hy41_draft_silu@36,2,3.04
+8K drafts 2,31,vj_hy41_draft_q8w8_3v3072@48,2,17.76
+8K drafts 2,32,vj_hy41_draft_site@2,2,22.08
+8K drafts 2,33,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+8K drafts 2,34,vj_hy41_draft_qa_append@6,2,5.28
+8K drafts 2,35,vj_hy41_draft_q8w8_3v1024@40,2,9.12
+8K drafts 2,36,vj_hy41_draft_q_r3@320,2,11.52
+8K drafts 2,37,vj_hy41_draft_score_r3@1290,2,36.48
+8K drafts 2,38,vj_hy41_draft_softmax_r3@30,2,12.0
+8K drafts 2,39,vj_hy41_draft_sum4_r3@320,2,50.4
+8K drafts 2,40,vj_hy41_draft_value_r3@160,2,12.0
+8K drafts 2,41,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+8K drafts 2,42,vj_hy41_draft_site@2,2,31.2
+8K drafts 2,43,vj_hy41_draft_q8w8_3v3072@96,2,27.68
+8K drafts 2,44,vj_hy41_draft_silu@36,2,3.04
+8K drafts 2,45,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+8K drafts 2,46,vj_hy41_draft_site@2,2,21.92
+8K drafts 2,47,vj_hy41_draft_q8w8_3v3072@65,2,25.76
+8K drafts 2,48,vj_hy41_draft_qa_append@6,2,5.28
+8K drafts 2,49,vj_hy41_draft_q8w8_3v1024@40,2,8.48
+8K drafts 2,50,vj_hy41_draft_q_r3@320,2,10.72
+8K drafts 2,51,vj_hy41_draft_score_r3@1290,2,36.8
+8K drafts 2,52,vj_hy41_draft_softmax_r3@30,2,12.0
+8K drafts 2,53,vj_hy41_draft_sum4_r3@320,2,50.56
+8K drafts 2,54,vj_hy41_draft_value_r3@160,2,12.0
+8K drafts 2,55,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+8K drafts 2,56,vj_hy41_draft_site@2,2,29.44
+8K drafts 2,57,vj_hy41_draft_q8w8_3v3072@96,2,27.68
+8K drafts 2,58,vj_hy41_draft_silu@36,2,3.04
+8K drafts 2,59,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+8K drafts 2,60,vj_hy41_draft_site@2,2,21.76
+8K drafts 2,61,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+8K drafts 2,62,vj_hy41_draft_qa_append@6,2,5.28
+8K drafts 2,63,vj_hy41_draft_q8w8_3v1024@40,2,8.64
+8K drafts 2,64,vj_hy41_draft_q_r3@320,2,11.04
+8K drafts 2,65,vj_hy41_draft_score_r3@1290,2,36.8
+8K drafts 2,66,vj_hy41_draft_softmax_r3@30,2,12.0
+8K drafts 2,67,vj_hy41_draft_sum4_r3@320,2,50.08
+8K drafts 2,68,vj_hy41_draft_value_r3@160,2,12.32
+8K drafts 2,69,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+8K drafts 2,70,vj_hy41_draft_site@2,2,29.76
+8K drafts 2,71,vj_hy41_draft_q8w8_3v3072@96,2,27.68
+8K drafts 2,72,vj_hy41_draft_silu@36,2,3.2
+8K drafts 2,73,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+8K drafts 2,74,vj_hy41_draft_site@2,2,21.12
+8K drafts 2,75,vj_hy41_draft_normSv@3,2,5.6
+8K drafts 2,76,vj_hy41_draft_hs_rows3@629,2,154.24
+8K drafts 2,77,vj_hy41_draft_q8w16_1@32,2,21.92
+8K drafts 2,78,vj_hy41_draft_silu@4,2,2.88
+8K drafts 2,79,vj_hy41_draft_q8w8_1@2,2,8.0
+8K drafts 2,80,vj_hy41_draft_ar_cell@1,2,9.6
+8K drafts 2,81,vj_hy41_draft_bound_wide@159,2,24.16
+8K drafts 2,82,vj_hy41_draft_hs_pick@60,2,11.84
+8K drafts 2,83,vj_hy41_draft_pick_cell@1,2,16.16
+8K drafts 2,84,vj_hy41_draft_embed@12,2,4.0
+8K drafts 2,85,vj_hy41_draft_normv@1,2,7.36
+8K drafts 2,86,vj_hy41_draft_q8w16_s@32,2,3.84
+8K drafts 2,87,vj_hy41_draft_silu@4,2,3.36
+8K drafts 2,88,vj_hy41_draft_q8w8_1@2,2,8.16
+8K drafts 2,89,vj_hy41_draft_ar_cell_s@1,2,3.36
+8K drafts 2,90,vj_hy41_draft_bound_wide@159,2,3.04
+8K drafts 2,91,vj_hy41_draft_hs_pick_s@60,2,3.2
+8K drafts 2,92,vj_hy41_draft_pick_cell_s@1,2,3.2
+8K drafts 2,93,vj_hy41_draft_embed@12,2,3.52
+8K drafts 2,94,vj_hy41_draft_normv@1,2,5.92
+8K drafts 2,95,vj_hy41_draft_q8w16_s@32,2,3.2
+8K drafts 2,96,vj_hy41_draft_silu@4,2,3.04
+8K drafts 2,97,vj_hy41_draft_q8w8_1@2,2,5.6
+8K drafts 2,98,vj_hy41_draft_ar_cell_s@1,2,2.88
+8K drafts 2,99,vj_hy41_draft_bound_wide@159,2,2.88
+8K drafts 2,100,vj_hy41_draft_hs_pick_s@60,2,2.56
+8K drafts 2,101,vj_hy41_draft_pick_cell_s@1,2,2.56
+200K drafts,0,empty,0,1.44
+200K drafts,1,vj_hy41_draft_start@39,0,8.32
+200K drafts,2,vj_hy41_draft_q8w16_1@48,0,29.44
+200K drafts,3,vj_hy41_draft_fuse@36,0,23.2
+200K drafts,4,vj_hy41_draft_normv@3,0,7.52
+200K drafts,5,vj_hy41_draft_q8w8_3v3072@69,0,25.6
+200K drafts,6,vj_hy41_draft_qa_append@6,0,5.28
+200K drafts,7,vj_hy41_draft_q8w8_3v1024@44,0,10.24
+200K drafts,8,vj_hy41_draft_q_r3@352,0,12.32
+200K drafts,9,vj_hy41_draft_score_r3@1419,0,39.84
+200K drafts,10,vj_hy41_draft_softmax_r3@33,0,12.16
+200K drafts,11,vj_hy41_draft_sum4_r3@352,0,53.28
+200K drafts,12,vj_hy41_draft_value_r3@176,0,12.64
+200K drafts,13,vj_hy41_draft_q8w8_3v2816@48,0,17.12
+200K drafts,14,vj_hy41_draft_site@2,0,35.68
+200K drafts,15,vj_hy41_draft_q8w8_3v3072@96,0,27.68
+200K drafts,16,vj_hy41_draft_silu@36,0,3.04
+200K drafts,17,vj_hy41_draft_q8w8_3v3072@48,0,17.28
+200K drafts,18,vj_hy41_draft_site@2,0,22.88
+200K drafts,19,vj_hy41_draft_q8w8_3v3072@69,0,25.6
+200K drafts,20,vj_hy41_draft_qa_append@6,0,5.44
+200K drafts,21,vj_hy41_draft_q8w8_3v1024@44,0,9.28
+200K drafts,22,vj_hy41_draft_q_r3@352,0,10.56
+200K drafts,23,vj_hy41_draft_score_r3@1419,0,39.36
+200K drafts,24,vj_hy41_draft_softmax_r3@33,0,11.84
+200K drafts,25,vj_hy41_draft_sum4_r3@352,0,53.44
+200K drafts,26,vj_hy41_draft_value_r3@176,0,12.48
+200K drafts,27,vj_hy41_draft_q8w8_3v2816@48,0,16.0
+200K drafts,28,vj_hy41_draft_site@2,0,24.8
+200K drafts,29,vj_hy41_draft_q8w8_3v3072@96,0,27.84
+200K drafts,30,vj_hy41_draft_silu@36,0,3.04
+200K drafts,31,vj_hy41_draft_q8w8_3v3072@48,0,17.6
+200K drafts,32,vj_hy41_draft_site@2,0,22.56
+200K drafts,33,vj_hy41_draft_q8w8_3v3072@69,0,25.92
+200K drafts,34,vj_hy41_draft_qa_append@6,0,5.6
+200K drafts,35,vj_hy41_draft_q8w8_3v1024@44,0,9.28
+200K drafts,36,vj_hy41_draft_q_r3@352,0,11.36
+200K drafts,37,vj_hy41_draft_score_r3@1419,0,39.2
+200K drafts,38,vj_hy41_draft_softmax_r3@33,0,11.84
+200K drafts,39,vj_hy41_draft_sum4_r3@352,0,53.28
+200K drafts,40,vj_hy41_draft_value_r3@176,0,12.48
+200K drafts,41,vj_hy41_draft_q8w8_3v2816@48,0,16.16
+200K drafts,42,vj_hy41_draft_site@2,0,23.84
+200K drafts,43,vj_hy41_draft_q8w8_3v3072@96,0,27.84
+200K drafts,44,vj_hy41_draft_silu@36,0,3.04
+200K drafts,45,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+200K drafts,46,vj_hy41_draft_site@2,0,21.92
+200K drafts,47,vj_hy41_draft_q8w8_3v3072@69,0,26.24
+200K drafts,48,vj_hy41_draft_qa_append@6,0,5.44
+200K drafts,49,vj_hy41_draft_q8w8_3v1024@44,0,8.8
+200K drafts,50,vj_hy41_draft_q_r3@352,0,11.04
+200K drafts,51,vj_hy41_draft_score_r3@1419,0,39.52
+200K drafts,52,vj_hy41_draft_softmax_r3@33,0,11.84
+200K drafts,53,vj_hy41_draft_sum4_r3@352,0,53.28
+200K drafts,54,vj_hy41_draft_value_r3@176,0,12.64
+200K drafts,55,vj_hy41_draft_q8w8_3v2816@48,0,15.84
+200K drafts,56,vj_hy41_draft_site@2,0,22.08
+200K drafts,57,vj_hy41_draft_q8w8_3v3072@96,0,28.0
+200K drafts,58,vj_hy41_draft_silu@36,0,3.04
+200K drafts,59,vj_hy41_draft_q8w8_3v3072@48,0,17.6
+200K drafts,60,vj_hy41_draft_site@2,0,21.76
+200K drafts,61,vj_hy41_draft_q8w8_3v3072@69,0,25.6
+200K drafts,62,vj_hy41_draft_qa_append@6,0,5.44
+200K drafts,63,vj_hy41_draft_q8w8_3v1024@44,0,8.96
+200K drafts,64,vj_hy41_draft_q_r3@352,0,11.84
+200K drafts,65,vj_hy41_draft_score_r3@1419,0,39.36
+200K drafts,66,vj_hy41_draft_softmax_r3@33,0,12.0
+200K drafts,67,vj_hy41_draft_sum4_r3@352,0,53.28
+200K drafts,68,vj_hy41_draft_value_r3@176,0,12.48
+200K drafts,69,vj_hy41_draft_q8w8_3v2816@48,0,16.32
+200K drafts,70,vj_hy41_draft_site@2,0,22.24
+200K drafts,71,vj_hy41_draft_q8w8_3v3072@96,0,27.52
+200K drafts,72,vj_hy41_draft_silu@36,0,3.04
+200K drafts,73,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+200K drafts,74,vj_hy41_draft_site@2,0,21.76
+200K drafts,75,vj_hy41_draft_normSv@3,0,5.6
+200K drafts,76,vj_hy41_draft_hs_rows3@630,0,154.24
+200K drafts,77,vj_hy41_draft_q8w16_1@32,0,22.08
+200K drafts,78,vj_hy41_draft_silu@4,0,3.04
+200K drafts,79,vj_hy41_draft_q8w8_1@2,0,7.84
+200K drafts,80,vj_hy41_draft_ar_cell@1,0,9.12
+200K drafts,81,vj_hy41_draft_bound_wide@159,0,26.72
+200K drafts,82,vj_hy41_draft_hs_pick@60,0,11.52
+200K drafts,83,vj_hy41_draft_pick_cell@1,0,13.12
+200K drafts,84,vj_hy41_draft_embed@12,0,4.0
+200K drafts,85,vj_hy41_draft_normv@1,0,7.36
+200K drafts,86,vj_hy41_draft_q8w16_s@32,0,23.84
+200K drafts,87,vj_hy41_draft_silu@4,0,3.2
+200K drafts,88,vj_hy41_draft_q8w8_1@2,0,8.0
+200K drafts,89,vj_hy41_draft_ar_cell_s@1,0,8.96
+200K drafts,90,vj_hy41_draft_bound_wide@159,0,21.28
+200K drafts,91,vj_hy41_draft_hs_pick_s@60,0,11.52
+200K drafts,92,vj_hy41_draft_pick_cell_s@1,0,13.6
+200K drafts,93,vj_hy41_draft_embed@12,0,4.0
+200K drafts,94,vj_hy41_draft_normv@1,0,7.2
+200K drafts,95,vj_hy41_draft_q8w16_s@32,0,3.36
+200K drafts,96,vj_hy41_draft_silu@4,0,3.36
+200K drafts,97,vj_hy41_draft_q8w8_1@2,0,7.84
+200K drafts,98,vj_hy41_draft_ar_cell_s@1,0,3.04
+200K drafts,99,vj_hy41_draft_bound_wide@159,0,3.04
+200K drafts,100,vj_hy41_draft_hs_pick_s@60,0,2.72
+200K drafts,101,vj_hy41_draft_pick_cell_s@1,0,2.56
+200K drafts,0,empty,1,1.6
+200K drafts,1,vj_hy41_draft_start@39,1,8.32
+200K drafts,2,vj_hy41_draft_q8w16_1@48,1,29.44
+200K drafts,3,vj_hy41_draft_fuse@36,1,30.56
+200K drafts,4,vj_hy41_draft_normv@3,1,7.68
+200K drafts,5,vj_hy41_draft_q8w8_3v3072@69,1,26.72
+200K drafts,6,vj_hy41_draft_qa_append@6,1,5.28
+200K drafts,7,vj_hy41_draft_q8w8_3v1024@44,1,10.88
+200K drafts,8,vj_hy41_draft_q_r3@352,1,11.36
+200K drafts,9,vj_hy41_draft_score_r3@1419,1,39.84
+200K drafts,10,vj_hy41_draft_softmax_r3@33,1,12.0
+200K drafts,11,vj_hy41_draft_sum4_r3@352,1,54.08
+200K drafts,12,vj_hy41_draft_value_r3@176,1,12.8
+200K drafts,13,vj_hy41_draft_q8w8_3v2816@48,1,17.12
+200K drafts,14,vj_hy41_draft_site@2,1,24.48
+200K drafts,15,vj_hy41_draft_q8w8_3v3072@96,1,27.52
+200K drafts,16,vj_hy41_draft_silu@36,1,3.04
+200K drafts,17,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+200K drafts,18,vj_hy41_draft_site@2,1,22.72
+200K drafts,19,vj_hy41_draft_q8w8_3v3072@69,1,25.76
+200K drafts,20,vj_hy41_draft_qa_append@6,1,5.12
+200K drafts,21,vj_hy41_draft_q8w8_3v1024@44,1,9.76
+200K drafts,22,vj_hy41_draft_q_r3@352,1,11.36
+200K drafts,23,vj_hy41_draft_score_r3@1419,1,39.68
+200K drafts,24,vj_hy41_draft_softmax_r3@33,1,11.84
+200K drafts,25,vj_hy41_draft_sum4_r3@352,1,53.76
+200K drafts,26,vj_hy41_draft_value_r3@176,1,12.64
+200K drafts,27,vj_hy41_draft_q8w8_3v2816@48,1,15.84
+200K drafts,28,vj_hy41_draft_site@2,1,23.36
+200K drafts,29,vj_hy41_draft_q8w8_3v3072@96,1,28.16
+200K drafts,30,vj_hy41_draft_silu@36,1,2.88
+200K drafts,31,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+200K drafts,32,vj_hy41_draft_site@2,1,22.4
+200K drafts,33,vj_hy41_draft_q8w8_3v3072@69,1,26.56
+200K drafts,34,vj_hy41_draft_qa_append@6,1,5.28
+200K drafts,35,vj_hy41_draft_q8w8_3v1024@44,1,8.64
+200K drafts,36,vj_hy41_draft_q_r3@352,1,11.68
+200K drafts,37,vj_hy41_draft_score_r3@1419,1,39.36
+200K drafts,38,vj_hy41_draft_softmax_r3@33,1,11.84
+200K drafts,39,vj_hy41_draft_sum4_r3@352,1,53.6
+200K drafts,40,vj_hy41_draft_value_r3@176,1,12.48
+200K drafts,41,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+200K drafts,42,vj_hy41_draft_site@2,1,23.04
+200K drafts,43,vj_hy41_draft_q8w8_3v3072@96,1,28.0
+200K drafts,44,vj_hy41_draft_silu@36,1,2.88
+200K drafts,45,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+200K drafts,46,vj_hy41_draft_site@2,1,22.08
+200K drafts,47,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+200K drafts,48,vj_hy41_draft_qa_append@6,1,5.12
+200K drafts,49,vj_hy41_draft_q8w8_3v1024@44,1,8.8
+200K drafts,50,vj_hy41_draft_q_r3@352,1,10.4
+200K drafts,51,vj_hy41_draft_score_r3@1419,1,39.68
+200K drafts,52,vj_hy41_draft_softmax_r3@33,1,11.84
+200K drafts,53,vj_hy41_draft_sum4_r3@352,1,53.76
+200K drafts,54,vj_hy41_draft_value_r3@176,1,12.32
+200K drafts,55,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+200K drafts,56,vj_hy41_draft_site@2,1,23.04
+200K drafts,57,vj_hy41_draft_q8w8_3v3072@96,1,27.84
+200K drafts,58,vj_hy41_draft_silu@36,1,3.04
+200K drafts,59,vj_hy41_draft_q8w8_3v3072@48,1,17.6
+200K drafts,60,vj_hy41_draft_site@2,1,22.08
+200K drafts,61,vj_hy41_draft_q8w8_3v3072@69,1,25.76
+200K drafts,62,vj_hy41_draft_qa_append@6,1,5.12
+200K drafts,63,vj_hy41_draft_q8w8_3v1024@44,1,8.48
+200K drafts,64,vj_hy41_draft_q_r3@352,1,11.36
+200K drafts,65,vj_hy41_draft_score_r3@1419,1,39.52
+200K drafts,66,vj_hy41_draft_softmax_r3@33,1,12.0
+200K drafts,67,vj_hy41_draft_sum4_r3@352,1,53.76
+200K drafts,68,vj_hy41_draft_value_r3@176,1,12.8
+200K drafts,69,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+200K drafts,70,vj_hy41_draft_site@2,1,22.72
+200K drafts,71,vj_hy41_draft_q8w8_3v3072@96,1,28.0
+200K drafts,72,vj_hy41_draft_silu@36,1,3.04
+200K drafts,73,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+200K drafts,74,vj_hy41_draft_site@2,1,21.6
+200K drafts,75,vj_hy41_draft_normSv@3,1,5.6
+200K drafts,76,vj_hy41_draft_hs_rows3@629,1,154.08
+200K drafts,77,vj_hy41_draft_q8w16_1@32,1,22.08
+200K drafts,78,vj_hy41_draft_silu@4,1,2.88
+200K drafts,79,vj_hy41_draft_q8w8_1@2,1,8.0
+200K drafts,80,vj_hy41_draft_ar_cell@1,1,8.96
+200K drafts,81,vj_hy41_draft_bound_wide@159,1,24.0
+200K drafts,82,vj_hy41_draft_hs_pick@60,1,11.36
+200K drafts,83,vj_hy41_draft_pick_cell@1,1,16.64
+200K drafts,84,vj_hy41_draft_embed@12,1,4.0
+200K drafts,85,vj_hy41_draft_normv@1,1,7.2
+200K drafts,86,vj_hy41_draft_q8w16_s@32,1,23.84
+200K drafts,87,vj_hy41_draft_silu@4,1,3.2
+200K drafts,88,vj_hy41_draft_q8w8_1@2,1,7.84
+200K drafts,89,vj_hy41_draft_ar_cell_s@1,1,8.32
+200K drafts,90,vj_hy41_draft_bound_wide@159,1,21.44
+200K drafts,91,vj_hy41_draft_hs_pick_s@60,1,11.68
+200K drafts,92,vj_hy41_draft_pick_cell_s@1,1,13.44
+200K drafts,93,vj_hy41_draft_embed@12,1,3.84
+200K drafts,94,vj_hy41_draft_normv@1,1,7.36
+200K drafts,95,vj_hy41_draft_q8w16_s@32,1,3.36
+200K drafts,96,vj_hy41_draft_silu@4,1,3.2
+200K drafts,97,vj_hy41_draft_q8w8_1@2,1,8.0
+200K drafts,98,vj_hy41_draft_ar_cell_s@1,1,3.04
+200K drafts,99,vj_hy41_draft_bound_wide@159,1,3.04
+200K drafts,100,vj_hy41_draft_hs_pick_s@60,1,2.56
+200K drafts,101,vj_hy41_draft_pick_cell_s@1,1,2.56
+200K drafts,0,empty,2,1.6
+200K drafts,1,vj_hy41_draft_start@39,2,8.16
+200K drafts,2,vj_hy41_draft_q8w16_1@48,2,29.12
+200K drafts,3,vj_hy41_draft_fuse@36,2,36.16
+200K drafts,4,vj_hy41_draft_normv@3,2,7.84
+200K drafts,5,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+200K drafts,6,vj_hy41_draft_qa_append@6,2,5.28
+200K drafts,7,vj_hy41_draft_q8w8_3v1024@40,2,10.72
+200K drafts,8,vj_hy41_draft_q_r3@320,2,11.52
+200K drafts,9,vj_hy41_draft_score_r3@1290,2,37.12
+200K drafts,10,vj_hy41_draft_softmax_r3@30,2,12.32
+200K drafts,11,vj_hy41_draft_sum4_r3@320,2,50.56
+200K drafts,12,vj_hy41_draft_value_r3@160,2,12.48
+200K drafts,13,vj_hy41_draft_q8w8_3v2560@48,2,16.48
+200K drafts,14,vj_hy41_draft_site@2,2,21.76
+200K drafts,15,vj_hy41_draft_q8w8_3v3072@96,2,28.0
+200K drafts,16,vj_hy41_draft_silu@36,2,3.04
+200K drafts,17,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+200K drafts,18,vj_hy41_draft_site@2,2,22.24
+200K drafts,19,vj_hy41_draft_q8w8_3v3072@65,2,25.6
+200K drafts,20,vj_hy41_draft_qa_append@6,2,5.28
+200K drafts,21,vj_hy41_draft_q8w8_3v1024@40,2,8.96
+200K drafts,22,vj_hy41_draft_q_r3@320,2,10.4
+200K drafts,23,vj_hy41_draft_score_r3@1290,2,36.64
+200K drafts,24,vj_hy41_draft_softmax_r3@30,2,12.0
+200K drafts,25,vj_hy41_draft_sum4_r3@320,2,50.24
+200K drafts,26,vj_hy41_draft_value_r3@160,2,12.32
+200K drafts,27,vj_hy41_draft_q8w8_3v2560@48,2,15.84
+200K drafts,28,vj_hy41_draft_site@2,2,31.68
+200K drafts,29,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+200K drafts,30,vj_hy41_draft_silu@36,2,3.04
+200K drafts,31,vj_hy41_draft_q8w8_3v3072@48,2,17.76
+200K drafts,32,vj_hy41_draft_site@2,2,22.4
+200K drafts,33,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+200K drafts,34,vj_hy41_draft_qa_append@6,2,5.28
+200K drafts,35,vj_hy41_draft_q8w8_3v1024@40,2,9.28
+200K drafts,36,vj_hy41_draft_q_r3@320,2,11.52
+200K drafts,37,vj_hy41_draft_score_r3@1290,2,36.64
+200K drafts,38,vj_hy41_draft_softmax_r3@30,2,12.0
+200K drafts,39,vj_hy41_draft_sum4_r3@320,2,50.4
+200K drafts,40,vj_hy41_draft_value_r3@160,2,11.84
+200K drafts,41,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+200K drafts,42,vj_hy41_draft_site@2,2,31.04
+200K drafts,43,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+200K drafts,44,vj_hy41_draft_silu@36,2,3.04
+200K drafts,45,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+200K drafts,46,vj_hy41_draft_site@2,2,21.92
+200K drafts,47,vj_hy41_draft_q8w8_3v3072@65,2,25.76
+200K drafts,48,vj_hy41_draft_qa_append@6,2,5.12
+200K drafts,49,vj_hy41_draft_q8w8_3v1024@40,2,8.48
+200K drafts,50,vj_hy41_draft_q_r3@320,2,11.04
+200K drafts,51,vj_hy41_draft_score_r3@1290,2,36.8
+200K drafts,52,vj_hy41_draft_softmax_r3@30,2,11.84
+200K drafts,53,vj_hy41_draft_sum4_r3@320,2,50.4
+200K drafts,54,vj_hy41_draft_value_r3@160,2,12.0
+200K drafts,55,vj_hy41_draft_q8w8_3v2560@48,2,15.52
+200K drafts,56,vj_hy41_draft_site@2,2,29.44
+200K drafts,57,vj_hy41_draft_q8w8_3v3072@96,2,28.0
+200K drafts,58,vj_hy41_draft_silu@36,2,3.04
+200K drafts,59,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+200K drafts,60,vj_hy41_draft_site@2,2,21.6
+200K drafts,61,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+200K drafts,62,vj_hy41_draft_qa_append@6,2,5.28
+200K drafts,63,vj_hy41_draft_q8w8_3v1024@40,2,8.64
+200K drafts,64,vj_hy41_draft_q_r3@320,2,11.04
+200K drafts,65,vj_hy41_draft_score_r3@1290,2,36.64
+200K drafts,66,vj_hy41_draft_softmax_r3@30,2,12.0
+200K drafts,67,vj_hy41_draft_sum4_r3@320,2,50.24
+200K drafts,68,vj_hy41_draft_value_r3@160,2,12.32
+200K drafts,69,vj_hy41_draft_q8w8_3v2560@48,2,15.52
+200K drafts,70,vj_hy41_draft_site@2,2,30.4
+200K drafts,71,vj_hy41_draft_q8w8_3v3072@96,2,27.68
+200K drafts,72,vj_hy41_draft_silu@36,2,3.2
+200K drafts,73,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+200K drafts,74,vj_hy41_draft_site@2,2,21.28
+200K drafts,75,vj_hy41_draft_normSv@3,2,5.6
+200K drafts,76,vj_hy41_draft_hs_rows3@629,2,154.08
+200K drafts,77,vj_hy41_draft_q8w16_1@32,2,21.92
+200K drafts,78,vj_hy41_draft_silu@4,2,2.88
+200K drafts,79,vj_hy41_draft_q8w8_1@2,2,8.0
+200K drafts,80,vj_hy41_draft_ar_cell@1,2,9.76
+200K drafts,81,vj_hy41_draft_bound_wide@159,2,24.16
+200K drafts,82,vj_hy41_draft_hs_pick@60,2,11.68
+200K drafts,83,vj_hy41_draft_pick_cell@1,2,16.16
+200K drafts,84,vj_hy41_draft_embed@12,2,4.0
+200K drafts,85,vj_hy41_draft_normv@1,2,7.36
+200K drafts,86,vj_hy41_draft_q8w16_s@32,2,23.68
+200K drafts,87,vj_hy41_draft_silu@4,2,3.36
+200K drafts,88,vj_hy41_draft_q8w8_1@2,2,8.16
+200K drafts,89,vj_hy41_draft_ar_cell_s@1,2,7.84
+200K drafts,90,vj_hy41_draft_bound_wide@159,2,21.28
+200K drafts,91,vj_hy41_draft_hs_pick_s@60,2,11.52
+200K drafts,92,vj_hy41_draft_pick_cell_s@1,2,13.92
+200K drafts,93,vj_hy41_draft_embed@12,2,4.0
+200K drafts,94,vj_hy41_draft_normv@1,2,7.2
+200K drafts,95,vj_hy41_draft_q8w16_s@32,2,3.36
+200K drafts,96,vj_hy41_draft_silu@4,2,3.36
+200K drafts,97,vj_hy41_draft_q8w8_1@2,2,8.0
+200K drafts,98,vj_hy41_draft_ar_cell_s@1,2,3.04
+200K drafts,99,vj_hy41_draft_bound_wide@159,2,3.04
+200K drafts,100,vj_hy41_draft_hs_pick_s@60,2,2.56
+200K drafts,101,vj_hy41_draft_pick_cell_s@1,2,2.72
+200K drafts 2,0,empty,0,1.44
+200K drafts 2,1,vj_hy41_draft_start@39,0,8.16
+200K drafts 2,2,vj_hy41_draft_q8w16_1@48,0,29.44
+200K drafts 2,3,vj_hy41_draft_fuse@36,0,23.04
+200K drafts 2,4,vj_hy41_draft_normv@3,0,7.52
+200K drafts 2,5,vj_hy41_draft_q8w8_3v3072@69,0,25.44
+200K drafts 2,6,vj_hy41_draft_qa_append@6,0,5.28
+200K drafts 2,7,vj_hy41_draft_q8w8_3v1024@44,0,10.24
+200K drafts 2,8,vj_hy41_draft_q_r3@352,0,12.32
+200K drafts 2,9,vj_hy41_draft_score_r3@1419,0,39.84
+200K drafts 2,10,vj_hy41_draft_softmax_r3@33,0,12.16
+200K drafts 2,11,vj_hy41_draft_sum4_r3@352,0,53.6
+200K drafts 2,12,vj_hy41_draft_value_r3@176,0,12.64
+200K drafts 2,13,vj_hy41_draft_q8w8_3v2816@48,0,17.12
+200K drafts 2,14,vj_hy41_draft_site@2,0,35.04
+200K drafts 2,15,vj_hy41_draft_q8w8_3v3072@96,0,27.68
+200K drafts 2,16,vj_hy41_draft_silu@36,0,3.04
+200K drafts 2,17,vj_hy41_draft_q8w8_3v3072@48,0,17.28
+200K drafts 2,18,vj_hy41_draft_site@2,0,22.88
+200K drafts 2,19,vj_hy41_draft_q8w8_3v3072@69,0,25.76
+200K drafts 2,20,vj_hy41_draft_qa_append@6,0,5.44
+200K drafts 2,21,vj_hy41_draft_q8w8_3v1024@44,0,9.28
+200K drafts 2,22,vj_hy41_draft_q_r3@352,0,10.08
+200K drafts 2,23,vj_hy41_draft_score_r3@1419,0,39.36
+200K drafts 2,24,vj_hy41_draft_softmax_r3@33,0,11.84
+200K drafts 2,25,vj_hy41_draft_sum4_r3@352,0,53.12
+200K drafts 2,26,vj_hy41_draft_value_r3@176,0,12.48
+200K drafts 2,27,vj_hy41_draft_q8w8_3v2816@48,0,15.84
+200K drafts 2,28,vj_hy41_draft_site@2,0,24.8
+200K drafts 2,29,vj_hy41_draft_q8w8_3v3072@96,0,27.68
+200K drafts 2,30,vj_hy41_draft_silu@36,0,3.04
+200K drafts 2,31,vj_hy41_draft_q8w8_3v3072@48,0,17.6
+200K drafts 2,32,vj_hy41_draft_site@2,0,22.56
+200K drafts 2,33,vj_hy41_draft_q8w8_3v3072@69,0,25.92
+200K drafts 2,34,vj_hy41_draft_qa_append@6,0,5.6
+200K drafts 2,35,vj_hy41_draft_q8w8_3v1024@44,0,9.28
+200K drafts 2,36,vj_hy41_draft_q_r3@352,0,11.04
+200K drafts 2,37,vj_hy41_draft_score_r3@1419,0,39.2
+200K drafts 2,38,vj_hy41_draft_softmax_r3@33,0,11.84
+200K drafts 2,39,vj_hy41_draft_sum4_r3@352,0,53.28
+200K drafts 2,40,vj_hy41_draft_value_r3@176,0,12.32
+200K drafts 2,41,vj_hy41_draft_q8w8_3v2816@48,0,16.32
+200K drafts 2,42,vj_hy41_draft_site@2,0,24.16
+200K drafts 2,43,vj_hy41_draft_q8w8_3v3072@96,0,27.68
+200K drafts 2,44,vj_hy41_draft_silu@36,0,3.04
+200K drafts 2,45,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+200K drafts 2,46,vj_hy41_draft_site@2,0,21.92
+200K drafts 2,47,vj_hy41_draft_q8w8_3v3072@69,0,26.24
+200K drafts 2,48,vj_hy41_draft_qa_append@6,0,5.44
+200K drafts 2,49,vj_hy41_draft_q8w8_3v1024@44,0,8.8
+200K drafts 2,50,vj_hy41_draft_q_r3@352,0,10.56
+200K drafts 2,51,vj_hy41_draft_score_r3@1419,0,39.52
+200K drafts 2,52,vj_hy41_draft_softmax_r3@33,0,11.84
+200K drafts 2,53,vj_hy41_draft_sum4_r3@352,0,53.44
+200K drafts 2,54,vj_hy41_draft_value_r3@176,0,12.48
+200K drafts 2,55,vj_hy41_draft_q8w8_3v2816@48,0,16.0
+200K drafts 2,56,vj_hy41_draft_site@2,0,22.08
+200K drafts 2,57,vj_hy41_draft_q8w8_3v3072@96,0,28.0
+200K drafts 2,58,vj_hy41_draft_silu@36,0,3.04
+200K drafts 2,59,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+200K drafts 2,60,vj_hy41_draft_site@2,0,21.44
+200K drafts 2,61,vj_hy41_draft_q8w8_3v3072@69,0,25.44
+200K drafts 2,62,vj_hy41_draft_qa_append@6,0,5.44
+200K drafts 2,63,vj_hy41_draft_q8w8_3v1024@44,0,8.96
+200K drafts 2,64,vj_hy41_draft_q_r3@352,0,11.84
+200K drafts 2,65,vj_hy41_draft_score_r3@1419,0,39.36
+200K drafts 2,66,vj_hy41_draft_softmax_r3@33,0,12.16
+200K drafts 2,67,vj_hy41_draft_sum4_r3@352,0,53.44
+200K drafts 2,68,vj_hy41_draft_value_r3@176,0,12.48
+200K drafts 2,69,vj_hy41_draft_q8w8_3v2816@48,0,16.32
+200K drafts 2,70,vj_hy41_draft_site@2,0,22.24
+200K drafts 2,71,vj_hy41_draft_q8w8_3v3072@96,0,27.52
+200K drafts 2,72,vj_hy41_draft_silu@36,0,3.04
+200K drafts 2,73,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+200K drafts 2,74,vj_hy41_draft_site@2,0,21.6
+200K drafts 2,75,vj_hy41_draft_normSv@3,0,5.6
+200K drafts 2,76,vj_hy41_draft_hs_rows3@630,0,154.24
+200K drafts 2,77,vj_hy41_draft_q8w16_1@32,0,22.08
+200K drafts 2,78,vj_hy41_draft_silu@4,0,2.88
+200K drafts 2,79,vj_hy41_draft_q8w8_1@2,0,8.0
+200K drafts 2,80,vj_hy41_draft_ar_cell@1,0,9.44
+200K drafts 2,81,vj_hy41_draft_bound_wide@159,0,26.56
+200K drafts 2,82,vj_hy41_draft_hs_pick@60,0,11.36
+200K drafts 2,83,vj_hy41_draft_pick_cell@1,0,13.12
+200K drafts 2,84,vj_hy41_draft_embed@12,0,4.0
+200K drafts 2,85,vj_hy41_draft_normv@1,0,7.36
+200K drafts 2,86,vj_hy41_draft_q8w16_s@32,0,3.84
+200K drafts 2,87,vj_hy41_draft_silu@4,0,3.36
+200K drafts 2,88,vj_hy41_draft_q8w8_1@2,0,8.0
+200K drafts 2,89,vj_hy41_draft_ar_cell_s@1,0,3.36
+200K drafts 2,90,vj_hy41_draft_bound_wide@159,0,3.04
+200K drafts 2,91,vj_hy41_draft_hs_pick_s@60,0,3.2
+200K drafts 2,92,vj_hy41_draft_pick_cell_s@1,0,3.04
+200K drafts 2,93,vj_hy41_draft_embed@12,0,3.52
+200K drafts 2,94,vj_hy41_draft_normv@1,0,5.92
+200K drafts 2,95,vj_hy41_draft_q8w16_s@32,0,3.2
+200K drafts 2,96,vj_hy41_draft_silu@4,0,3.2
+200K drafts 2,97,vj_hy41_draft_q8w8_1@2,0,5.28
+200K drafts 2,98,vj_hy41_draft_ar_cell_s@1,0,2.88
+200K drafts 2,99,vj_hy41_draft_bound_wide@159,0,2.88
+200K drafts 2,100,vj_hy41_draft_hs_pick_s@60,0,2.56
+200K drafts 2,101,vj_hy41_draft_pick_cell_s@1,0,2.56
+200K drafts 2,0,empty,1,1.6
+200K drafts 2,1,vj_hy41_draft_start@39,1,8.16
+200K drafts 2,2,vj_hy41_draft_q8w16_1@48,1,29.44
+200K drafts 2,3,vj_hy41_draft_fuse@36,1,28.96
+200K drafts 2,4,vj_hy41_draft_normv@3,1,7.52
+200K drafts 2,5,vj_hy41_draft_q8w8_3v3072@69,1,26.56
+200K drafts 2,6,vj_hy41_draft_qa_append@6,1,5.28
+200K drafts 2,7,vj_hy41_draft_q8w8_3v1024@44,1,10.72
+200K drafts 2,8,vj_hy41_draft_q_r3@352,1,11.04
+200K drafts 2,9,vj_hy41_draft_score_r3@1419,1,39.84
+200K drafts 2,10,vj_hy41_draft_softmax_r3@33,1,12.0
+200K drafts 2,11,vj_hy41_draft_sum4_r3@352,1,54.08
+200K drafts 2,12,vj_hy41_draft_value_r3@176,1,12.8
+200K drafts 2,13,vj_hy41_draft_q8w8_3v2816@48,1,17.12
+200K drafts 2,14,vj_hy41_draft_site@2,1,24.48
+200K drafts 2,15,vj_hy41_draft_q8w8_3v3072@96,1,27.36
+200K drafts 2,16,vj_hy41_draft_silu@36,1,3.04
+200K drafts 2,17,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+200K drafts 2,18,vj_hy41_draft_site@2,1,22.56
+200K drafts 2,19,vj_hy41_draft_q8w8_3v3072@69,1,25.44
+200K drafts 2,20,vj_hy41_draft_qa_append@6,1,5.28
+200K drafts 2,21,vj_hy41_draft_q8w8_3v1024@44,1,9.76
+200K drafts 2,22,vj_hy41_draft_q_r3@352,1,11.36
+200K drafts 2,23,vj_hy41_draft_score_r3@1419,1,39.84
+200K drafts 2,24,vj_hy41_draft_softmax_r3@33,1,11.84
+200K drafts 2,25,vj_hy41_draft_sum4_r3@352,1,53.76
+200K drafts 2,26,vj_hy41_draft_value_r3@176,1,12.64
+200K drafts 2,27,vj_hy41_draft_q8w8_3v2816@48,1,15.84
+200K drafts 2,28,vj_hy41_draft_site@2,1,23.36
+200K drafts 2,29,vj_hy41_draft_q8w8_3v3072@96,1,28.0
+200K drafts 2,30,vj_hy41_draft_silu@36,1,2.88
+200K drafts 2,31,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+200K drafts 2,32,vj_hy41_draft_site@2,1,22.56
+200K drafts 2,33,vj_hy41_draft_q8w8_3v3072@69,1,26.56
+200K drafts 2,34,vj_hy41_draft_qa_append@6,1,5.28
+200K drafts 2,35,vj_hy41_draft_q8w8_3v1024@44,1,8.64
+200K drafts 2,36,vj_hy41_draft_q_r3@352,1,11.52
+200K drafts 2,37,vj_hy41_draft_score_r3@1419,1,39.52
+200K drafts 2,38,vj_hy41_draft_softmax_r3@33,1,11.84
+200K drafts 2,39,vj_hy41_draft_sum4_r3@352,1,53.76
+200K drafts 2,40,vj_hy41_draft_value_r3@176,1,12.48
+200K drafts 2,41,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+200K drafts 2,42,vj_hy41_draft_site@2,1,23.2
+200K drafts 2,43,vj_hy41_draft_q8w8_3v3072@96,1,27.84
+200K drafts 2,44,vj_hy41_draft_silu@36,1,2.88
+200K drafts 2,45,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+200K drafts 2,46,vj_hy41_draft_site@2,1,22.24
+200K drafts 2,47,vj_hy41_draft_q8w8_3v3072@69,1,25.76
+200K drafts 2,48,vj_hy41_draft_qa_append@6,1,5.12
+200K drafts 2,49,vj_hy41_draft_q8w8_3v1024@44,1,8.8
+200K drafts 2,50,vj_hy41_draft_q_r3@352,1,10.08
+200K drafts 2,51,vj_hy41_draft_score_r3@1419,1,39.68
+200K drafts 2,52,vj_hy41_draft_softmax_r3@33,1,11.84
+200K drafts 2,53,vj_hy41_draft_sum4_r3@352,1,53.92
+200K drafts 2,54,vj_hy41_draft_value_r3@176,1,12.32
+200K drafts 2,55,vj_hy41_draft_q8w8_3v2816@48,1,16.0
+200K drafts 2,56,vj_hy41_draft_site@2,1,23.04
+200K drafts 2,57,vj_hy41_draft_q8w8_3v3072@96,1,27.84
+200K drafts 2,58,vj_hy41_draft_silu@36,1,3.04
+200K drafts 2,59,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+200K drafts 2,60,vj_hy41_draft_site@2,1,21.92
+200K drafts 2,61,vj_hy41_draft_q8w8_3v3072@69,1,25.76
+200K drafts 2,62,vj_hy41_draft_qa_append@6,1,5.12
+200K drafts 2,63,vj_hy41_draft_q8w8_3v1024@44,1,8.48
+200K drafts 2,64,vj_hy41_draft_q_r3@352,1,11.36
+200K drafts 2,65,vj_hy41_draft_score_r3@1419,1,39.68
+200K drafts 2,66,vj_hy41_draft_softmax_r3@33,1,12.0
+200K drafts 2,67,vj_hy41_draft_sum4_r3@352,1,53.92
+200K drafts 2,68,vj_hy41_draft_value_r3@176,1,12.8
+200K drafts 2,69,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+200K drafts 2,70,vj_hy41_draft_site@2,1,23.04
+200K drafts 2,71,vj_hy41_draft_q8w8_3v3072@96,1,28.16
+200K drafts 2,72,vj_hy41_draft_silu@36,1,2.88
+200K drafts 2,73,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+200K drafts 2,74,vj_hy41_draft_site@2,1,21.44
+200K drafts 2,75,vj_hy41_draft_normSv@3,1,5.6
+200K drafts 2,76,vj_hy41_draft_hs_rows3@629,1,154.24
+200K drafts 2,77,vj_hy41_draft_q8w16_1@32,1,22.08
+200K drafts 2,78,vj_hy41_draft_silu@4,1,2.88
+200K drafts 2,79,vj_hy41_draft_q8w8_1@2,1,8.0
+200K drafts 2,80,vj_hy41_draft_ar_cell@1,1,8.64
+200K drafts 2,81,vj_hy41_draft_bound_wide@159,1,24.16
+200K drafts 2,82,vj_hy41_draft_hs_pick@60,1,11.2
+200K drafts 2,83,vj_hy41_draft_pick_cell@1,1,16.64
+200K drafts 2,84,vj_hy41_draft_embed@12,1,4.0
+200K drafts 2,85,vj_hy41_draft_normv@1,1,7.36
+200K drafts 2,86,vj_hy41_draft_q8w16_s@32,1,3.84
+200K drafts 2,87,vj_hy41_draft_silu@4,1,3.36
+200K drafts 2,88,vj_hy41_draft_q8w8_1@2,1,7.84
+200K drafts 2,89,vj_hy41_draft_ar_cell_s@1,1,3.36
+200K drafts 2,90,vj_hy41_draft_bound_wide@159,1,3.04
+200K drafts 2,91,vj_hy41_draft_hs_pick_s@60,1,3.2
+200K drafts 2,92,vj_hy41_draft_pick_cell_s@1,1,3.04
+200K drafts 2,93,vj_hy41_draft_embed@12,1,3.52
+200K drafts 2,94,vj_hy41_draft_normv@1,1,5.76
+200K drafts 2,95,vj_hy41_draft_q8w16_s@32,1,3.2
+200K drafts 2,96,vj_hy41_draft_silu@4,1,3.04
+200K drafts 2,97,vj_hy41_draft_q8w8_1@2,1,5.44
+200K drafts 2,98,vj_hy41_draft_ar_cell_s@1,1,2.88
+200K drafts 2,99,vj_hy41_draft_bound_wide@159,1,2.88
+200K drafts 2,100,vj_hy41_draft_hs_pick_s@60,1,2.56
+200K drafts 2,101,vj_hy41_draft_pick_cell_s@1,1,2.56
+200K drafts 2,0,empty,2,1.6
+200K drafts 2,1,vj_hy41_draft_start@39,2,7.84
+200K drafts 2,2,vj_hy41_draft_q8w16_1@48,2,29.12
+200K drafts 2,3,vj_hy41_draft_fuse@36,2,34.72
+200K drafts 2,4,vj_hy41_draft_normv@3,2,7.68
+200K drafts 2,5,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+200K drafts 2,6,vj_hy41_draft_qa_append@6,2,5.28
+200K drafts 2,7,vj_hy41_draft_q8w8_3v1024@40,2,10.72
+200K drafts 2,8,vj_hy41_draft_q_r3@320,2,11.36
+200K drafts 2,9,vj_hy41_draft_score_r3@1290,2,36.96
+200K drafts 2,10,vj_hy41_draft_softmax_r3@30,2,12.16
+200K drafts 2,11,vj_hy41_draft_sum4_r3@320,2,50.4
+200K drafts 2,12,vj_hy41_draft_value_r3@160,2,12.32
+200K drafts 2,13,vj_hy41_draft_q8w8_3v2560@48,2,16.48
+200K drafts 2,14,vj_hy41_draft_site@2,2,21.6
+200K drafts 2,15,vj_hy41_draft_q8w8_3v3072@96,2,28.0
+200K drafts 2,16,vj_hy41_draft_silu@36,2,3.04
+200K drafts 2,17,vj_hy41_draft_q8w8_3v3072@48,2,17.28
+200K drafts 2,18,vj_hy41_draft_site@2,2,21.92
+200K drafts 2,19,vj_hy41_draft_q8w8_3v3072@65,2,25.44
+200K drafts 2,20,vj_hy41_draft_qa_append@6,2,5.28
+200K drafts 2,21,vj_hy41_draft_q8w8_3v1024@40,2,8.8
+200K drafts 2,22,vj_hy41_draft_q_r3@320,2,10.24
+200K drafts 2,23,vj_hy41_draft_score_r3@1290,2,36.64
+200K drafts 2,24,vj_hy41_draft_softmax_r3@30,2,12.0
+200K drafts 2,25,vj_hy41_draft_sum4_r3@320,2,50.08
+200K drafts 2,26,vj_hy41_draft_value_r3@160,2,12.32
+200K drafts 2,27,vj_hy41_draft_q8w8_3v2560@48,2,15.84
+200K drafts 2,28,vj_hy41_draft_site@2,2,31.68
+200K drafts 2,29,vj_hy41_draft_q8w8_3v3072@96,2,27.68
+200K drafts 2,30,vj_hy41_draft_silu@36,2,3.04
+200K drafts 2,31,vj_hy41_draft_q8w8_3v3072@48,2,17.76
+200K drafts 2,32,vj_hy41_draft_site@2,2,22.4
+200K drafts 2,33,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+200K drafts 2,34,vj_hy41_draft_qa_append@6,2,5.44
+200K drafts 2,35,vj_hy41_draft_q8w8_3v1024@40,2,9.12
+200K drafts 2,36,vj_hy41_draft_q_r3@320,2,11.36
+200K drafts 2,37,vj_hy41_draft_score_r3@1290,2,36.64
+200K drafts 2,38,vj_hy41_draft_softmax_r3@30,2,11.84
+200K drafts 2,39,vj_hy41_draft_sum4_r3@320,2,50.24
+200K drafts 2,40,vj_hy41_draft_value_r3@160,2,11.84
+200K drafts 2,41,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+200K drafts 2,42,vj_hy41_draft_site@2,2,30.56
+200K drafts 2,43,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+200K drafts 2,44,vj_hy41_draft_silu@36,2,3.04
+200K drafts 2,45,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+200K drafts 2,46,vj_hy41_draft_site@2,2,21.76
+200K drafts 2,47,vj_hy41_draft_q8w8_3v3072@65,2,25.76
+200K drafts 2,48,vj_hy41_draft_qa_append@6,2,5.28
+200K drafts 2,49,vj_hy41_draft_q8w8_3v1024@40,2,8.32
+200K drafts 2,50,vj_hy41_draft_q_r3@320,2,10.72
+200K drafts 2,51,vj_hy41_draft_score_r3@1290,2,36.8
+200K drafts 2,52,vj_hy41_draft_softmax_r3@30,2,11.84
+200K drafts 2,53,vj_hy41_draft_sum4_r3@320,2,50.56
+200K drafts 2,54,vj_hy41_draft_value_r3@160,2,12.0
+200K drafts 2,55,vj_hy41_draft_q8w8_3v2560@48,2,15.52
+200K drafts 2,56,vj_hy41_draft_site@2,2,29.44
+200K drafts 2,57,vj_hy41_draft_q8w8_3v3072@96,2,28.0
+200K drafts 2,58,vj_hy41_draft_silu@36,2,3.04
+200K drafts 2,59,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+200K drafts 2,60,vj_hy41_draft_site@2,2,21.28
+200K drafts 2,61,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+200K drafts 2,62,vj_hy41_draft_qa_append@6,2,5.12
+200K drafts 2,63,vj_hy41_draft_q8w8_3v1024@40,2,8.64
+200K drafts 2,64,vj_hy41_draft_q_r3@320,2,11.04
+200K drafts 2,65,vj_hy41_draft_score_r3@1290,2,36.64
+200K drafts 2,66,vj_hy41_draft_softmax_r3@30,2,12.0
+200K drafts 2,67,vj_hy41_draft_sum4_r3@320,2,49.92
+200K drafts 2,68,vj_hy41_draft_value_r3@160,2,12.32
+200K drafts 2,69,vj_hy41_draft_q8w8_3v2560@48,2,15.52
+200K drafts 2,70,vj_hy41_draft_site@2,2,30.72
+200K drafts 2,71,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+200K drafts 2,72,vj_hy41_draft_silu@36,2,3.2
+200K drafts 2,73,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+200K drafts 2,74,vj_hy41_draft_site@2,2,21.44
+200K drafts 2,75,vj_hy41_draft_normSv@3,2,5.6
+200K drafts 2,76,vj_hy41_draft_hs_rows3@629,2,154.08
+200K drafts 2,77,vj_hy41_draft_q8w16_1@32,2,21.92
+200K drafts 2,78,vj_hy41_draft_silu@4,2,2.88
+200K drafts 2,79,vj_hy41_draft_q8w8_1@2,2,8.0
+200K drafts 2,80,vj_hy41_draft_ar_cell@1,2,9.76
+200K drafts 2,81,vj_hy41_draft_bound_wide@159,2,24.16
+200K drafts 2,82,vj_hy41_draft_hs_pick@60,2,11.84
+200K drafts 2,83,vj_hy41_draft_pick_cell@1,2,16.16
+200K drafts 2,84,vj_hy41_draft_embed@12,2,4.0
+200K drafts 2,85,vj_hy41_draft_normv@1,2,7.36
+200K drafts 2,86,vj_hy41_draft_q8w16_s@32,2,3.68
+200K drafts 2,87,vj_hy41_draft_silu@4,2,3.36
+200K drafts 2,88,vj_hy41_draft_q8w8_1@2,2,8.16
+200K drafts 2,89,vj_hy41_draft_ar_cell_s@1,2,3.36
+200K drafts 2,90,vj_hy41_draft_bound_wide@159,2,3.04
+200K drafts 2,91,vj_hy41_draft_hs_pick_s@60,2,3.2
+200K drafts 2,92,vj_hy41_draft_pick_cell_s@1,2,3.04
+200K drafts 2,93,vj_hy41_draft_embed@12,2,3.52
+200K drafts 2,94,vj_hy41_draft_normv@1,2,5.76
+200K drafts 2,95,vj_hy41_draft_q8w16_s@32,2,3.04
+200K drafts 2,96,vj_hy41_draft_silu@4,2,3.04
+200K drafts 2,97,vj_hy41_draft_q8w8_1@2,2,5.44
+200K drafts 2,98,vj_hy41_draft_ar_cell_s@1,2,2.88
+200K drafts 2,99,vj_hy41_draft_bound_wide@159,2,2.88
+200K drafts 2,100,vj_hy41_draft_hs_pick_s@60,2,2.56
+200K drafts 2,101,vj_hy41_draft_pick_cell_s@1,2,2.56
+1M drafts,0,empty,0,1.44
+1M drafts,1,vj_hy41_draft_start@39,0,8.32
+1M drafts,2,vj_hy41_draft_q8w16_1@48,0,29.6
+1M drafts,3,vj_hy41_draft_fuse@36,0,3.68
+1M drafts,4,vj_hy41_draft_normv@3,0,7.68
+1M drafts,5,vj_hy41_draft_q8w8_3v3072@69,0,25.44
+1M drafts,6,vj_hy41_draft_qa_append@6,0,5.28
+1M drafts,7,vj_hy41_draft_q8w8_3v1024@44,0,10.24
+1M drafts,8,vj_hy41_draft_q_r3@352,0,12.48
+1M drafts,9,vj_hy41_draft_score_r3@1419,0,39.68
+1M drafts,10,vj_hy41_draft_softmax_r3@33,0,12.16
+1M drafts,11,vj_hy41_draft_sum4_r3@352,0,53.6
+1M drafts,12,vj_hy41_draft_value_r3@176,0,12.64
+1M drafts,13,vj_hy41_draft_q8w8_3v2816@48,0,17.12
+1M drafts,14,vj_hy41_draft_site@2,0,32.16
+1M drafts,15,vj_hy41_draft_q8w8_3v3072@96,0,27.68
+1M drafts,16,vj_hy41_draft_silu@36,0,3.04
+1M drafts,17,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+1M drafts,18,vj_hy41_draft_site@2,0,22.56
+1M drafts,19,vj_hy41_draft_q8w8_3v3072@69,0,25.76
+1M drafts,20,vj_hy41_draft_qa_append@6,0,5.44
+1M drafts,21,vj_hy41_draft_q8w8_3v1024@44,0,9.28
+1M drafts,22,vj_hy41_draft_q_r3@352,0,10.4
+1M drafts,23,vj_hy41_draft_score_r3@1419,0,39.36
+1M drafts,24,vj_hy41_draft_softmax_r3@33,0,11.84
+1M drafts,25,vj_hy41_draft_sum4_r3@352,0,53.28
+1M drafts,26,vj_hy41_draft_value_r3@176,0,12.64
+1M drafts,27,vj_hy41_draft_q8w8_3v2816@48,0,16.0
+1M drafts,28,vj_hy41_draft_site@2,0,24.48
+1M drafts,29,vj_hy41_draft_q8w8_3v3072@96,0,27.84
+1M drafts,30,vj_hy41_draft_silu@36,0,3.04
+1M drafts,31,vj_hy41_draft_q8w8_3v3072@48,0,17.76
+1M drafts,32,vj_hy41_draft_site@2,0,22.72
+1M drafts,33,vj_hy41_draft_q8w8_3v3072@69,0,25.92
+1M drafts,34,vj_hy41_draft_qa_append@6,0,5.6
+1M drafts,35,vj_hy41_draft_q8w8_3v1024@44,0,9.12
+1M drafts,36,vj_hy41_draft_q_r3@352,0,11.36
+1M drafts,37,vj_hy41_draft_score_r3@1419,0,39.2
+1M drafts,38,vj_hy41_draft_softmax_r3@33,0,11.84
+1M drafts,39,vj_hy41_draft_sum4_r3@352,0,53.28
+1M drafts,40,vj_hy41_draft_value_r3@176,0,12.48
+1M drafts,41,vj_hy41_draft_q8w8_3v2816@48,0,16.16
+1M drafts,42,vj_hy41_draft_site@2,0,23.84
+1M drafts,43,vj_hy41_draft_q8w8_3v3072@96,0,28.0
+1M drafts,44,vj_hy41_draft_silu@36,0,3.04
+1M drafts,45,vj_hy41_draft_q8w8_3v3072@48,0,17.6
+1M drafts,46,vj_hy41_draft_site@2,0,21.76
+1M drafts,47,vj_hy41_draft_q8w8_3v3072@69,0,26.08
+1M drafts,48,vj_hy41_draft_qa_append@6,0,5.44
+1M drafts,49,vj_hy41_draft_q8w8_3v1024@44,0,8.8
+1M drafts,50,vj_hy41_draft_q_r3@352,0,11.2
+1M drafts,51,vj_hy41_draft_score_r3@1419,0,39.52
+1M drafts,52,vj_hy41_draft_softmax_r3@33,0,11.84
+1M drafts,53,vj_hy41_draft_sum4_r3@352,0,53.6
+1M drafts,54,vj_hy41_draft_value_r3@176,0,12.64
+1M drafts,55,vj_hy41_draft_q8w8_3v2816@48,0,15.84
+1M drafts,56,vj_hy41_draft_site@2,0,21.76
+1M drafts,57,vj_hy41_draft_q8w8_3v3072@96,0,28.0
+1M drafts,58,vj_hy41_draft_silu@36,0,2.88
+1M drafts,59,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+1M drafts,60,vj_hy41_draft_site@2,0,21.6
+1M drafts,61,vj_hy41_draft_q8w8_3v3072@69,0,25.6
+1M drafts,62,vj_hy41_draft_qa_append@6,0,5.44
+1M drafts,63,vj_hy41_draft_q8w8_3v1024@44,0,8.96
+1M drafts,64,vj_hy41_draft_q_r3@352,0,10.88
+1M drafts,65,vj_hy41_draft_score_r3@1419,0,39.36
+1M drafts,66,vj_hy41_draft_softmax_r3@33,0,12.0
+1M drafts,67,vj_hy41_draft_sum4_r3@352,0,53.28
+1M drafts,68,vj_hy41_draft_value_r3@176,0,12.48
+1M drafts,69,vj_hy41_draft_q8w8_3v2816@48,0,16.32
+1M drafts,70,vj_hy41_draft_site@2,0,23.04
+1M drafts,71,vj_hy41_draft_q8w8_3v3072@96,0,27.52
+1M drafts,72,vj_hy41_draft_silu@36,0,3.04
+1M drafts,73,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+1M drafts,74,vj_hy41_draft_site@2,0,21.6
+1M drafts,75,vj_hy41_draft_normSv@3,0,5.6
+1M drafts,76,vj_hy41_draft_hs_rows3@630,0,154.4
+1M drafts,77,vj_hy41_draft_q8w16_1@32,0,22.08
+1M drafts,78,vj_hy41_draft_silu@4,0,2.88
+1M drafts,79,vj_hy41_draft_q8w8_1@2,0,8.0
+1M drafts,80,vj_hy41_draft_ar_cell@1,0,9.44
+1M drafts,81,vj_hy41_draft_bound_wide@159,0,26.72
+1M drafts,82,vj_hy41_draft_hs_pick@60,0,11.52
+1M drafts,83,vj_hy41_draft_pick_cell@1,0,13.12
+1M drafts,84,vj_hy41_draft_embed@12,0,4.0
+1M drafts,85,vj_hy41_draft_normv@1,0,7.36
+1M drafts,86,vj_hy41_draft_q8w16_s@32,0,23.84
+1M drafts,87,vj_hy41_draft_silu@4,0,3.36
+1M drafts,88,vj_hy41_draft_q8w8_1@2,0,8.0
+1M drafts,89,vj_hy41_draft_ar_cell_s@1,0,8.8
+1M drafts,90,vj_hy41_draft_bound_wide@159,0,21.28
+1M drafts,91,vj_hy41_draft_hs_pick_s@60,0,11.52
+1M drafts,92,vj_hy41_draft_pick_cell_s@1,0,13.6
+1M drafts,93,vj_hy41_draft_embed@12,0,3.84
+1M drafts,94,vj_hy41_draft_normv@1,0,7.2
+1M drafts,95,vj_hy41_draft_q8w16_s@32,0,3.36
+1M drafts,96,vj_hy41_draft_silu@4,0,3.2
+1M drafts,97,vj_hy41_draft_q8w8_1@2,0,7.84
+1M drafts,98,vj_hy41_draft_ar_cell_s@1,0,3.04
+1M drafts,99,vj_hy41_draft_bound_wide@159,0,3.04
+1M drafts,100,vj_hy41_draft_hs_pick_s@60,0,2.56
+1M drafts,101,vj_hy41_draft_pick_cell_s@1,0,2.56
+1M drafts,0,empty,1,1.6
+1M drafts,1,vj_hy41_draft_start@39,1,8.32
+1M drafts,2,vj_hy41_draft_q8w16_1@48,1,29.6
+1M drafts,3,vj_hy41_draft_fuse@36,1,3.68
+1M drafts,4,vj_hy41_draft_normv@3,1,7.52
+1M drafts,5,vj_hy41_draft_q8w8_3v3072@69,1,26.24
+1M drafts,6,vj_hy41_draft_qa_append@6,1,5.28
+1M drafts,7,vj_hy41_draft_q8w8_3v1024@44,1,10.88
+1M drafts,8,vj_hy41_draft_q_r3@352,1,11.52
+1M drafts,9,vj_hy41_draft_score_r3@1419,1,39.84
+1M drafts,10,vj_hy41_draft_softmax_r3@33,1,12.16
+1M drafts,11,vj_hy41_draft_sum4_r3@352,1,53.92
+1M drafts,12,vj_hy41_draft_value_r3@176,1,12.96
+1M drafts,13,vj_hy41_draft_q8w8_3v2816@48,1,17.12
+1M drafts,14,vj_hy41_draft_site@2,1,45.6
+1M drafts,15,vj_hy41_draft_q8w8_3v3072@96,1,27.52
+1M drafts,16,vj_hy41_draft_silu@36,1,3.04
+1M drafts,17,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+1M drafts,18,vj_hy41_draft_site@2,1,22.72
+1M drafts,19,vj_hy41_draft_q8w8_3v3072@69,1,25.76
+1M drafts,20,vj_hy41_draft_qa_append@6,1,5.28
+1M drafts,21,vj_hy41_draft_q8w8_3v1024@44,1,9.6
+1M drafts,22,vj_hy41_draft_q_r3@352,1,11.36
+1M drafts,23,vj_hy41_draft_score_r3@1419,1,39.84
+1M drafts,24,vj_hy41_draft_softmax_r3@33,1,11.84
+1M drafts,25,vj_hy41_draft_sum4_r3@352,1,53.76
+1M drafts,26,vj_hy41_draft_value_r3@176,1,12.64
+1M drafts,27,vj_hy41_draft_q8w8_3v2816@48,1,15.84
+1M drafts,28,vj_hy41_draft_site@2,1,23.36
+1M drafts,29,vj_hy41_draft_q8w8_3v3072@96,1,28.32
+1M drafts,30,vj_hy41_draft_silu@36,1,3.04
+1M drafts,31,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+1M drafts,32,vj_hy41_draft_site@2,1,22.4
+1M drafts,33,vj_hy41_draft_q8w8_3v3072@69,1,26.56
+1M drafts,34,vj_hy41_draft_qa_append@6,1,5.28
+1M drafts,35,vj_hy41_draft_q8w8_3v1024@44,1,8.64
+1M drafts,36,vj_hy41_draft_q_r3@352,1,11.68
+1M drafts,37,vj_hy41_draft_score_r3@1419,1,39.36
+1M drafts,38,vj_hy41_draft_softmax_r3@33,1,12.0
+1M drafts,39,vj_hy41_draft_sum4_r3@352,1,53.6
+1M drafts,40,vj_hy41_draft_value_r3@176,1,12.48
+1M drafts,41,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+1M drafts,42,vj_hy41_draft_site@2,1,23.04
+1M drafts,43,vj_hy41_draft_q8w8_3v3072@96,1,27.84
+1M drafts,44,vj_hy41_draft_silu@36,1,2.88
+1M drafts,45,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+1M drafts,46,vj_hy41_draft_site@2,1,22.24
+1M drafts,47,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+1M drafts,48,vj_hy41_draft_qa_append@6,1,5.28
+1M drafts,49,vj_hy41_draft_q8w8_3v1024@44,1,8.8
+1M drafts,50,vj_hy41_draft_q_r3@352,1,10.08
+1M drafts,51,vj_hy41_draft_score_r3@1419,1,39.68
+1M drafts,52,vj_hy41_draft_softmax_r3@33,1,11.84
+1M drafts,53,vj_hy41_draft_sum4_r3@352,1,53.76
+1M drafts,54,vj_hy41_draft_value_r3@176,1,12.48
+1M drafts,55,vj_hy41_draft_q8w8_3v2816@48,1,16.0
+1M drafts,56,vj_hy41_draft_site@2,1,23.2
+1M drafts,57,vj_hy41_draft_q8w8_3v3072@96,1,27.84
+1M drafts,58,vj_hy41_draft_silu@36,1,3.04
+1M drafts,59,vj_hy41_draft_q8w8_3v3072@48,1,17.6
+1M drafts,60,vj_hy41_draft_site@2,1,22.08
+1M drafts,61,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+1M drafts,62,vj_hy41_draft_qa_append@6,1,5.12
+1M drafts,63,vj_hy41_draft_q8w8_3v1024@44,1,8.48
+1M drafts,64,vj_hy41_draft_q_r3@352,1,11.36
+1M drafts,65,vj_hy41_draft_score_r3@1419,1,39.52
+1M drafts,66,vj_hy41_draft_softmax_r3@33,1,12.0
+1M drafts,67,vj_hy41_draft_sum4_r3@352,1,53.76
+1M drafts,68,vj_hy41_draft_value_r3@176,1,12.8
+1M drafts,69,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+1M drafts,70,vj_hy41_draft_site@2,1,22.88
+1M drafts,71,vj_hy41_draft_q8w8_3v3072@96,1,28.0
+1M drafts,72,vj_hy41_draft_silu@36,1,3.04
+1M drafts,73,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+1M drafts,74,vj_hy41_draft_site@2,1,21.44
+1M drafts,75,vj_hy41_draft_normSv@3,1,5.6
+1M drafts,76,vj_hy41_draft_hs_rows3@629,1,154.24
+1M drafts,77,vj_hy41_draft_q8w16_1@32,1,22.08
+1M drafts,78,vj_hy41_draft_silu@4,1,2.88
+1M drafts,79,vj_hy41_draft_q8w8_1@2,1,8.0
+1M drafts,80,vj_hy41_draft_ar_cell@1,1,8.8
+1M drafts,81,vj_hy41_draft_bound_wide@159,1,24.0
+1M drafts,82,vj_hy41_draft_hs_pick@60,1,11.36
+1M drafts,83,vj_hy41_draft_pick_cell@1,1,16.64
+1M drafts,84,vj_hy41_draft_embed@12,1,4.0
+1M drafts,85,vj_hy41_draft_normv@1,1,7.36
+1M drafts,86,vj_hy41_draft_q8w16_s@32,1,23.84
+1M drafts,87,vj_hy41_draft_silu@4,1,3.2
+1M drafts,88,vj_hy41_draft_q8w8_1@2,1,7.84
+1M drafts,89,vj_hy41_draft_ar_cell_s@1,1,8.16
+1M drafts,90,vj_hy41_draft_bound_wide@159,1,21.44
+1M drafts,91,vj_hy41_draft_hs_pick_s@60,1,11.52
+1M drafts,92,vj_hy41_draft_pick_cell_s@1,1,13.44
+1M drafts,93,vj_hy41_draft_embed@12,1,3.84
+1M drafts,94,vj_hy41_draft_normv@1,1,7.2
+1M drafts,95,vj_hy41_draft_q8w16_s@32,1,3.36
+1M drafts,96,vj_hy41_draft_silu@4,1,3.2
+1M drafts,97,vj_hy41_draft_q8w8_1@2,1,7.84
+1M drafts,98,vj_hy41_draft_ar_cell_s@1,1,3.04
+1M drafts,99,vj_hy41_draft_bound_wide@159,1,3.04
+1M drafts,100,vj_hy41_draft_hs_pick_s@60,1,2.56
+1M drafts,101,vj_hy41_draft_pick_cell_s@1,1,2.56
+1M drafts,0,empty,2,1.6
+1M drafts,1,vj_hy41_draft_start@39,2,8.16
+1M drafts,2,vj_hy41_draft_q8w16_1@48,2,29.28
+1M drafts,3,vj_hy41_draft_fuse@36,2,4.48
+1M drafts,4,vj_hy41_draft_normv@3,2,7.68
+1M drafts,5,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+1M drafts,6,vj_hy41_draft_qa_append@6,2,5.28
+1M drafts,7,vj_hy41_draft_q8w8_3v1024@40,2,10.72
+1M drafts,8,vj_hy41_draft_q_r3@320,2,11.52
+1M drafts,9,vj_hy41_draft_score_r3@1290,2,37.12
+1M drafts,10,vj_hy41_draft_softmax_r3@30,2,12.16
+1M drafts,11,vj_hy41_draft_sum4_r3@320,2,50.4
+1M drafts,12,vj_hy41_draft_value_r3@160,2,12.48
+1M drafts,13,vj_hy41_draft_q8w8_3v2560@48,2,16.32
+1M drafts,14,vj_hy41_draft_site@2,2,34.24
+1M drafts,15,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+1M drafts,16,vj_hy41_draft_silu@36,2,3.04
+1M drafts,17,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+1M drafts,18,vj_hy41_draft_site@2,2,22.56
+1M drafts,19,vj_hy41_draft_q8w8_3v3072@65,2,25.44
+1M drafts,20,vj_hy41_draft_qa_append@6,2,5.28
+1M drafts,21,vj_hy41_draft_q8w8_3v1024@40,2,8.96
+1M drafts,22,vj_hy41_draft_q_r3@320,2,10.56
+1M drafts,23,vj_hy41_draft_score_r3@1290,2,36.64
+1M drafts,24,vj_hy41_draft_softmax_r3@30,2,12.0
+1M drafts,25,vj_hy41_draft_sum4_r3@320,2,50.24
+1M drafts,26,vj_hy41_draft_value_r3@160,2,12.32
+1M drafts,27,vj_hy41_draft_q8w8_3v2560@48,2,15.84
+1M drafts,28,vj_hy41_draft_site@2,2,31.52
+1M drafts,29,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+1M drafts,30,vj_hy41_draft_silu@36,2,3.04
+1M drafts,31,vj_hy41_draft_q8w8_3v3072@48,2,17.76
+1M drafts,32,vj_hy41_draft_site@2,2,22.56
+1M drafts,33,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+1M drafts,34,vj_hy41_draft_qa_append@6,2,5.44
+1M drafts,35,vj_hy41_draft_q8w8_3v1024@40,2,9.28
+1M drafts,36,vj_hy41_draft_q_r3@320,2,11.52
+1M drafts,37,vj_hy41_draft_score_r3@1290,2,36.64
+1M drafts,38,vj_hy41_draft_softmax_r3@30,2,12.0
+1M drafts,39,vj_hy41_draft_sum4_r3@320,2,50.24
+1M drafts,40,vj_hy41_draft_value_r3@160,2,12.0
+1M drafts,41,vj_hy41_draft_q8w8_3v2560@48,2,15.2
+1M drafts,42,vj_hy41_draft_site@2,2,30.4
+1M drafts,43,vj_hy41_draft_q8w8_3v3072@96,2,28.0
+1M drafts,44,vj_hy41_draft_silu@36,2,3.2
+1M drafts,45,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+1M drafts,46,vj_hy41_draft_site@2,2,21.76
+1M drafts,47,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+1M drafts,48,vj_hy41_draft_qa_append@6,2,5.28
+1M drafts,49,vj_hy41_draft_q8w8_3v1024@40,2,8.48
+1M drafts,50,vj_hy41_draft_q_r3@320,2,10.72
+1M drafts,51,vj_hy41_draft_score_r3@1290,2,36.8
+1M drafts,52,vj_hy41_draft_softmax_r3@30,2,11.84
+1M drafts,53,vj_hy41_draft_sum4_r3@320,2,50.56
+1M drafts,54,vj_hy41_draft_value_r3@160,2,12.0
+1M drafts,55,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+1M drafts,56,vj_hy41_draft_site@2,2,29.76
+1M drafts,57,vj_hy41_draft_q8w8_3v3072@96,2,28.0
+1M drafts,58,vj_hy41_draft_silu@36,2,3.04
+1M drafts,59,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+1M drafts,60,vj_hy41_draft_site@2,2,21.28
+1M drafts,61,vj_hy41_draft_q8w8_3v3072@65,2,26.08
+1M drafts,62,vj_hy41_draft_qa_append@6,2,5.28
+1M drafts,63,vj_hy41_draft_q8w8_3v1024@40,2,8.64
+1M drafts,64,vj_hy41_draft_q_r3@320,2,11.04
+1M drafts,65,vj_hy41_draft_score_r3@1290,2,36.64
+1M drafts,66,vj_hy41_draft_softmax_r3@30,2,12.0
+1M drafts,67,vj_hy41_draft_sum4_r3@320,2,50.08
+1M drafts,68,vj_hy41_draft_value_r3@160,2,12.32
+1M drafts,69,vj_hy41_draft_q8w8_3v2560@48,2,15.52
+1M drafts,70,vj_hy41_draft_site@2,2,30.08
+1M drafts,71,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+1M drafts,72,vj_hy41_draft_silu@36,2,3.2
+1M drafts,73,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+1M drafts,74,vj_hy41_draft_site@2,2,21.12
+1M drafts,75,vj_hy41_draft_normSv@3,2,5.6
+1M drafts,76,vj_hy41_draft_hs_rows3@629,2,154.08
+1M drafts,77,vj_hy41_draft_q8w16_1@32,2,21.76
+1M drafts,78,vj_hy41_draft_silu@4,2,2.88
+1M drafts,79,vj_hy41_draft_q8w8_1@2,2,8.0
+1M drafts,80,vj_hy41_draft_ar_cell@1,2,9.76
+1M drafts,81,vj_hy41_draft_bound_wide@159,2,24.16
+1M drafts,82,vj_hy41_draft_hs_pick@60,2,11.68
+1M drafts,83,vj_hy41_draft_pick_cell@1,2,16.32
+1M drafts,84,vj_hy41_draft_embed@12,2,4.0
+1M drafts,85,vj_hy41_draft_normv@1,2,7.36
+1M drafts,86,vj_hy41_draft_q8w16_s@32,2,23.52
+1M drafts,87,vj_hy41_draft_silu@4,2,3.36
+1M drafts,88,vj_hy41_draft_q8w8_1@2,2,8.16
+1M drafts,89,vj_hy41_draft_ar_cell_s@1,2,7.84
+1M drafts,90,vj_hy41_draft_bound_wide@159,2,21.28
+1M drafts,91,vj_hy41_draft_hs_pick_s@60,2,11.52
+1M drafts,92,vj_hy41_draft_pick_cell_s@1,2,13.76
+1M drafts,93,vj_hy41_draft_embed@12,2,4.0
+1M drafts,94,vj_hy41_draft_normv@1,2,7.36
+1M drafts,95,vj_hy41_draft_q8w16_s@32,2,3.36
+1M drafts,96,vj_hy41_draft_silu@4,2,3.2
+1M drafts,97,vj_hy41_draft_q8w8_1@2,2,7.84
+1M drafts,98,vj_hy41_draft_ar_cell_s@1,2,3.04
+1M drafts,99,vj_hy41_draft_bound_wide@159,2,3.04
+1M drafts,100,vj_hy41_draft_hs_pick_s@60,2,2.56
+1M drafts,101,vj_hy41_draft_pick_cell_s@1,2,2.56
+1M drafts 2,0,empty,0,1.44
+1M drafts 2,1,vj_hy41_draft_start@39,0,8.32
+1M drafts 2,2,vj_hy41_draft_q8w16_1@48,0,29.44
+1M drafts 2,3,vj_hy41_draft_fuse@36,0,3.84
+1M drafts 2,4,vj_hy41_draft_normv@3,0,7.52
+1M drafts 2,5,vj_hy41_draft_q8w8_3v3072@69,0,25.44
+1M drafts 2,6,vj_hy41_draft_qa_append@6,0,5.28
+1M drafts 2,7,vj_hy41_draft_q8w8_3v1024@44,0,10.24
+1M drafts 2,8,vj_hy41_draft_q_r3@352,0,12.32
+1M drafts 2,9,vj_hy41_draft_score_r3@1419,0,39.84
+1M drafts 2,10,vj_hy41_draft_softmax_r3@33,0,12.16
+1M drafts 2,11,vj_hy41_draft_sum4_r3@352,0,53.44
+1M drafts 2,12,vj_hy41_draft_value_r3@176,0,12.8
+1M drafts 2,13,vj_hy41_draft_q8w8_3v2816@48,0,17.12
+1M drafts 2,14,vj_hy41_draft_site@2,0,36.0
+1M drafts 2,15,vj_hy41_draft_q8w8_3v3072@96,0,27.68
+1M drafts 2,16,vj_hy41_draft_silu@36,0,3.04
+1M drafts 2,17,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+1M drafts 2,18,vj_hy41_draft_site@2,0,22.4
+1M drafts 2,19,vj_hy41_draft_q8w8_3v3072@69,0,25.76
+1M drafts 2,20,vj_hy41_draft_qa_append@6,0,5.44
+1M drafts 2,21,vj_hy41_draft_q8w8_3v1024@44,0,9.28
+1M drafts 2,22,vj_hy41_draft_q_r3@352,0,10.24
+1M drafts 2,23,vj_hy41_draft_score_r3@1419,0,39.36
+1M drafts 2,24,vj_hy41_draft_softmax_r3@33,0,11.84
+1M drafts 2,25,vj_hy41_draft_sum4_r3@352,0,53.28
+1M drafts 2,26,vj_hy41_draft_value_r3@176,0,12.48
+1M drafts 2,27,vj_hy41_draft_q8w8_3v2816@48,0,16.0
+1M drafts 2,28,vj_hy41_draft_site@2,0,24.48
+1M drafts 2,29,vj_hy41_draft_q8w8_3v3072@96,0,27.84
+1M drafts 2,30,vj_hy41_draft_silu@36,0,3.04
+1M drafts 2,31,vj_hy41_draft_q8w8_3v3072@48,0,17.76
+1M drafts 2,32,vj_hy41_draft_site@2,0,22.72
+1M drafts 2,33,vj_hy41_draft_q8w8_3v3072@69,0,25.92
+1M drafts 2,34,vj_hy41_draft_qa_append@6,0,5.6
+1M drafts 2,35,vj_hy41_draft_q8w8_3v1024@44,0,9.12
+1M drafts 2,36,vj_hy41_draft_q_r3@352,0,11.2
+1M drafts 2,37,vj_hy41_draft_score_r3@1419,0,39.36
+1M drafts 2,38,vj_hy41_draft_softmax_r3@33,0,11.84
+1M drafts 2,39,vj_hy41_draft_sum4_r3@352,0,53.28
+1M drafts 2,40,vj_hy41_draft_value_r3@176,0,12.32
+1M drafts 2,41,vj_hy41_draft_q8w8_3v2816@48,0,16.32
+1M drafts 2,42,vj_hy41_draft_site@2,0,23.52
+1M drafts 2,43,vj_hy41_draft_q8w8_3v3072@96,0,27.84
+1M drafts 2,44,vj_hy41_draft_silu@36,0,3.04
+1M drafts 2,45,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+1M drafts 2,46,vj_hy41_draft_site@2,0,22.24
+1M drafts 2,47,vj_hy41_draft_q8w8_3v3072@69,0,26.24
+1M drafts 2,48,vj_hy41_draft_qa_append@6,0,5.44
+1M drafts 2,49,vj_hy41_draft_q8w8_3v1024@44,0,8.8
+1M drafts 2,50,vj_hy41_draft_q_r3@352,0,10.72
+1M drafts 2,51,vj_hy41_draft_score_r3@1419,0,39.52
+1M drafts 2,52,vj_hy41_draft_softmax_r3@33,0,11.84
+1M drafts 2,53,vj_hy41_draft_sum4_r3@352,0,53.76
+1M drafts 2,54,vj_hy41_draft_value_r3@176,0,12.64
+1M drafts 2,55,vj_hy41_draft_q8w8_3v2816@48,0,16.0
+1M drafts 2,56,vj_hy41_draft_site@2,0,21.6
+1M drafts 2,57,vj_hy41_draft_q8w8_3v3072@96,0,28.0
+1M drafts 2,58,vj_hy41_draft_silu@36,0,3.04
+1M drafts 2,59,vj_hy41_draft_q8w8_3v3072@48,0,17.6
+1M drafts 2,60,vj_hy41_draft_site@2,0,21.6
+1M drafts 2,61,vj_hy41_draft_q8w8_3v3072@69,0,25.76
+1M drafts 2,62,vj_hy41_draft_qa_append@6,0,5.44
+1M drafts 2,63,vj_hy41_draft_q8w8_3v1024@44,0,8.96
+1M drafts 2,64,vj_hy41_draft_q_r3@352,0,10.88
+1M drafts 2,65,vj_hy41_draft_score_r3@1419,0,39.36
+1M drafts 2,66,vj_hy41_draft_softmax_r3@33,0,12.0
+1M drafts 2,67,vj_hy41_draft_sum4_r3@352,0,53.44
+1M drafts 2,68,vj_hy41_draft_value_r3@176,0,12.32
+1M drafts 2,69,vj_hy41_draft_q8w8_3v2816@48,0,16.32
+1M drafts 2,70,vj_hy41_draft_site@2,0,23.04
+1M drafts 2,71,vj_hy41_draft_q8w8_3v3072@96,0,27.52
+1M drafts 2,72,vj_hy41_draft_silu@36,0,3.04
+1M drafts 2,73,vj_hy41_draft_q8w8_3v3072@48,0,17.44
+1M drafts 2,74,vj_hy41_draft_site@2,0,21.92
+1M drafts 2,75,vj_hy41_draft_normSv@3,0,5.6
+1M drafts 2,76,vj_hy41_draft_hs_rows3@630,0,154.24
+1M drafts 2,77,vj_hy41_draft_q8w16_1@32,0,22.24
+1M drafts 2,78,vj_hy41_draft_silu@4,0,2.88
+1M drafts 2,79,vj_hy41_draft_q8w8_1@2,0,8.0
+1M drafts 2,80,vj_hy41_draft_ar_cell@1,0,9.44
+1M drafts 2,81,vj_hy41_draft_bound_wide@159,0,26.72
+1M drafts 2,82,vj_hy41_draft_hs_pick@60,0,11.52
+1M drafts 2,83,vj_hy41_draft_pick_cell@1,0,13.12
+1M drafts 2,84,vj_hy41_draft_embed@12,0,4.0
+1M drafts 2,85,vj_hy41_draft_normv@1,0,7.36
+1M drafts 2,86,vj_hy41_draft_q8w16_s@32,0,4.0
+1M drafts 2,87,vj_hy41_draft_silu@4,0,3.36
+1M drafts 2,88,vj_hy41_draft_q8w8_1@2,0,7.84
+1M drafts 2,89,vj_hy41_draft_ar_cell_s@1,0,3.52
+1M drafts 2,90,vj_hy41_draft_bound_wide@159,0,3.2
+1M drafts 2,91,vj_hy41_draft_hs_pick_s@60,0,3.52
+1M drafts 2,92,vj_hy41_draft_pick_cell_s@1,0,3.2
+1M drafts 2,93,vj_hy41_draft_embed@12,0,3.68
+1M drafts 2,94,vj_hy41_draft_normv@1,0,5.92
+1M drafts 2,95,vj_hy41_draft_q8w16_s@32,0,3.2
+1M drafts 2,96,vj_hy41_draft_silu@4,0,3.2
+1M drafts 2,97,vj_hy41_draft_q8w8_1@2,0,5.44
+1M drafts 2,98,vj_hy41_draft_ar_cell_s@1,0,2.88
+1M drafts 2,99,vj_hy41_draft_bound_wide@159,0,2.88
+1M drafts 2,100,vj_hy41_draft_hs_pick_s@60,0,2.56
+1M drafts 2,101,vj_hy41_draft_pick_cell_s@1,0,2.56
+1M drafts 2,0,empty,1,1.6
+1M drafts 2,1,vj_hy41_draft_start@39,1,8.32
+1M drafts 2,2,vj_hy41_draft_q8w16_1@48,1,29.44
+1M drafts 2,3,vj_hy41_draft_fuse@36,1,3.68
+1M drafts 2,4,vj_hy41_draft_normv@3,1,7.52
+1M drafts 2,5,vj_hy41_draft_q8w8_3v3072@69,1,26.24
+1M drafts 2,6,vj_hy41_draft_qa_append@6,1,5.28
+1M drafts 2,7,vj_hy41_draft_q8w8_3v1024@44,1,10.88
+1M drafts 2,8,vj_hy41_draft_q_r3@352,1,11.52
+1M drafts 2,9,vj_hy41_draft_score_r3@1419,1,39.84
+1M drafts 2,10,vj_hy41_draft_softmax_r3@33,1,12.0
+1M drafts 2,11,vj_hy41_draft_sum4_r3@352,1,54.08
+1M drafts 2,12,vj_hy41_draft_value_r3@176,1,12.96
+1M drafts 2,13,vj_hy41_draft_q8w8_3v2816@48,1,17.12
+1M drafts 2,14,vj_hy41_draft_site@2,1,26.56
+1M drafts 2,15,vj_hy41_draft_q8w8_3v3072@96,1,27.52
+1M drafts 2,16,vj_hy41_draft_silu@36,1,3.04
+1M drafts 2,17,vj_hy41_draft_q8w8_3v3072@48,1,17.6
+1M drafts 2,18,vj_hy41_draft_site@2,1,22.56
+1M drafts 2,19,vj_hy41_draft_q8w8_3v3072@69,1,25.6
+1M drafts 2,20,vj_hy41_draft_qa_append@6,1,5.28
+1M drafts 2,21,vj_hy41_draft_q8w8_3v1024@44,1,9.76
+1M drafts 2,22,vj_hy41_draft_q_r3@352,1,11.2
+1M drafts 2,23,vj_hy41_draft_score_r3@1419,1,39.68
+1M drafts 2,24,vj_hy41_draft_softmax_r3@33,1,11.84
+1M drafts 2,25,vj_hy41_draft_sum4_r3@352,1,54.08
+1M drafts 2,26,vj_hy41_draft_value_r3@176,1,12.48
+1M drafts 2,27,vj_hy41_draft_q8w8_3v2816@48,1,15.84
+1M drafts 2,28,vj_hy41_draft_site@2,1,23.36
+1M drafts 2,29,vj_hy41_draft_q8w8_3v3072@96,1,28.32
+1M drafts 2,30,vj_hy41_draft_silu@36,1,2.88
+1M drafts 2,31,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+1M drafts 2,32,vj_hy41_draft_site@2,1,22.56
+1M drafts 2,33,vj_hy41_draft_q8w8_3v3072@69,1,26.56
+1M drafts 2,34,vj_hy41_draft_qa_append@6,1,5.28
+1M drafts 2,35,vj_hy41_draft_q8w8_3v1024@44,1,8.64
+1M drafts 2,36,vj_hy41_draft_q_r3@352,1,11.52
+1M drafts 2,37,vj_hy41_draft_score_r3@1419,1,39.36
+1M drafts 2,38,vj_hy41_draft_softmax_r3@33,1,11.84
+1M drafts 2,39,vj_hy41_draft_sum4_r3@352,1,53.6
+1M drafts 2,40,vj_hy41_draft_value_r3@176,1,12.64
+1M drafts 2,41,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+1M drafts 2,42,vj_hy41_draft_site@2,1,23.04
+1M drafts 2,43,vj_hy41_draft_q8w8_3v3072@96,1,28.0
+1M drafts 2,44,vj_hy41_draft_silu@36,1,2.88
+1M drafts 2,45,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+1M drafts 2,46,vj_hy41_draft_site@2,1,22.24
+1M drafts 2,47,vj_hy41_draft_q8w8_3v3072@69,1,25.44
+1M drafts 2,48,vj_hy41_draft_qa_append@6,1,5.12
+1M drafts 2,49,vj_hy41_draft_q8w8_3v1024@44,1,8.8
+1M drafts 2,50,vj_hy41_draft_q_r3@352,1,10.08
+1M drafts 2,51,vj_hy41_draft_score_r3@1419,1,39.68
+1M drafts 2,52,vj_hy41_draft_softmax_r3@33,1,11.84
+1M drafts 2,53,vj_hy41_draft_sum4_r3@352,1,53.92
+1M drafts 2,54,vj_hy41_draft_value_r3@176,1,12.32
+1M drafts 2,55,vj_hy41_draft_q8w8_3v2816@48,1,16.0
+1M drafts 2,56,vj_hy41_draft_site@2,1,23.04
+1M drafts 2,57,vj_hy41_draft_q8w8_3v3072@96,1,27.84
+1M drafts 2,58,vj_hy41_draft_silu@36,1,3.04
+1M drafts 2,59,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+1M drafts 2,60,vj_hy41_draft_site@2,1,22.08
+1M drafts 2,61,vj_hy41_draft_q8w8_3v3072@69,1,25.76
+1M drafts 2,62,vj_hy41_draft_qa_append@6,1,5.12
+1M drafts 2,63,vj_hy41_draft_q8w8_3v1024@44,1,8.48
+1M drafts 2,64,vj_hy41_draft_q_r3@352,1,11.36
+1M drafts 2,65,vj_hy41_draft_score_r3@1419,1,39.68
+1M drafts 2,66,vj_hy41_draft_softmax_r3@33,1,12.0
+1M drafts 2,67,vj_hy41_draft_sum4_r3@352,1,53.6
+1M drafts 2,68,vj_hy41_draft_value_r3@176,1,12.8
+1M drafts 2,69,vj_hy41_draft_q8w8_3v2816@48,1,16.16
+1M drafts 2,70,vj_hy41_draft_site@2,1,23.04
+1M drafts 2,71,vj_hy41_draft_q8w8_3v3072@96,1,28.0
+1M drafts 2,72,vj_hy41_draft_silu@36,1,3.04
+1M drafts 2,73,vj_hy41_draft_q8w8_3v3072@48,1,17.44
+1M drafts 2,74,vj_hy41_draft_site@2,1,21.44
+1M drafts 2,75,vj_hy41_draft_normSv@3,1,5.6
+1M drafts 2,76,vj_hy41_draft_hs_rows3@629,1,154.08
+1M drafts 2,77,vj_hy41_draft_q8w16_1@32,1,22.08
+1M drafts 2,78,vj_hy41_draft_silu@4,1,2.88
+1M drafts 2,79,vj_hy41_draft_q8w8_1@2,1,8.0
+1M drafts 2,80,vj_hy41_draft_ar_cell@1,1,8.8
+1M drafts 2,81,vj_hy41_draft_bound_wide@159,1,24.0
+1M drafts 2,82,vj_hy41_draft_hs_pick@60,1,11.36
+1M drafts 2,83,vj_hy41_draft_pick_cell@1,1,16.64
+1M drafts 2,84,vj_hy41_draft_embed@12,1,4.0
+1M drafts 2,85,vj_hy41_draft_normv@1,1,7.2
+1M drafts 2,86,vj_hy41_draft_q8w16_s@32,1,3.84
+1M drafts 2,87,vj_hy41_draft_silu@4,1,3.36
+1M drafts 2,88,vj_hy41_draft_q8w8_1@2,1,7.84
+1M drafts 2,89,vj_hy41_draft_ar_cell_s@1,1,3.52
+1M drafts 2,90,vj_hy41_draft_bound_wide@159,1,3.36
+1M drafts 2,91,vj_hy41_draft_hs_pick_s@60,1,3.2
+1M drafts 2,92,vj_hy41_draft_pick_cell_s@1,1,3.2
+1M drafts 2,93,vj_hy41_draft_embed@12,1,3.68
+1M drafts 2,94,vj_hy41_draft_normv@1,1,6.56
+1M drafts 2,95,vj_hy41_draft_q8w16_s@32,1,3.2
+1M drafts 2,96,vj_hy41_draft_silu@4,1,3.04
+1M drafts 2,97,vj_hy41_draft_q8w8_1@2,1,5.44
+1M drafts 2,98,vj_hy41_draft_ar_cell_s@1,1,2.88
+1M drafts 2,99,vj_hy41_draft_bound_wide@159,1,2.88
+1M drafts 2,100,vj_hy41_draft_hs_pick_s@60,1,2.56
+1M drafts 2,101,vj_hy41_draft_pick_cell_s@1,1,2.56
+1M drafts 2,0,empty,2,1.6
+1M drafts 2,1,vj_hy41_draft_start@39,2,8.0
+1M drafts 2,2,vj_hy41_draft_q8w16_1@48,2,29.28
+1M drafts 2,3,vj_hy41_draft_fuse@36,2,4.16
+1M drafts 2,4,vj_hy41_draft_normv@3,2,7.52
+1M drafts 2,5,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+1M drafts 2,6,vj_hy41_draft_qa_append@6,2,5.28
+1M drafts 2,7,vj_hy41_draft_q8w8_3v1024@40,2,10.72
+1M drafts 2,8,vj_hy41_draft_q_r3@320,2,11.36
+1M drafts 2,9,vj_hy41_draft_score_r3@1290,2,37.12
+1M drafts 2,10,vj_hy41_draft_softmax_r3@30,2,12.32
+1M drafts 2,11,vj_hy41_draft_sum4_r3@320,2,50.56
+1M drafts 2,12,vj_hy41_draft_value_r3@160,2,12.48
+1M drafts 2,13,vj_hy41_draft_q8w8_3v2560@48,2,16.48
+1M drafts 2,14,vj_hy41_draft_site@2,2,56.8
+1M drafts 2,15,vj_hy41_draft_q8w8_3v3072@96,2,28.0
+1M drafts 2,16,vj_hy41_draft_silu@36,2,3.04
+1M drafts 2,17,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+1M drafts 2,18,vj_hy41_draft_site@2,2,22.24
+1M drafts 2,19,vj_hy41_draft_q8w8_3v3072@65,2,25.44
+1M drafts 2,20,vj_hy41_draft_qa_append@6,2,5.28
+1M drafts 2,21,vj_hy41_draft_q8w8_3v1024@40,2,8.8
+1M drafts 2,22,vj_hy41_draft_q_r3@320,2,10.4
+1M drafts 2,23,vj_hy41_draft_score_r3@1290,2,36.64
+1M drafts 2,24,vj_hy41_draft_softmax_r3@30,2,12.0
+1M drafts 2,25,vj_hy41_draft_sum4_r3@320,2,50.08
+1M drafts 2,26,vj_hy41_draft_value_r3@160,2,12.32
+1M drafts 2,27,vj_hy41_draft_q8w8_3v2560@48,2,15.84
+1M drafts 2,28,vj_hy41_draft_site@2,2,31.68
+1M drafts 2,29,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+1M drafts 2,30,vj_hy41_draft_silu@36,2,3.04
+1M drafts 2,31,vj_hy41_draft_q8w8_3v3072@48,2,17.76
+1M drafts 2,32,vj_hy41_draft_site@2,2,22.4
+1M drafts 2,33,vj_hy41_draft_q8w8_3v3072@65,2,25.92
+1M drafts 2,34,vj_hy41_draft_qa_append@6,2,5.44
+1M drafts 2,35,vj_hy41_draft_q8w8_3v1024@40,2,9.12
+1M drafts 2,36,vj_hy41_draft_q_r3@320,2,11.52
+1M drafts 2,37,vj_hy41_draft_score_r3@1290,2,36.48
+1M drafts 2,38,vj_hy41_draft_softmax_r3@30,2,12.0
+1M drafts 2,39,vj_hy41_draft_sum4_r3@320,2,50.4
+1M drafts 2,40,vj_hy41_draft_value_r3@160,2,12.0
+1M drafts 2,41,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+1M drafts 2,42,vj_hy41_draft_site@2,2,30.24
+1M drafts 2,43,vj_hy41_draft_q8w8_3v3072@96,2,27.84
+1M drafts 2,44,vj_hy41_draft_silu@36,2,3.04
+1M drafts 2,45,vj_hy41_draft_q8w8_3v3072@48,2,17.44
+1M drafts 2,46,vj_hy41_draft_site@2,2,21.92
+1M drafts 2,47,vj_hy41_draft_q8w8_3v3072@65,2,25.76
+1M drafts 2,48,vj_hy41_draft_qa_append@6,2,5.28
+1M drafts 2,49,vj_hy41_draft_q8w8_3v1024@40,2,8.48
+1M drafts 2,50,vj_hy41_draft_q_r3@320,2,10.72
+1M drafts 2,51,vj_hy41_draft_score_r3@1290,2,36.8
+1M drafts 2,52,vj_hy41_draft_softmax_r3@30,2,12.0
+1M drafts 2,53,vj_hy41_draft_sum4_r3@320,2,50.56
+1M drafts 2,54,vj_hy41_draft_value_r3@160,2,12.0
+1M drafts 2,55,vj_hy41_draft_q8w8_3v2560@48,2,15.36
+1M drafts 2,56,vj_hy41_draft_site@2,2,29.76
+1M drafts 2,57,vj_hy41_draft_q8w8_3v3072@96,2,27.68
+1M drafts 2,58,vj_hy41_draft_silu@36,2,3.04
+1M drafts 2,59,vj_hy41_draft_q8w8_3v3072@48,2,17.76
+1M drafts 2,60,vj_hy41_draft_site@2,2,21.76
+1M drafts 2,61,vj_hy41_draft_q8w8_3v3072@65,2,26.08
+1M drafts 2,62,vj_hy41_draft_qa_append@6,2,5.28
+1M drafts 2,63,vj_hy41_draft_q8w8_3v1024@40,2,8.64
+1M drafts 2,64,vj_hy41_draft_q_r3@320,2,11.04
+1M drafts 2,65,vj_hy41_draft_score_r3@1290,2,36.64
+1M drafts 2,66,vj_hy41_draft_softmax_r3@30,2,12.0
+1M drafts 2,67,vj_hy41_draft_sum4_r3@320,2,50.08
+1M drafts 2,68,vj_hy41_draft_value_r3@160,2,12.32
+1M drafts 2,69,vj_hy41_draft_q8w8_3v2560@48,2,15.52
+1M drafts 2,70,vj_hy41_draft_site@2,2,30.24
+1M drafts 2,71,vj_hy41_draft_q8w8_3v3072@96,2,27.68
+1M drafts 2,72,vj_hy41_draft_silu@36,2,3.2
+1M drafts 2,73,vj_hy41_draft_q8w8_3v3072@48,2,17.6
+1M drafts 2,74,vj_hy41_draft_site@2,2,21.28
+1M drafts 2,75,vj_hy41_draft_normSv@3,2,5.6
+1M drafts 2,76,vj_hy41_draft_hs_rows3@629,2,153.92
+1M drafts 2,77,vj_hy41_draft_q8w16_1@32,2,21.76
+1M drafts 2,78,vj_hy41_draft_silu@4,2,2.88
+1M drafts 2,79,vj_hy41_draft_q8w8_1@2,2,8.0
+1M drafts 2,80,vj_hy41_draft_ar_cell@1,2,9.92
+1M drafts 2,81,vj_hy41_draft_bound_wide@159,2,24.16
+1M drafts 2,82,vj_hy41_draft_hs_pick@60,2,11.84
+1M drafts 2,83,vj_hy41_draft_pick_cell@1,2,16.16
+1M drafts 2,84,vj_hy41_draft_embed@12,2,4.0
+1M drafts 2,85,vj_hy41_draft_normv@1,2,7.36
+1M drafts 2,86,vj_hy41_draft_q8w16_s@32,2,4.0
+1M drafts 2,87,vj_hy41_draft_silu@4,2,3.36
+1M drafts 2,88,vj_hy41_draft_q8w8_1@2,2,8.16
+1M drafts 2,89,vj_hy41_draft_ar_cell_s@1,2,3.52
+1M drafts 2,90,vj_hy41_draft_bound_wide@159,2,3.2
+1M drafts 2,91,vj_hy41_draft_hs_pick_s@60,2,3.36
+1M drafts 2,92,vj_hy41_draft_pick_cell_s@1,2,3.36
+1M drafts 2,93,vj_hy41_draft_embed@12,2,3.68
+1M drafts 2,94,vj_hy41_draft_normv@1,2,6.56
+1M drafts 2,95,vj_hy41_draft_q8w16_s@32,2,3.2
+1M drafts 2,96,vj_hy41_draft_silu@4,2,3.2
+1M drafts 2,97,vj_hy41_draft_q8w8_1@2,2,5.76
+1M drafts 2,98,vj_hy41_draft_ar_cell_s@1,2,2.88
+1M drafts 2,99,vj_hy41_draft_bound_wide@159,2,2.88
+1M drafts 2,100,vj_hy41_draft_hs_pick_s@60,2,2.56
+1M drafts 2,101,vj_hy41_draft_pick_cell_s@1,2,2.56

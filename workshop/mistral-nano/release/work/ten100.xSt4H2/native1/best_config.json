@@ -1,0 +1,17 @@
+{
+  "id": "v013",
+  "macros": {
+    "GENERIC": 1,
+    "ROWS": 4,
+    "SPLIT_K": 4,
+    "ILP": 3,
+    "RB": 8
+  },
+  "ok": true,
+  "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/native1/v013.hsaco",
+  "compile_ms": 1461.4,
+  "vgpr": 40,
+  "lds": 8192,
+  "text": 4860,
+  "x4_per_wait": 0.0
+}

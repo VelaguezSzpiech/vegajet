@@ -1,0 +1,26 @@
+set -eu
+source "$B/unified/env";cd "$B/swarm4/other"
+export LD_LIBRARY_PATH=/srv/dev/opt/therock-7.12/lib
+taps="$B/bench/8192-prose.taps"
+blk="$R/work/ten100.xSt4H2/blk10.bin"
+model=(/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4/*.gguf)
+for k in stageone recur latent;do
+ cd "$B/swarm4/other/$k"
+ case "$k" in
+ stageone)mod=stage;args=("$taps" 0);;
+ recur)mod=alt;args=("$taps");;
+ latent)mod=latent;args=("$blk");;
+ esac
+ python3 -IB "$P/tools/vj_strict_gate.py" --max-vgpr 40 "$mod.co" >new.log
+ vj check nano -c 0 -- "$PWD/probe" screen "$PWD/$mod.co" >pre.log 2>&1 || { tail pre.log;exit 1; }
+ for m in 10 20 30;do
+ case "$k" in
+ stageone) flags=("$m" 10 1);;
+ recur) flags=("$m" 10 6 1 21.0 -0.025);;
+ latent)flags=("$m" 6 0 plain);;
+ esac
+ SUMMARY="$PWD/m$m.json" /srv/dev/projects/irongate/sim/forecast ./probe sim "${model[0]}" "${args[@]}" "${flags[@]}" >"m$m.log" 2>&1 || { tail -5 m$m.log;exit 1; }
+ python3 -IB -c 'import json,sys;a=json.load(open(sys.argv[1]));assert not(a["failed"] or a["warnings"] or a["rc"]) and sum(k["runs"]for k in a["kernels"].values())==(4 if sys.argv[2]=="recur" else 2)' m$m.json "$k"
+ echo PASS "$k $m"
+ done
+done

@@ -1,0 +1,27 @@
+import os,sys,numpy as np
+from pathlib import Path
+src=Path(os.environ['R'])/'work/ten100.xSt4H2';sys.path.insert(0,str(src))
+from routes import parse
+bias=np.fromfile(src/'rbias.bin','<f')
+want={1,2,3,4,6,8,10,12,16,17,20,24,30}
+sets=list(parse(src/'route.bin'))
+for m in sorted(want):
+ choices=[]
+ for ix,(n,r,x,z,zs) in enumerate(sets):
+  if n<m:continue
+  p=1/(1+np.exp(-x[:m]))
+  ids=np.argsort(-(p+bias),axis=-1,kind='stable')[:,:10]
+  if (r[10,:m]!=ids).any():continue
+  weights=np.take_along_axis(p,ids,axis=-1)
+  ww=np.sort(weights,axis=-1);wp=ww.cumsum(-1)/ww.sum(-1,keepdims=True)
+  cut=(wp[:,:4]<=.1).sum()
+  if not np.isfinite(zs[:m]).all():continue
+  choices.append((ix,len(np.unique(ids)),cut))
+ if not choices:print('NO MATCH',m);continue
+ v=np.array(choices)
+ d=abs(v[:,1:]-np.median(v[:,1:],axis=0)).sum(1)
+ for dx,idx in enumerate(np.argsort(d)[:3]):
+  ix,u,cut=choices[idx];n,r,x,z,zs=sets[ix]
+  with open(f'r{m}-{dx}.bin','wb')as f:
+   np.array([m],'<u4').tofile(f);r[10,:m].tofile(f);z[:m].tofile(f);zs[:m].tofile(f);bias.tofile(f);x[:m].tofile(f)
+  if dx==0:print(m,len(choices),'records',ix,'experts',u,'cut',cut)

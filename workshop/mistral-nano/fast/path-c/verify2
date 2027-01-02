@@ -1,0 +1,20 @@
+set -eu -o pipefail
+export VJ_ALLOW_GPU=0 TMPDIR="$B/path-c/tmp" OPENBLAS_NUM_THREADS=1
+t=/srv/dev/opt/therock-7.12
+p="$P/ops/kernels/m5n"
+cd "$B/path-c/verifybank"
+c(){
+ local label=$1 src=$2 group=$3 file=$4
+ shift 4
+ local ref="$B/path-c/bench/$file.hsaco"
+ if [[ $file == base ]];then ref=$B/bench-path-b/long20_$label.co; fi
+ bash "$B/verified-build" "C release compile $label" nice -n19 "$t/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$P" -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 ${group:+-DM5N_GROUP=$group} "$@" -I"$p" -x hip "$p/vj_m5n_$src.hip" -o "$label.bundle"
+ bash "$B/verified-build" "C release extract $label" nice -n19 "$t/lib/llvm/bin/clang-offload-bundler" --type=o --unbundle --input="$label.bundle" --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$label.co"
+ python3 -IB "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src "$p/vj_m5n_$src.hip" --kernarg-map "$P/tools/m5n/compact_abi.txt" "$label.co"
+ cmp "$ref" "$label.co" || { echo "Mismatch on $label";exit 1; }
+ echo "EXACT $label"
+}
+c tail route 4 tail -DM5N_DIRECT_ONLY -DM5N_DIRECT_GROUPED12=1 -DM5N_ROUTE_WAVES=16 -DM5N_TAIL_DIRECT
+c route12 route 4 base -DM5N_DIRECT_ONLY -DM5N_DIRECT_GROUPED12=1 -DM5N_ROUTE_WAVES=12
+c rf4 route 4 base
+c rf8 route 8 base

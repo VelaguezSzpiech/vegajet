@@ -1,0 +1,73 @@
+from pathlib import Path
+p=Path('tools/m5n/m5n_fast_capture.inc')
+s=p.read_text().replace('    bool save_raw=false,check_raw=false;', '''    bool save_raw=false,check_raw=false,save_shapes=false;
+    std::vector<std::vector<vm::LaneRow>> verify_shapes;
+    std::array<unsigned,4> verify_slots{};''')
+p.write_text(s)
+p=Path('tools/m5n/vj_m5n_engine.cpp')
+s=p.read_text().replace('''                if(e.check_raw)e.first_split(i,0,0,1,first);''','''                if(e.save_shapes)e.verify_slots.at(i)=lane;
+                if(e.check_raw)e.first_split(i,0,0,1,first);''')
+s=s.replace('''            verify_ms+=ms-owed;
+            if(e.check_raw)''','''            verify_ms+=ms-owed;
+            if(e.save_shapes)e.verify_shapes.push_back(rows);
+            if(e.check_raw)''')
+p.write_text(s)
+p=Path('tools/m5n/m5n_fast_bench.inc')
+s=p.read_text().replace('''            auto original=req;
+            serve_lanes(e,req,4,{2},32,int(m),false,false,stderr);''','''            auto original=req;
+            e.verify_shapes.clear();
+            e.save_shapes=m && replay_splits && e.check_raw;
+            serve_lanes(e,req,4,{2},32,int(m),false,false,stderr);
+            e.save_shapes=false;''')
+s=s.replace('''                // Recreate greedy decoding from the checkpoint, inspect the''','''                // Repeat the target launches at the original batch widths,
+                // using only previously produced target IDs. No MTP execution,
+                // suffix lookup, or rejected draft token enters this replay.
+                restore();
+                std::array<unsigned,4> request{4,4,4,4},emitted{};
+                unsigned predictions=0;
+                for(unsigned i=0;i<c;++i){
+                    const unsigned lane=e.verify_slots.at(i);
+                    if(lane>=4 || request[lane]!=4)die("duplicate replay slot");
+                    request[lane]=i;
+                    const int first=e.prefill_lane(lane,original[i].ids,32);
+                    if(first!=e.paired_tokens[i].at(0))die("shape replay first token");
+                    emitted[i]=1;
+                }
+                std::vector<std::array<unsigned,4>> end(e.verify_shapes.size());
+                std::array<unsigned,4> next{};
+                for(unsigned i=0;i<c;++i)next[i]=original[i].ids.size()+e.paired_tokens[i].size()-1;
+                for(size_t j=end.size();j-->0;){
+                    end[j]=next;
+                    const auto& rows=e.verify_shapes[j];
+                    for(size_t t=0;t<rows.size();++t){
+                        const auto row=rows[t];
+                        if(!t || rows[t-1].lane!=row.lane)next.at(request.at(row.lane))=row.pos;
+                    }
+                }
+                for(size_t j=0;j<end.size();++j){
+                    const auto& rows=e.verify_shapes[j];
+                    std::vector<int> input;
+                    for(const auto row:rows){
+                        unsigned i=request.at(row.lane);
+                        size_t off=row.pos-original.at(i).ids.size();
+                        input.push_back(row.pos<end[j][i]?e.paired_tokens[i].at(off):1);
+                    }
+                    e.stay_cool();
+                    const auto out=e.step_rows(rows,input,{});
+                    for(size_t t=0;t<rows.size();++t){
+                        const auto row=rows[t];
+                        unsigned i=request.at(row.lane);
+                        if(row.pos>=end[j][i])continue;
+                        const size_t at=1+row.pos-original[i].ids.size();
+                        if(at!=emitted[i]++ || out[t]!=e.paired_tokens[i].at(at))
+                            die("target changed under same-width replay without drafts");
+                        ++predictions;
+                    }
+                }
+                for(unsigned i=0;i<c;++i)if(emitted[i]!=e.paired_tokens[i].size())die("short shape replay");
+                std::fprintf(stderr,"SAME_WIDTH %zu %u\\n",e.verify_shapes.size(),predictions);
+                // Recreate greedy decoding from the checkpoint, inspect the''')
+p.write_text(s)
+p=Path('tools/m5n/fast_mri.py')
+s=p.read_text().replace("('select','idx','score','remap','radix')","('select','idx','score','remap','radix','vote_blocks','merge_blocks','write_blocks')")
+p.write_text(s)

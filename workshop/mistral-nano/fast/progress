@@ -1,0 +1,15 @@
+import os,sys,json
+from pathlib import Path
+sys.path.insert(0,str(Path(os.environ["P"])/'tools/m5n'))
+from fast_report import *
+root=Path(os.environ['B'])
+x=parse(root/(sys.argv[1]+'.log'))
+print(len(x),[(t['op'],t['stop'],t['name'],t['variant']) for t in x[-1:]])
+seen=0
+for a in x:
+ if a['op']=='decode' and 'total' in a:
+    seen+=a['c']
+    r=list(a['results'].values())
+    if any(len(z['ids'])!=256 for z in r):print('short',a['stop'],a['variant'],a['name'],a['m'],[len(z['ids']) for z in r])
+ if 'teacher' in a:print(a['teacher'])
+print('lanes',seen)

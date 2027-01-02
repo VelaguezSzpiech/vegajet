@@ -91,6 +91,19 @@ struct __vj_builtin_uint3_t {
 #undef __VJ_BUILTIN
 };
 
+struct __vj_builtin_blockidx_t {
+#define __VJ_BUILTIN(FIELD, INTRINSIC)                                                            \
+    __declspec(property(get = __vj_fetch_##FIELD)) unsigned int FIELD;                             \
+    static __attribute__((always_inline)) __attribute__((device)) unsigned int __vj_fetch_##FIELD( \
+        void) {                                                                                    \
+        return INTRINSIC;                                                                          \
+    }
+    __VJ_BUILTIN(x, __builtin_amdgcn_workgroup_id_x())
+    __VJ_BUILTIN(y, __builtin_amdgcn_workgroup_id_y())
+    __VJ_BUILTIN(z, __builtin_amdgcn_workgroup_id_z())
+#undef __VJ_BUILTIN
+};
+
 struct __vj_builtin_blockdim_t {
 #define __VJ_BUILTIN(FIELD, INTRINSIC)                                                            \
     __declspec(property(get = __vj_fetch_##FIELD)) unsigned int FIELD;                             \
@@ -118,7 +131,7 @@ struct __vj_builtin_griddim_t {
 };
 
 extern const __device__ __attribute__((device_builtin)) __vj_builtin_uint3_t threadIdx;
-extern const __device__ __attribute__((device_builtin)) __vj_builtin_uint3_t blockIdx;
+extern const __device__ __attribute__((device_builtin)) __vj_builtin_blockidx_t blockIdx;
 extern const __device__ __attribute__((device_builtin)) __vj_builtin_blockdim_t blockDim;
 extern const __device__ __attribute__((device_builtin)) __vj_builtin_griddim_t gridDim;
 enum { warpSize = 64 };

@@ -1,0 +1,39 @@
+round	hypothesis	forecast_us_30	sim_version	measured	decision
+1a	cap8 saves 1037 us read floor	-270.2	3d90b9a1ce3b	none	park initial tree
+1b	cap8 + row broadcasts	-361.2	3d90b9a1ce3b	none	REQUEST exact A/B
+1c	lossy tail .09 alone	-394.2	3d90b9a1ce3b	quality: 9 clear predictions changed	park
+26 01:25	cap8 + DPP broadcasts	-361.2	3d90b9a1ce3b	27.88 -> 27.36 ms short warm pair, 16,792 equal	KEEP 4545bcee (95f5785d)
+26 01:26	block SiLU + single hidden quant vs cap8	-614.3	3d90b9a1ce3b	pending	NEXT work/tile.patch
+26 01:42	perfect task count grid (sim bound only)	-1045.2	3d90b9a1ce3b	none	no host read allowed; try persistent
+26 01:47	all tokens per expert vs tile	+285.0	3d90b9a1ce3b	none	recheck current simulator
+26 02:04	persistent stride 3M, Q6K down unchanged	-686.0	d6476e8ccf61	none	NEXT work/stride.patch
+26 02:06	block SiLU + single hidden quant vs cap8	-614.3	d6476e8ccf61	see 02:18	A/B work/ab_1226-013205.log
+26 02:13	stride 2M, Q6K down unchanged vs tile	-723.0	d6476e8ccf61	none	NEXT wins vs 3M, also -388.2 at 16
+26 02:15	simulator vs old-cap trace: reduce (largest % miss at 16)	-40.8	d6476e8ccf61	222.0 us vs 181.2 forecast at 30; 217.1 vs 138.0 at 16	park; whole reduction <350 us
+26 02:17	all tokens per expert vs tile recheck	+285.0	d6476e8ccf61	none	REVERT prototype; staging and planning dominate
+26 02:18	block SiLU + single hidden quant vs cap8	-614.3	d6476e8ccf61	27.34 -> 26.66 ms at 30, 17.98 -> 17.69 at 16 warm, 21000 exact	KEEP bd9631b4 VJ_Q4_MOE_TILE=1
+26 02:34	overlap up and split Q6K down without DPP fusion	-259.2	d6476e8ccf61	none	park; below 350 us
+26 02:48	consecutive chunks per expert, shared first	-175.1	d6476e8ccf61	none	park; +104.2 us at 16; shared last also loses at 16
+26 02:49	overlap + fused DPP + persistent Q6K over stride2	-404.9	d6476e8ccf61	none	NEXT stream.patch; -184.4 us at 16
+26 02:51	persistent 2M grid over tile	-723.0	d6476e8ccf61	25.23 -> 24.45 ms at 30, 17.27 -> 17.19 at 16 warm; 22630 exact	KEEP 60c7b743 (rebased 8627cea8) VJ_Q4_MOE_STRIDE=2
+26 03:05	quantize tile32 within up, fixed grid, 8 waves striped	-256.7	d6476e8ccf61	none	park alone; 16 waves lost 206 us
+26 03:10	persistent 2M tile32 with local tid	-143.7	d6476e8ccf61	none	park; smaller grid too few live groups
+26 03:26	fixed tile32 + consecutive descriptors + shared first vs stream	-642.0	d6476e8ccf61	none	NEXT front.patch; -269.8 us at 16; excludes any down gain
+26 03:27	stream over stride2	-404.9	d6476e8ccf61	23.48 -> 23.01 ms at 30, 15.82 -> 15.75 at 16, warm disk=0, 20576 exact	KEEP 0d281a53 (rebased adc468c0) VJ_Q4_MOE_STREAM=1
+26 03:36	split six lanes and keep down sum tree vs front	-155.2	d6476e8ccf61	none	park alone; -58 at 16
+26 03:40	card 1 varies because wider FF	+453.9	d6476e8ccf61	562.3 us above peers up/down; normalized up 0.995	keep 160/192/160; no-overhead rebalance at most 342 us
+26 03:42	front on top of stream	-642.0	d6476e8ccf61	22.07 -> 22.35 ms at 30, 15.06 -> 15.69 at 16; warm disk=0, 18706 exact	REVERT front8.patch
+26 03:59	six-lane down + repeated experts first, single route proxy	-470.5	d6476e8ccf61	none	test after CPU 12 cases
+26 04:11	six-lane down + repeated experts first, 6 strata proxy	-412.1	d6476e8ccf61	30 INVALID: 110364/1 disk reads on controls; 16 warm 14.71 -> 14.51; 18882 exact	RETEST ab_1226-040255.log
+26 04:18	six-lane down + repeated experts first, same binary	-412.1	d6476e8ccf61	30 warm 21.43 -> 21.36, 16 warm 14.85 -> 14.75, disk=0, 19294 exact	KEEP acac491e (rebased 906c40be) opt-in only, park outside baseline; possible noise
+26 04:33	12-wave up tile + grouped reads	-219.6	d6476e8ccf61	none	park; 12 waves alone +27 us, best at 16 -20 us
+26 04:39	move SiLU to hidden quant, 2 floats per result + grouped reads	-226.1	d6476e8ccf61	none	bundle only; -18.6 us without grouping, only -12.5 at 16
+26 04:50	16 outputs using two passes of 8 with grouped plan	-589.2	d6476e8ccf61	none	standalone follow-up CPU probe, consecutive columns, up+quant only
+26 05:17	12 waves + grouped plan + delayed SiLU + six-lane down vs stream	-577.1	d6476e8ccf61	118K clean warm 21.53 -> 21.63 ms at 30, 14.94 -> 14.93 at 16; 15878 exact	REVERT ab_1226-050643.log
+26 05:18	two passes, 8 waves, consecutive weight rows + grouped plan, old down	-783.3	d6476e8ccf61	none	PARK work/pair10.patch; stopped local waiter before GPU submission, -215 us without reorder
+26 05:20	overlap hidden with down weights, clamp padding, prefetch	-96.6	d6476e8ccf61	none	PARK -256.1 us with grouped plan
+26 05:35	stream_up4 busy and traffic calibration, FF192	-114.0	d6476e8ccf61	Table 3 up4 1544.7 vs forecast 1430.6 us	TRAFFIC10.md; compare actual counters before scheduling-dependent tests
+26 05:54	pair16 over stream (CPU proxy)	-783.3	d6476e8ccf61	clean warm 20.51 -> 20.26 ms at 30, 14.39 -> 14.36 at 16; 23934 exact	KEEP 79cd6b32 opt-in only, below solo threshold; confirm in bundle
+26 06:15	paired products on captured descriptors, six strata	-466.9	d6476e8ccf61	profile up+down products -116.7 us at 30, -7.7 us at 16	REAL_ROUTES.md; replace proxy with plans11, discount overlap gains
+26 22:15	expert grid.y 30 vs 60 at M30 (up4 -6.2%, up5 -5.1%, down ~-2%)	-180	 emu smooth	src a3f1c4af staged off-default	BUNDLE
+26 23:00	dense prefetch/occupancy structural bundle (tile4 row8 row4 sb occ4 W7)	-100 to +20 us	 d6476e8ccf61	none	PARK: all >= old M30 48.85 set /26.99 out (work/dexp_r15.log)

@@ -1,0 +1,25 @@
+from pathlib import Path
+s=Path('pair.cpp').read_text()
+i=s.index('   for(unsigned m:{')
+j=s.index('      if(!std::ifstream',i)
+s=s[:i]+'''   auto packed=a;
+   for(unsigned j=0;j<a.nseg;++j){
+      auto& seg=packed.seg[j];unsigned N=seg.rows;
+      if(seg.cols!=3072||N%128||seg.flags)die("tile input");
+      std::vector<int8_t> v(N*3072),p(v.size());
+      std::vector<uint16_t>d(N*96),r(d.size());
+      sys.from_device(v.data(),seg.wq,v.size());sys.from_device(d.data(),seg.wd,d.size()*2);
+      for(unsigned u=0;u<192;u++)for(unsigned n=0;n<N;n++)
+        memcpy(p.data()+(u*N+n)*16,v.data()+(n*192+u)*16,16);
+      for(unsigned u=0;u<96;u++)for(unsigned n=0;n<N;n++)r[u*N+n]=d[n*96+u];
+      auto w=q.alloc(p.size());auto wd=q.alloc(r.size()*2);
+      sys.to_device(w,p.data(),p.size());sys.to_device(wd,r.data(),r.size()*2);
+      seg.wq=(int8_t*)w;seg.wd=(uint16_t*)wd;
+   }
+   for(unsigned m:{12,14,16,18,20,24,30})for(unsigned variant:{0,2,4,6}){
+      a.m=packed.m=m;
+      auto name="tg/v00"+std::to_string(variant)+".hsaco";
+''' +s[j:]
+s=s.replace('"opening"','"tile2d"').replace('auto b=a;b.gate_wgs','auto b=packed;b.gate_wgs').replace('end+=b.seg[j].rows/8','end+=(b.seg[j].rows+255)/256').replace('q.dispatch(direct,b,true,end);','unsigned batch=variant>=4?20:16;q.dispatch(direct,b,true,end,(m+batch-1)/batch);')
+s=s.replace('||tiles>500?1:5','||tiles>500?1:2')
+Path('tile.cpp').write_text(s)

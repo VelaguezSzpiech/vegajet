@@ -1,0 +1,7 @@
+fmix.cpp:66:20: warning: unused variable 'D' [-Wunused-const-variable]
+   66 | constexpr uint32_t D = vm::kDim, R = vm::kRanks;
+      |                    ^
+fmix.cpp:66:34: warning: unused variable 'R' [-Wunused-const-variable]
+   66 | constexpr uint32_t D = vm::kDim, R = vm::kRanks;
+      |                                  ^
+2 warnings generated.

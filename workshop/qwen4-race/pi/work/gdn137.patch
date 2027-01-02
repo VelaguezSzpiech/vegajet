@@ -1,0 +1,95 @@
+--- a/ops/kernels/q4/vj_q4_lin_attn.hip
++++ b/ops/kernels/q4/vj_q4_lin_attn.hip
+@@ -513,7 +513,8 @@
+ // 4. FUSED Single-Token Conv1d(k=4) + SiLU + Q/K L2 Norm + In-Register GDN + RMSNorm + Sigmoid(z) + Q8/xs!
+ // Eliminates ALL 30 vj_q4_lin_conv launches AND 30 qkv HBM write+read roundtrips for single-token-per-seq decode!
+ // One group per head: 16 waves own two state rows per 16-lane team.
+-extern "C" __global__ __launch_bounds__(1024) void vj_q4_lin_conv_gdn_m1(const LinAttnStepKA a) {
++template<bool Early>
++__device__ __forceinline__ void conv_gdn_one(const LinAttnStepKA& a) {
+     __shared__ float s_q[kLinHeadDim];
+     __shared__ float s_k[kLinHeadDim];
+     __shared__ float s_v[kLinHeadDim];
+@@ -578,13 +579,21 @@
+ 
+     float* S_head = VJ_GLOBAL_PTR(float, a.ssm_state) +
+                     (uint64_t(sid) * a.v_heads + hv) * (kLinHeadDim * kLinHeadDim);
+-    __syncthreads();
++    // Request the first state row before the Q/K publication barrier.
++    // Defer the second to the first dot; delay Q until the readout.
++    if constexpr (!Early) __syncthreads();
+     float4* base = reinterpret_cast<float4*>(S_head) + r_sub * 32u + c_sub;
+-    const float4 a0 = base[0], a1 = base[16], b0 = base[2048], b1 = base[2064];
++    const float4 a0 = base[0], a1 = base[16];
++    float4 b0{}, b1{};
++    if constexpr (!Early) { b0 = base[2048]; b1 = base[2064]; }
++    if constexpr (Early) {
++        Q4_SCHED_BARRIER();
++        __syncthreads();
++    }
+     const float4 k0 = reinterpret_cast<const float4*>(s_k)[c_sub];
+     const float4 k1 = reinterpret_cast<const float4*>(s_k)[16u + c_sub];
+-    const float4 q0 = reinterpret_cast<const float4*>(s_q)[c_sub];
+-    const float4 q1 = reinterpret_cast<const float4*>(s_q)[16u + c_sub];
++    const float4 q0_old = Early ? float4{} : reinterpret_cast<const float4*>(s_q)[c_sub];
++    const float4 q1_old = Early ? float4{} : reinterpret_cast<const float4*>(s_q)[16u + c_sub];
+     constexpr float kQScale = 0.0883883476f;
+ 
+ #pragma unroll
+@@ -601,6 +610,12 @@
+         vp = fmaf(s1.x, k1.x, fmaf(s1.y, k1.y, fmaf(s1.z, k1.z, fmaf(s1.w, k1.w, vp))));
+         vp = sum16_dpp(vp);
+ 
++        if constexpr (Early) {
++            if (!vt) {
++                Q4_SCHED_BARRIER();
++                b0 = base[2048]; b1 = base[2064];
++            }
++        }
+         const float delta = (s_v[vi] - vp) * beta;
+         s0.x = fmaf(delta, k0.x, s0.x); s0.y = fmaf(delta, k0.y, s0.y);
+         s0.z = fmaf(delta, k0.z, s0.z); s0.w = fmaf(delta, k0.w, s0.w);
+@@ -609,6 +624,9 @@
+         Srow[c_sub] = s0;
+         Srow[16u + c_sub] = s1;
+ 
++        if constexpr (Early) Q4_SCHED_BARRIER();
++        const float4 q0 = Early ? reinterpret_cast<const float4*>(s_q)[c_sub] : q0_old;
++        const float4 q1 = Early ? reinterpret_cast<const float4*>(s_q)[16u + c_sub] : q1_old;
+         float ov = fmaf(s0.x, q0.x, fmaf(s0.y, q0.y, fmaf(s0.z, q0.z, s0.w * q0.w)));
+         ov = fmaf(s1.x, q1.x, fmaf(s1.y, q1.y, fmaf(s1.z, q1.z, fmaf(s1.w, q1.w, ov))));
+         ov = sum16_dpp(ov);
+@@ -636,3 +654,11 @@
+                          (tid & 31u) == 0u ? (VJ_GLOBAL_PTR(int32_t, a.out_xs) + grp_off + (tid >> 5)) : nullptr);
+     }
+ }
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_lin_conv_gdn_m1(const LinAttnStepKA a) { conv_gdn_one<false>(a); }
++#ifndef Q4_EMU
++#define Q4_GDN_OCC __attribute__((amdgpu_waves_per_eu(6)))
++#else
++#define Q4_GDN_OCC
++#endif
++extern "C" __global__ __launch_bounds__(1024) Q4_GDN_OCC void vj_q4_gdn_early(const LinAttnStepKA a) { conv_gdn_one<true>(a); }
++#undef Q4_GDN_OCC
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -110,7 +110,7 @@
+         lin_gdn_verify = L("vj_q4_lin_attn", "vj_q4_lin_gdn_verify");
+         lin_norm = L("vj_q4_lin_attn", "vj_q4_lin_norm");
+         lin_conv_check = L("vj_q4_lin_attn", "vj_q4_lin_conv_check");
+-        lin_conv_gdn_m1 = L("vj_q4_lin_attn", "vj_q4_lin_conv_gdn_m1");
++        lin_conv_gdn_m1 = L("vj_q4_lin_attn", std::getenv("VJ_Q4_OLD_GDN1") ? "vj_q4_lin_conv_gdn_m1" : "vj_q4_gdn_early");
+ 
+         full_prep = L("vj_q4_full_attn", "vj_q4_full_prep");
+         full_prep_fused = L("vj_q4_full_attn", "vj_q4_full_prep_fused");
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -389,7 +389,7 @@
+                          addr(oxq_f.data() + m * vdim), addr(oxd_f.data() + m * (vdim / 32)), addr(oxs_f.data() + m * (vdim / 32)),
+                          addr(&s1), addr(st1), addr(&p1), 0, 0, 0, 0, 0,
+                          1, cfg.lin_qk_heads, cfg.lin_v_heads, cdim, cdim, vdim, kRmsEps, 1, 0, 0};
+-        emu::launch(cfg.lin_v_heads, 1, 1, 1024, [&] { vj_q4_lin_conv_gdn_m1(kf); });
++        emu::launch(cfg.lin_v_heads, 1, 1, 1024, [&] { vj_q4_gdn_early(kf); });
+     }
+     assert(oxq_f == oxq && oxs_f == oxs);
+     assert(!std::memcmp(oxd_f.data(), oxd.data(), oxd.size() * sizeof(float)));

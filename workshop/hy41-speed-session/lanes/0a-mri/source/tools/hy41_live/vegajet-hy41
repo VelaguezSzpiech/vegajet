@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""vegajet-hy41: start Hy4.1 Flash (http://127.0.0.1:8100/v1, model hy4.1-flash) and keep it in the foreground. Ctrl-C stops it."""
+import argparse, json, os, signal, socket, subprocess, sys, threading, time, urllib.request
+L = os.getenv("VEGAJET_HY41_DIR", "/srv/dev/opt/vegajet-hy41/current")
+p = argparse.ArgumentParser(prog='vegajet-hy41', allow_abbrev=False)
+p.add_argument('--port', type=int, default=8100); p.add_argument('--stock', action='store_true', help='the original weights; default: uncensored (Unbound)')
+p.add_argument('--ctx', type=int, default=1048576, help='tokens of prompt and answer together, 4096 to 1048576'); p.add_argument('--no-drafts', action='store_true', help='without DFly2.1 drafts: same text, slower')
+p.add_argument('--hours', type=float, default=6, help='longest run, at most 6'); p.add_argument('--timeout', type=int, default=400, help='seconds for loading')
+p.add_argument('--wait', type=int, default=0, help='seconds to wait for the cards'); p.add_argument('--dry-run', action='store_true', help='check the files, open no card')
+a = p.parse_args()
+if not (1 <= a.port <= 65535 and 4096 <= a.ctx <= 1048576 and a.ctx % 64 == 0 and 0 < a.hours <= 6 and a.wait >= 0): p.error('port 1..65535, ctx 4096..1048576 and a multiple of 64, hours up to 6')
+if a.dry_run: sys.exit(subprocess.call([L + '/serve.sh', 'check']))
+with socket.socket() as s:
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try: s.bind(('127.0.0.1', a.port))
+    except OSError: sys.exit(f'REFUSE: port {a.port} is in use, is Hy4.1 already running?')
+sec = max(1, int(a.hours * 3600))
+cmd = ['/srv/dev/projects/hy41-flash/card.sh', 'live', str(sec), str(a.wait), '--', L + '/serve.sh', str(a.port), str(a.ctx), *(['--stock'] if a.stock else []), *(['--no-drafts'] if a.no_drafts else [])]      # queue, stop files, heat guard, log
+stopping = 0; notes = []; c = None      # stopping: when it was asked for
+def start():
+    notes.clear(); c = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors='replace', start_new_session=True, preexec_fn=lambda: [signal.signal(s, signal.SIG_DFL) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)])      # started in the background, Ctrl-C is ignored, and the queue client would inherit that and never stop
+    def copy():
+        for l in c.stderr:
+            if 'not drained' in l: notes.append(l)
+            sys.stderr.write(l); sys.stderr.flush()
+    c.reader = threading.Thread(target=copy, daemon=True); c.reader.start(); return c
+def stop(*_):
+    global stopping; stopping = stopping or time.monotonic()
+    if c and c.poll() is None: os.killpg(c.pid, signal.SIGINT)
+for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP): signal.signal(s, stop)
+c = start(); forced = False
+t = time.monotonic(); ready = False; tries = 0
+while True:
+    if c.poll() is not None:
+        c.reader.join(2)
+        if notes and not ready and not stopping and tries < 30:   # the job before has only just left the cards: nothing was started, ask again
+            tries += 1; time.sleep(2); c = start(); continue
+        break
+    if stopping and not forced and time.monotonic() - stopping > 30: forced = True; print('STOP: no answer for 30 s, ending the queue job', flush=True); os.killpg(c.pid, signal.SIGTERM)      # the queue ends a job whose client is gone
+    if not ready and not stopping:
+        try:
+            with urllib.request.urlopen(f'http://127.0.0.1:{a.port}/health', timeout=2) as r: ready = json.load(r).get('model') == 'hy4.1-flash'
+        except (OSError, ValueError): pass
+        if ready: print(f'READY after {time.monotonic() - t:.0f} s: http://127.0.0.1:{a.port}  (chat page there, programs use /v1, model hy4.1-flash)', flush=True)
+        elif time.monotonic() - t > a.timeout + a.wait: print('STOP: not ready in time', flush=True); stop(); c.wait(); break
+    time.sleep(.5)
+sys.exit(0 if stopping and ready and c.returncode in (1, 130, -2) else c.returncode)

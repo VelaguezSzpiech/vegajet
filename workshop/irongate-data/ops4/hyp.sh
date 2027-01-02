@@ -1,0 +1,2 @@
+cd /srv/dev/projects/ds41-iq1m/clrule/work/ops4
+for z in 'plain:{"l1_plain":1}' 'tlb4k:{"tlb":48,"tlb_page":12,"tlb_miss":3}' 'plain2m:{"l1_plain":1,"tlb":32,"tlb_page":21,"tlb_miss":14}'; do n=${z%%:*}; SIM_PAR="${z#*:}" SIM_WORKERS=2 /srv/dev-bulk/irongate/scripts/run.sh python3 -B /srv/dev/projects/irongate/sim/record.py -- ./ops4 S > /srv/dev-bulk/irongate/ops4/S-$n.log 2>&1; done; echo done > /srv/dev-bulk/irongate/ops4/hyp.done

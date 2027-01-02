@@ -1,0 +1,1 @@
+- clint: cherry-pick c240e455 on staging for late-switch refusal before flow_m6_begin (includes Q8_DOT4, PLANAR, EXPERT_ORDER). Does not add those experimental kernels to staging. CPU test_iq_flow_m6 PASS.

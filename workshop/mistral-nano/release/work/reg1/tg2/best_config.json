@@ -1,0 +1,15 @@
+{
+  "id": "v001",
+  "macros": {
+    "ROWS": 4,
+    "AUX": 0,
+    "SCHED": 2
+  },
+  "ok": true,
+  "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/tg2/v001.hsaco",
+  "compile_ms": 1526.9,
+  "vgpr": 41,
+  "lds": 8192,
+  "text": 6084,
+  "x4_per_wait": 0.0
+}

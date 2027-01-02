@@ -1,0 +1,14 @@
+ M CMakeLists.txt
+ M cli/bench.cpp
+ M core/kfd_runtime.cpp
+ M models/ornith/ornith_gpu.cpp
+ M models/ornith/ornith_gpu.hpp
+ M ops/kernels/hsaco_gates.txt
+?? core/prefill_planner.cpp
+?? core/prefill_planner.hpp
+?? ops/kernels/vj_prefill_fa2.hip
+?? ops/kernels/vj_prefill_gdn.hip
+?? ops/kernels/vj_prefill_gemm.hip
+?? tests/test_prefill_planner.cpp
+?? tests/test_prefill_ref.cpp
+?? tools/dflash_ref/

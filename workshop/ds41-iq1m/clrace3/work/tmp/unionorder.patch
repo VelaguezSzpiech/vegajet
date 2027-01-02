@@ -1,0 +1,243 @@
+commit 7276d107370dbe5685e70be56250ef4755267910
+Author: VegaJet Coordinator <vegajet@local>
+Date:   Fri Dec 25 18:24:19 2026 +0100
+
+    Switch unionorder (bit 45, off by default): union of the six-row picks in a fixed order
+    
+    csa_m6_union writes its hash table from slot 0 up. Above 4,096 index rows picks collide and the order of the list depends on which thread
+    comes first, so the attention sums in another order in every run. vj_ds41_iq1m_union_order has the same arguments, entries and masks; an entry
+    stands where it is picked first. Needs csanew. Also: limits of the idxbatch proof (unproven on real text).
+    
+    Proof: none no speed claim; repeatability of the six-row step, checked against the old kernel in the simulator and by the CPU model
+    
+    Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+    Claude-Session: <session-link>
+
+diff --git a/cmake/hsaco_manifest.cmake b/cmake/hsaco_manifest.cmake
+index 72176fae..8a3f6022 100644
+--- a/cmake/hsaco_manifest.cmake
++++ b/cmake/hsaco_manifest.cmake
+@@ -851,6 +851,7 @@ vj_hsaco_register(NAME vj_ds41_iq1m_dense_row1 SRC ops/kernels/vj_ds41_iq1m_dens
+ vj_hsaco_register(NAME vj_ds41_iq1m_dense_row1_pairs SRC ops/kernels/vj_ds41_iq1m_dense_row1_pairs.hip LANE ds41_step0)
+ vj_hsaco_register(NAME vj_ds41_iq1m_dense_r64 SRC ops/kernels/vj_ds41_iq1m_dense_r64.hip LANE ds41_step0)
+ vj_hsaco_register(NAME vj_ds41_iq1m_csa_m6_f32 SRC ops/kernels/vj_ds41_iq1m_csa_m6_f32.hip LANE ds41_step0)
++vj_hsaco_register(NAME vj_ds41_iq1m_union_order SRC ops/kernels/vj_ds41_iq1m_union_order.hip LANE ds41_step0)
+ vj_hsaco_register(NAME vj_ds41_iq1m_wave_score_m6 SRC ops/kernels/vj_ds41_iq1m_wave_score_m6.hip LANE ds41_step0 FLAGS -ffp-contract=off)
+ vj_hsaco_register(NAME vj_ds41_iq1m_gu_m1_f32_iq1s SRC ops/kernels/vj_ds41_iq1m_m1_f32.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=19 -DVJ_IQ_OP=0)
+ vj_hsaco_register(NAME vj_ds41_iq1m_down_m1_f32_iq1s SRC ops/kernels/vj_ds41_iq1m_m1_f32.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=19 -DVJ_IQ_OP=1)
+diff --git a/core/ds41_iq1m_kfd_backend.cpp b/core/ds41_iq1m_kfd_backend.cpp
+index 623dcfa2..94a1ac3a 100644
+--- a/core/ds41_iq1m_kfd_backend.cpp
++++ b/core/ds41_iq1m_kfd_backend.cpp
+@@ -1874,6 +1874,8 @@ bool KfdTp3Backend::enable_flow_m6(const std::string& dir, std::string* err) {
+         bool all_csa = true, all_t3 = true, all_m1 = true;
+         for (unsigned r = 0; r < kTpWorld; ++r) {
+             (void)load_opt(r, dir + "/vj_ds41_iq1m_csa_m6_f32.hsaco");
++            if (const std::string f = dir + "/vj_ds41_iq1m_union_order.hsaco"; flowsw::on(flowsw::kUnionOrder) || ::access(f.c_str(), F_OK) == 0)
++                (void)load_opt(r, f); // older folders without the file stay valid
+             all_csa = all_csa && kernel(r, "vj_ds41_iq1m_csa_m6_f32") && kernel(r, "vj_ds41_iq1m_csa_m6_union");
+             all_t3 = all_t3 && kernel(r, "vj_ds41_iq1m_csa_m6_f32_t3") != nullptr;
+             all_m1 = all_m1 && kernel(r, "vj_ds41_iq1m_csa_m1_f32") != nullptr;
+@@ -2149,6 +2151,7 @@ bool KfdTp3Backend::enable_flow_m6(const std::string& dir, std::string* err) {
+         kc.csa_m6_t3 = kernel(r, "vj_ds41_iq1m_csa_m6_f32_t3");
+         kc.csa_m1 = kernel(r, "vj_ds41_iq1m_csa_m1_f32");
+         kc.csa_m6_union = kernel(r, "vj_ds41_iq1m_csa_m6_union");
++        kc.union_order = kernel(r, "vj_ds41_iq1m_union_order");
+         kc.wave_score_m6 = kernel(r, "vj_ds41_iq1m_wave_score_m6");
+         kc.wave_score_mx4_m6 = kernel(r, "vj_ds41_iq1m_wave_score_mx4_m6");
+         kc.wave_score_mx4s_m6 = kernel(r, "vj_ds41_iq1m_wave_score_mx4s_m6");
+@@ -2251,7 +2254,8 @@ const kfd::LoadedKernel* KfdTp3Backend::resolve_flow6_kernel(uint32_t rank, cons
+         return kc.csa_m6_t3 ? kc.csa_m6_t3 : kc.csa_m6;
+     if (std::strcmp(name, "vj_ds41_iq1m_csa_m1_f32") == 0)
+         return kc.csa_m1 ? kc.csa_m1 : kc.csa_m6;
+-    if (std::strcmp(name, "vj_ds41_iq1m_csa_m6_union") == 0) return kc.csa_m6_union;
++    if (std::strcmp(name, "vj_ds41_iq1m_csa_m6_union") == 0)
++        return flowsw::on(flowsw::kUnionOrder) ? kc.union_order : kc.csa_m6_union;
+     if (std::strcmp(name, "vj_ds41_iq1m_p2p_pub_m6") == 0) return kc.p2p_pub_m6;
+     if (std::strcmp(name, "vj_ds41_iq1m_p2p_wait_m6") == 0) return kc.p2p_wait_m6;
+     if (std::strcmp(name, "vj_ds41_iq1m_gtt_pub_m6") == 0) return kc.gtt_pub_m6;
+@@ -3305,7 +3309,7 @@ bool KfdTp3Backend::flow_m6_chain_to_router(const FlowM6AttnSite& attn_s, const
+                             entry.r0_wave_score = static_cast<ds41_iq1m_index_m6_abi::WaveScoreM6Args*>(ka_h);
+                         } else if (k == kc.idx_select_m6) {
+                             entry.r0_idx_select = static_cast<ds41_iq1m_index_m6_abi::IdxSelectM6Args*>(ka_h);
+-                        } else if (k == kc.csa_m6_union) {
++                        } else if (k == kc.csa_m6_union || k == kc.union_order) {
+                             entry.csa_union[0] = static_cast<flow6_wire::CsaM6UnionArgs*>(ka_h);
+                         } else if (k == kc.csa_m1 || k == kc.csa_m6_t3 || k == kc.csa_m6) {
+                             entry.csa[0] = static_cast<flow6_wire::CsaM6Args*>(ka_h);
+@@ -3320,7 +3324,7 @@ bool KfdTp3Backend::flow_m6_chain_to_router(const FlowM6AttnSite& attn_s, const
+                             if (rec_phase == 0u) entry.peer_wait_attn[p] = static_cast<vjiqp2p6::WaitArgs*>(ka_h);
+                             else if (rec_phase == 1u) entry.peer_wait_sel[p] = static_cast<vjiqp2p6::WaitArgs*>(ka_h);
+                             else entry.peer_wait_ffn[p] = static_cast<vjiqp2p6::WaitArgs*>(ka_h);
+-                        } else if (k == kc.csa_m6_union) {
++                        } else if (k == kc.csa_m6_union || k == kc.union_order) {
+                             entry.csa_union[r] = static_cast<flow6_wire::CsaM6UnionArgs*>(ka_h);
+                         } else if (k == kc.csa_m1 || k == kc.csa_m6_t3 || k == kc.csa_m6) {
+                             entry.csa[r] = static_cast<flow6_wire::CsaM6Args*>(ka_h);
+diff --git a/core/ds41_iq1m_kfd_backend.hpp b/core/ds41_iq1m_kfd_backend.hpp
+index cffe965d..de24e681 100644
+--- a/core/ds41_iq1m_kfd_backend.hpp
++++ b/core/ds41_iq1m_kfd_backend.hpp
+@@ -340,6 +340,7 @@ private:
+         const kfd::LoadedKernel* csa_m6_t3 = nullptr;
+         const kfd::LoadedKernel* csa_m1 = nullptr;
+         const kfd::LoadedKernel* csa_m6_union = nullptr;
++        const kfd::LoadedKernel* union_order = nullptr; // switch unionorder: takes the place of csa_m6_union
+         const kfd::LoadedKernel* wave_score_m6 = nullptr;
+         const kfd::LoadedKernel* wave_score_mx4_m6 = nullptr;
+         const kfd::LoadedKernel* wave_score_mx4s_m6 = nullptr;
+diff --git a/core/ds41_iq1m_module_check.hpp b/core/ds41_iq1m_module_check.hpp
+index a0abb5f5..1dd71186 100644
+--- a/core/ds41_iq1m_module_check.hpp
++++ b/core/ds41_iq1m_module_check.hpp
+@@ -23,6 +23,7 @@ inline constexpr const char* kOnlySometimes[] = {
+     "vj_ds41_dspark_head.hsaco", // --spec only, from the folder of the draft model
+     "vj_ds41_iq1m_down_rows_f32_iq1m.hsaco", "vj_ds41_iq1m_down_rows_f32_iq2xs.hsaco", // downtyped
+     "vj_ds41_iq1m_gu_rows_f32_iq1s.hsaco", "vj_ds41_iq1m_gu_split.hsaco", "vj_ds41_iq1m_gu_rows_f32_q1_0.hsaco", // gurows, gurowsq1
++    "vj_ds41_iq1m_union_order.hsaco", // unionorder
+     "vj_ds41_iq1m_peer_post.hsaco", "vj_ds41_iq1m_prepare.hsaco", // enable_peer_post and enable_prepare: not used by iq_prefill_decode
+ };
+ // Kernels a switch cannot do without. The backend asks for the same ones when an arm is set.
+@@ -34,7 +35,7 @@ inline constexpr SwitchKernel kSwitchKernels[] = {
+     {flowsw::kDownRows, "vj_ds41_iq1m_down_row1_f32_iq1m"},   {flowsw::kDownRows, "vj_ds41_iq1m_down_row1_f32_iq2xs"},
+     {flowsw::kDownTyped, "vj_ds41_iq1m_down_rows_f32_iq1m"},   {flowsw::kDownTyped, "vj_ds41_iq1m_down_rows_f32_iq2xs"},
+     {flowsw::kGuRows, "vj_ds41_iq1m_gu_rows_f32_iq1s"},       {flowsw::kGuRows, "vj_ds41_iq1m_gu_split"},
+-    {flowsw::kGuRowsQ1, "vj_ds41_iq1m_gu_rows_f32_q1_0"},
++    {flowsw::kGuRowsQ1, "vj_ds41_iq1m_gu_rows_f32_q1_0"},     {flowsw::kUnionOrder, "vj_ds41_iq1m_union_order"},
+     {flowsw::kRow1Pairs, "vj_ds41_iq1m_dense_q5k_row1_oaob_f32"}, {flowsw::kDenseR64, "vj_ds41_iq1m_dense_q5k_r64_row1_f32"},
+ };
+ inline std::vector<uint8_t> read_all(const std::string& path) {
+diff --git a/core/ds41_iq1m_switches.hpp b/core/ds41_iq1m_switches.hpp
+index a057c79b..f92e96c7 100644
+--- a/core/ds41_iq1m_switches.hpp
++++ b/core/ds41_iq1m_switches.hpp
+@@ -48,6 +48,7 @@ enum : Mask {
+     // bits 32 and up: the table in COMMON.md
+     kDenseR64    = Mask(1) << 40, // one row: q_b, output_a and output_b on the 64-row interleaved copy (needs VJ_IQ_DENSE_R64=1 at load); goes before row1pairs
+     kDownTyped   = Mask(1) << 43, // six rows, with downrows: Down of IQ1_M and IQ2_XS with one output row per lane too
++    kUnionOrder  = Mask(1) << 45, // several rows, with csanew: union of the picks in the order of first pick, the same in every run (vj_ds41_iq1m_union_order)
+     kIdxBatch    = Mask(1) << 49, // index scan past 32,768 visible keys: all rows of a step in one pass over the keys (wave_score_mx4_m6), as many rows as the score area holds
+ };
+ struct Name { const char* name; Mask bit; const char* env; };
+@@ -73,6 +74,7 @@ inline constexpr Name kNames[] = {
+     {"row1pairs", kRow1Pairs, nullptr},
+     {"r64", kDenseR64, nullptr},
+     {"downtyped", kDownTyped, nullptr},
++    {"unionorder", kUnionOrder, nullptr},
+     {"idxbatch", kIdxBatch, nullptr},
+ };
+ // "0x30", "48", "rawsel+csanew", "none"; false = unknown name.
+diff --git a/core/kernarg_pointers.inc b/core/kernarg_pointers.inc
+index 33f663e8..11697cd4 100644
+--- a/core/kernarg_pointers.inc
++++ b/core/kernarg_pointers.inc
+@@ -32,6 +32,7 @@
+ {"vj_ds41_iq1m_csa_m6_f32", 168u, 0xfffull},
+ {"vj_ds41_iq1m_csa_m6_f32_t3", 168u, 0xfffull},
+ {"vj_ds41_iq1m_csa_m6_union", 88u, 0x7ull},
++{"vj_ds41_iq1m_union_order", 88u, 0x7ull},
+ {"vj_ds41_iq1m_cvt_f32_f16_m6", 40u, 0x3ull},
+ {"vj_ds41_iq1m_dense_bf16", 56u, 0x7ull},
+ {"vj_ds41_iq1m_dense_q5k", 80u, 0x1full},
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index 88f1e0ff..64153173 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1374,6 +1374,7 @@ vj_ds41_iq1m_dense_q5k_gu_row1_f32 tiled
+ vj_ds41_iq1m_dense_q8_0_row1_f32 stream
+ vj_ds41_iq1m_dense_q8_0_m6_f32 tiled
+ vj_ds41_iq1m_csa_m6_union tiled
++vj_ds41_iq1m_union_order tiled
+ vj_ds41_iq1m_csa_m6_f32 tiled
+ vj_ds41_iq1m_csa_m6_f32_t3 tiled
+ vj_ds41_iq1m_csa_m1_f32 tiled
+diff --git a/ops/kernels/vj_ds41_iq1m_union_order.hip b/ops/kernels/vj_ds41_iq1m_union_order.hip
+new file mode 100644
+index 00000000..c795cd87
+--- /dev/null
++++ b/ops/kernels/vj_ds41_iq1m_union_order.hip
+@@ -0,0 +1,84 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// The union of up to 6 x 512 picks in one fixed order (switch unionorder). Same arguments, entries and masks as vj_ds41_iq1m_csa_m6_union,
++// which writes its hash table from slot 0 up: above 4,096 index rows two picks can want one slot, the thread that comes first gets it,
++// and the attention adds the rows in another order in every run.
++// Here an entry stands where it is picked first: all picks of row 0 in the order of the selection, then those of row 1 that row 0 does not
++// have, and so on. The table only finds equal picks; who won a slot does not reach the output. Every row must list a pick once (the selectors do).
++// All picks are asked for before the first is used: the list lies in host memory, one wait instead of up to twelve.
++#include <hip/hip_runtime.h>
++#include <stdint.h>
++#include "ops/kernels/vj_ds41_iq1m_csa_m6_abi.hpp"
++using namespace vegajet::ds41_iq1m_csa_m6_abi;
++
++extern "C" __global__ __launch_bounds__(256, 1) void vj_ds41_iq1m_union_order(CsaM6UnionArgs a) {
++    using GU32 = uint32_t __attribute__((address_space(1)))*;
++    using GCI32 = const int32_t __attribute__((address_space(1)))*;
++    using U4 = uint32_t __attribute__((ext_vector_type(4)));
++    if (a.abi != kCsaM6AbiMagic || !a.sel_ptr || !a.union_out || !a.n_unique_out ||
++        !a.m_tokens || a.m_tokens > 6u || a.sel_stride < 512u || a.max_unique == 0u) return;
++    constexpr uint32_t kBlocks = 12u, kNone = 0xFFFFFFFFu; // block = 256 picks: row * 2 + half
++    __shared__ union { uint32_t u[4096]; U4 v[1024]; } tbl;
++    __shared__ uint32_t counts[64];
++    const uint32_t tid = threadIdx.x, lane = tid & 63u, wave = tid >> 6;
++
++    const GCI32 sel = reinterpret_cast<GCI32>(a.sel_ptr);
++    uint32_t at[kBlocks]; // first the pick, then its slot
++    #pragma unroll
++    for (uint32_t b = 0u; b < kBlocks; ++b) {
++        const uint32_t m = b >> 1, j = tid + ((b & 1u) << 8);
++        at[b] = kNone;
++        if (m < a.m_tokens && j < a.n_sel[m]) at[b] = static_cast<uint32_t>(sel[static_cast<uint64_t>(m) * a.sel_stride + j]);
++    }
++    #pragma unroll
++    for (uint32_t i = 0u; i < 4u; ++i) tbl.v[(i << 8) + tid] = U4{kNone, kNone, kNone, kNone};
++    __syncthreads();
++
++    #pragma unroll
++    for (uint32_t b = 0u; b < kBlocks; ++b) {
++        const uint32_t m = b >> 1, key = at[b], cv = a.cv[m] <= 1048576u ? a.cv[m] : 1048576u;
++        at[b] = kNone;
++        if (key < cv) { // a negative pick is a large number here
++            const uint32_t bit = 1u << (20u + m);
++            uint32_t slot = (key ^ (key >> 10)) & 4095u;
++            for (;;) { // at most 3,072 of 4,096 slots are taken: ends always
++                const uint32_t cur = atomicCAS(&tbl.u[slot], kNone, key | bit);
++                if (cur == kNone) break;
++                if ((cur & 0xFFFFFu) == key) { atomicOr(&tbl.u[slot], bit); break; }
++                slot = (slot + 1u) & 4095u;
++            }
++            at[b] = slot;
++        }
++    }
++    __syncthreads();
++
++    // The lowest row in the mask owns the entry. before[b]: owners in this block in the lanes below; the counts go to counts[4 * b + wave].
++    uint32_t entry[kBlocks], own = 0u, before[kBlocks], mine = 0u;
++    #pragma unroll
++    for (uint32_t b = 0u; b < kBlocks; ++b) {
++        entry[b] = at[b] == kNone ? 0u : tbl.u[at[b]];
++        const bool first = entry[b] && static_cast<uint32_t>(__ffs(static_cast<int>(entry[b] >> 20)) - 1) == (b >> 1);
++        own |= first ? 1u << b : 0u;
++        const uint64_t set = __ballot(first);
++        before[b] = __builtin_amdgcn_mbcnt_hi(static_cast<uint32_t>(set >> 32), __builtin_amdgcn_mbcnt_lo(static_cast<uint32_t>(set), 0u));
++        if (lane == b) mine = static_cast<uint32_t>(__popcll(set));
++    }
++    if (lane < kBlocks) counts[4u * lane + wave] = mine;
++    __syncthreads();
++
++    const uint32_t count = lane < 4u * kBlocks ? counts[lane] : 0u;
++    uint32_t sum = count;
++    #pragma unroll
++    for (uint32_t off = 1u; off < 64u; off <<= 1) {
++        const uint32_t x = __shfl_up(sum, static_cast<int>(off), 64);
++        if (lane >= off) sum += x;
++    }
++    const uint32_t total = __builtin_amdgcn_readlane(sum, 63), start = sum - count;
++    const GU32 out = reinterpret_cast<GU32>(a.union_out);
++    #pragma unroll
++    for (uint32_t b = 0u; b < kBlocks; ++b) {
++        const uint32_t dst = __builtin_amdgcn_readlane(start, 4u * b + wave) + before[b];
++        if ((own >> b & 1u) && dst < a.max_unique) out[dst] = entry[b];
++    }
++    if (tid == 0u) *reinterpret_cast<GU32>(a.n_unique_out) = total <= a.max_unique ? total : a.max_unique;
++    __builtin_amdgcn_s_waitcnt(0);
++}

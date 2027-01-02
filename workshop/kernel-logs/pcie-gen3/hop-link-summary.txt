@@ -1,0 +1,76 @@
+=== 40:01.3
+LnkCap:	Port #0, Speed 8GT/s, Width x8, ASPM L1, Exit Latency L1 <64us
+LnkCtl:	ASPM Disabled; RCB 64 bytes, Disabled- CommClk+
+LnkSta:	Speed 2.5GT/s, Width x8
+LnkCap2: Supported Link Speeds: 2.5-8GT/s, Crosslink- Retimer- 2Retimers- DRS-
+LnkCtl2: Target Link Speed: 8GT/s, EnterCompliance- SpeedDis-
+LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+Kernel driver in use: pcieport
+=== <pci-43>
+Region 0: Memory at afc00000 (32-bit, non-prefetchable) [size=16K]
+LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM L1, Exit Latency L1 <64us
+LnkCtl:	ASPM Disabled; Disabled- CommClk+
+LnkSta:	Speed 2.5GT/s (downgraded), Width x8 (downgraded)
+LnkCap2: Supported Link Speeds: 2.5-16GT/s, Crosslink- Retimer+ 2Retimers+ DRS-
+LnkCtl2: Target Link Speed: 16GT/s, EnterCompliance- SpeedDis-
+LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+Kernel driver in use: pcieport
+=== <pci-44>
+LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM L0s L1, Exit Latency L0s <64ns, L1 <1us
+LnkCtl:	ASPM Disabled; Disabled- CommClk+
+LnkSta:	Speed 16GT/s, Width x16
+LnkCap2: Supported Link Speeds: 2.5-16GT/s, Crosslink- Retimer+ 2Retimers+ DRS-
+LnkCtl2: Target Link Speed: 16GT/s, EnterCompliance- SpeedDis-, Selectable De-emphasis: -3.5dB
+LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+Kernel driver in use: pcieport
+=== <pci-45>
+Region 0: Memory at 48000000000 (64-bit, prefetchable) [size=32G]
+Region 2: Memory at 48800000000 (64-bit, prefetchable) [size=2M]
+LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM L0s L1, Exit Latency L0s <64ns, L1 <1us
+LnkCtl:	ASPM Disabled; RCB 64 bytes, Disabled- CommClk+
+LnkSta:	Speed 16GT/s, Width x16
+LnkCap2: Supported Link Speeds: 2.5-16GT/s, Crosslink- Retimer+ 2Retimers+ DRS-
+LnkCtl2: Target Link Speed: 16GT/s, EnterCompliance- SpeedDis-
+LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+Capabilities: [200 v1] Physical Resizable BAR
+BAR 0: current size: 32GB, supported: 256MB 512MB 1GB 2GB 4GB 8GB 16GB 32GB
+BAR 2: current size: 2MB, supported: 2MB 4MB 8MB 16MB 32MB 64MB 128MB 256MB
+Kernel driver in use: amdgpu
+=== 40:03.1
+LnkCap:	Port #0, Speed 8GT/s, Width x16, ASPM L1, Exit Latency L1 <64us
+LnkCtl:	ASPM Disabled; RCB 64 bytes, Disabled- CommClk+
+LnkSta:	Speed 2.5GT/s, Width x16
+LnkCap2: Supported Link Speeds: 2.5-8GT/s, Crosslink- Retimer- 2Retimers- DRS-
+LnkCtl2: Target Link Speed: 8GT/s, EnterCompliance- SpeedDis-
+LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+Kernel driver in use: pcieport
+=== <pci-46>
+Region 0: Memory at afa00000 (32-bit, non-prefetchable) [size=16K]
+LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM L1, Exit Latency L1 <64us
+LnkCtl:	ASPM Disabled; Disabled- CommClk+
+LnkSta:	Speed 2.5GT/s (downgraded), Width x16
+LnkCap2: Supported Link Speeds: 2.5-16GT/s, Crosslink- Retimer+ 2Retimers+ DRS-
+LnkCtl2: Target Link Speed: 16GT/s, EnterCompliance- SpeedDis-
+LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+Kernel driver in use: pcieport
+=== <pci-47>
+LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM L0s L1, Exit Latency L0s <64ns, L1 <1us
+LnkCtl:	ASPM Disabled; Disabled- CommClk+
+LnkSta:	Speed 16GT/s, Width x16
+LnkCap2: Supported Link Speeds: 2.5-16GT/s, Crosslink- Retimer+ 2Retimers+ DRS-
+LnkCtl2: Target Link Speed: 16GT/s, EnterCompliance- SpeedDis-, Selectable De-emphasis: -3.5dB
+LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+Kernel driver in use: pcieport
+=== <pci-48>
+Region 0: Memory at 49000000000 (64-bit, prefetchable) [size=32G]
+Region 2: Memory at 49800000000 (64-bit, prefetchable) [size=2M]
+LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM L0s L1, Exit Latency L0s <64ns, L1 <1us
+LnkCtl:	ASPM Disabled; RCB 64 bytes, Disabled- CommClk+
+LnkSta:	Speed 16GT/s, Width x16
+LnkCap2: Supported Link Speeds: 2.5-16GT/s, Crosslink- Retimer+ 2Retimers+ DRS-
+LnkCtl2: Target Link Speed: 16GT/s, EnterCompliance- SpeedDis-
+LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+Capabilities: [200 v1] Physical Resizable BAR
+BAR 0: current size: 32GB, supported: 256MB 512MB 1GB 2GB 4GB 8GB 16GB 32GB
+BAR 2: current size: 2MB, supported: 2MB 4MB 8MB 16MB 32MB 64MB 128MB 256MB
+Kernel driver in use: amdgpu

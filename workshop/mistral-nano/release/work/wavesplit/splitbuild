@@ -1,0 +1,15 @@
+        long_flag="$long_flag -DM5N_WAVE_SPLIT"
+        for variant in up10 up_wide out20 out30 five; do
+            case "$variant" in
+                up10) flags="-DCOALESCED=1 -DSPLIT=4 -DAUX=3";;
+                up_wide) flags="-DCOALESCED=1 -DSPLIT=2 -DAUX=3";;
+                out20) flags="-DCOALESCED=0 -DSPLIT=2 -DAUX=0";;
+                out30) flags="-DCOALESCED=1 -DSPLIT=2 -DAUX=0";;
+                five) flags="-DPURE_M";;
+            esac
+            n=long20_vj_m5n_wave_$variant
+            "$rocm/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$src" $long_flag $flags \
+                -x hip "$src/ops/kernels/m5n/vj_m5n_wave_split.hip" -o "$out/$n.hsaco"
+            "$rocm/lib/llvm/bin/clang-offload-bundler" --type=o --unbundle --input="$out/$n.hsaco" \
+                --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$out/$n.co"
+        done

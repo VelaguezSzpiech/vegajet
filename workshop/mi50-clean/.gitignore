@@ -1,0 +1,17 @@
+# Compiled Tier 1 engine binaries (reproducible via TheRock 7.12)
+engines/
+
+# Compiled Tier 2 build artifacts
+kfd-engine/build/
+
+# External Loom probe checkout & venv (Stage 1)
+loom-probe/
+
+# Large binary logit dumps & ROM backups
+benchmarks/*.bin
+backups/
+*.rom
+*.hsaco
+*.bundle
+__pycache__/
+*.pyc

@@ -1,0 +1,22 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "./rows",
+  "1",
+  "0"
+ ],
+ "rc": 1,
+ "stopped": false,
+ "failed": {
+  "vj_m5n_row_mix_i8: instruction not known at 7396": 1
+ },
+ "warnings": {},
+ "kernels": {
+  "?@0": {
+   "runs": 1,
+   "us": 0.0
+  }
+ }
+}

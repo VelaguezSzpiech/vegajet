@@ -1,0 +1,22 @@
+from pathlib import Path
+import os,sys,collections,statistics,json
+sys.path.insert(0,os.environ['P']+'/tools/m5n')
+from fast_report import parse,stats,compact,Tekken,TOKENIZER
+s=collections.defaultdict(list);raw={};t=Tekken(TOKENIZER);d=json.loads(Path('pi-fixture/manifest.json').read_text())
+q=Path('jointPathC.log').read_text()
+for a in parse(Path('jointPathC.log')):
+ if a['op'] not in ['recall','decode'] or 'total' not in a:continue
+ r=stats(a,t,d)
+ role,label=a['variant'].split('/');k=label,a['name'],a['stop'],a['c']
+ answers=[a['results'][i]['ids'] for i in range(a['c'])]
+ if not a['m']:raw[k]=answers;continue
+ if raw[k]!=answers:print(k,'mismatch',[(i,next(j for j in range(len(x)) if x[j]!=y[j]))for i,(x,y) in enumerate(zip(answers,raw[k])) if x!=y])
+ if a['op']=='recall':
+  if min(x['correct']for x in r)!=3:print('bad recall',k)
+  continue
+ if role in ['noise0','noise1','ab']:continue
+ assert min(x['visible']for x in r)==256
+ s[k].append(compact(a,r)['tokens_s'])
+for l,c,st in sorted(set((l,c,st)for l,n,st,c in s),key=lambda x:x[2:]+x[:2]):
+ v=[s[l,n,st,c] for n in ('prose','code','edit')]
+ if all(v):print(st,c,l,*[round(statistics.median(z),1) for z in v])

@@ -1,0 +1,62 @@
+{
+  "turbo": {
+    "matches": 632,
+    "KL": 0.0030775533207032706,
+    "peak": 0.10192003125012848,
+    "max_abs": 7.714422225952148,
+    "exact_match": true,
+    "quality": true,
+    "tokens": 15300,
+    "chats": 60,
+    "divergent": 0,
+    "passed": true
+  },
+  "tail8": {
+    "matches": 626,
+    "KL": 0.0073268488154038134,
+    "peak": 0.48850685022768175,
+    "max_abs": 10.479579150676727,
+    "exact_match": true,
+    "quality": true,
+    "tokens": 12240,
+    "chats": 48,
+    "divergent": 0,
+    "passed": true
+  },
+  "tail10": {
+    "matches": 623,
+    "KL": 0.008914069611857164,
+    "peak": 0.28312699404114605,
+    "max_abs": 9.692150831222534,
+    "exact_match": true,
+    "quality": true,
+    "tokens": 12240,
+    "chats": 48,
+    "divergent": 0,
+    "passed": true
+  },
+  "anchor8": {
+    "matches": 628,
+    "KL": 0.004158313740455307,
+    "peak": 0.07618309626989514,
+    "max_abs": 9.367538213729858,
+    "exact_match": null,
+    "quality": true,
+    "tokens": 255,
+    "chats": 1,
+    "divergent": 1,
+    "passed": false
+  },
+  "anchor10": {
+    "matches": 626,
+    "KL": 0.005327693289782893,
+    "peak": 0.2250674327134421,
+    "max_abs": 9.10411548614502,
+    "exact_match": null,
+    "quality": true,
+    "tokens": 255,
+    "chats": 1,
+    "divergent": 1,
+    "passed": false
+  }
+}

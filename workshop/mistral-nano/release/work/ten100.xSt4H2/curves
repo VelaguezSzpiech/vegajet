@@ -1,0 +1,16 @@
+import statistics as st,collections as c,sys
+D=c.defaultdict(list); V=c.defaultdict(list); total=c.Counter()
+for f in sys.argv[1:]:
+ case=None
+ for l in open(f+'.log'):
+    if l.startswith('CASE'):case=int(l.split()[2])
+    if l.startswith('row probe'):case=None
+    if case is None:continue
+    if l.startswith('META'):flag=int(l.split()[2])
+    if l.startswith('PART ')and 'idle=' not in l:
+      _,p,m,t=l.split()
+      if p=='V' and f.startswith('stack') and flag:continue
+      if p=='D':D[flag,int(m)].append(float(t))
+      if p=='V':V[int(m)].append(float(t))
+print("verify",list((k,len(v),round(st.median(v),2))for k,v in sorted(V.items()) if len(v)>1))
+for i in range(4):print('D',i,[(k,len(v),round(st.median(v),2))for (f,k),v in sorted(D.items()) if f==i])

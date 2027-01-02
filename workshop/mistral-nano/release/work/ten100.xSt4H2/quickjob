@@ -1,0 +1,4 @@
+set -eu
+gpuq verify
+source model
+exec ./quicks "${model[0]}"

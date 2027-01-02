@@ -1,0 +1,12 @@
+set -eu
+name="$1"; label="$2"
+sed -e "s/trial.cpp/$name.cpp/" -e "s|out/trial|out/$name|" btrial >"b$name"
+sed "s|./trial |./$name |" trial-launch.sh >"$name-launch.sh"
+sed "s|trial-launch.sh|$name-launch.sh|" measuretrial.py >"measure$name.py"
+sed "s/measuretrial.py/measure$name.py/" checktrial >"check$name"
+sed -e "s/bash checktrial/bash check$name/" -e "s/Measure the full MTP head.*-- bash/Compare lossless projection and draft profiles on ten full independent GPU contexts with exact reference and recall checks.\" -- bash/" livetrial >"live$name"
+python3 -B "$name.py"
+bash "b$name" >"cc-$label" 2>&1 || { grep -C1 error: "cc-$label"|head; exit 1; }
+umask 077
+bash "live$name" "$label" || { tail -7 "$label.log"|cut -c1-144;exit 1; }
+tail -2 "$label.log"|cut -c1-144

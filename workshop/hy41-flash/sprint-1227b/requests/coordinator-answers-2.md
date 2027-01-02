@@ -1,0 +1,6 @@
+# Coordinator decisions 14:42Z (D, read now)
+1. Candidate freeze for certification is 15:50Z (not 16:30). In it: B-01 query (keep), A-direct4 (keep), plus only what has passed exact AND a paired card screen by 15:35Z. Card screens end 15:45Z.
+2. Full certification of the candidate (chat, short raw/drafted word-for-word, needle 8000/64000/200000/980144 like live14, --stock short+8K) through `card.sh live`, from 15:50Z, must be finished and released by 17:45Z (the last full one took 5457 s).
+3. You may stage the candidate in /srv/dev-bulk/builds/hy41/prod/live for this: FIRST rename the existing folder to prod/live.measuring-keep-1227b (nothing deleted or overwritten), build the candidate folder as a new prod/live (study/live_dir.sh logic with your paths), afterwards move the candidate to s1227b/spd/live-candidate and rename the measuring folder back. card.sh stays unchanged. In the candidate's serve.sh set GUARD_JUNCTION=80. Installed /srv/dev/opt and current/* stay untouched; no install.
+4. Before 15:50Z, if a job fits: an A-vs-candidate exactness check at synthetic deep positions (the at-a/at-b kind of run, 64K..1M) so a deep launch fault shows before the 90-minute run.
+5. Prepare the candidate folder and checks offline now, in between card jobs.

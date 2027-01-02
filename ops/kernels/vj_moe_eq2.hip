@@ -716,21 +716,22 @@ EQ2_HD float eq2_ld_scale_ok(__amdgpu_buffer_rsrc_t r, uint32_t voff, uint32_t a
     return eq2_finite(d) ? d : 0.0f;
 }
 EQ2_HD uint32_t eq2_lds_addr(const void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); }
+// Keep LDS dependencies visible to LLVM. An inline asm ds_read returning a
+// register looks synchronous to the scheduler; hardware is not. Use native
+// LDS accesses so LLVM can coalesce them and emit lgkmcnt waits at consumers.
+template <class T>
+using Eq2Lds = volatile T __attribute__((address_space(3)));
+template <class T>
+EQ2_HD Eq2Lds<T>* eq2_local(uint32_t byte_address) {
+    return reinterpret_cast<Eq2Lds<T>*>(static_cast<uintptr_t>(byte_address));
+}
 EQ2_HD void eq2_ds_write_b128(uint32_t lds_addr, uint4 v) {
-    const eq2_u32x4 d = {v.x, v.y, v.z, v.w};
-    asm volatile("ds_write_b128 %0, %1" ::"v"(lds_addr), "v"(d) : "memory");
+    *eq2_local<eq2_u32x4>(lds_addr) = eq2_u32x4{v.x, v.y, v.z, v.w};
 }
-EQ2_HD void eq2_ds_write_f32(uint32_t lds_addr, float v) {
-    asm volatile("ds_write_b32 %0, %1" ::"v"(lds_addr), "v"(v) : "memory");
-}
-EQ2_HD float eq2_ds_read_f32(uint32_t lds_addr) {
-    float v;
-    asm volatile("ds_read_b32 %0, %1" : "=v"(v) : "v"(lds_addr) : "memory");
-    return v;
-}
+EQ2_HD void eq2_ds_write_f32(uint32_t lds_addr, float v) { *eq2_local<float>(lds_addr) = v; }
+EQ2_HD float eq2_ds_read_f32(uint32_t lds_addr) { return *eq2_local<float>(lds_addr); }
 EQ2_HD uint4 eq2_ds_read_b128(uint32_t lds_addr) {
-    eq2_u32x4 d;
-    asm volatile("ds_read_b128 %0, %1" : "=v"(d) : "v"(lds_addr) : "memory");
+    const eq2_u32x4 d = *eq2_local<eq2_u32x4>(lds_addr);
     return make_uint4(d[0], d[1], d[2], d[3]);
 }
 // 16-lane butterfly sum (the lane group that owns one output row or one output column).
@@ -1000,9 +1001,13 @@ __device__ __forceinline__ void eq2_gu_body(const Eq2GuArgs& a) {
 // Down body: one 16-lane group per output row, runtime token partials in LDS, one weight pass per expert.
 //   grid = (ceil(d_model / 16), 1, 1), block = kEq2Threads.
 // -------------------------------------------------------------------------------------------------------
+// Retain the AMDGPU workgroup address space after passing the pointer through
+// an inlined helper. A generic volatile pointer lowers to flat_* accesses and
+// depends on the dispatcher's aperture instead of using the LDS unit directly.
+using Eq2Partial = Eq2Lds<float>;
 EQ2_HD void eq2_down_hits(const uint32_t* ew, uint32_t act_base, uint32_t blk, uint32_t nh, uint32_t sbeg,
                           uint32_t hg, float dwa, float dwb, const Eq2ExpertUnionPlan& p, const float* top_w,
-                          const float* mid_d, uint32_t nblkj, uint32_t tid, volatile float* partials) {
+                          const float* mid_d, uint32_t nblkj, uint32_t tid, Eq2Partial* partials) {
     for (uint32_t hl = 0; hl < nh; ++hl) {
         const uint32_t s = sbeg + hg + hl;
         const uint32_t t = p.slots[s].token_idx;
@@ -1047,7 +1052,7 @@ __device__ __forceinline__ void eq2_down_body(const Eq2DownArgs& a) {
     __shared__ uint32_t sm_act[kEq2HitStage * (kEq2ActSlice / 4u)];
     __shared__ float sm_acc[down_partial_count()];
     const uint32_t act_base = eq2_lds_addr(sm_act);
-    volatile float* partials = sm_acc;
+    Eq2Partial* partials = eq2_local<float>(eq2_lds_addr(sm_acc));
     const __amdgpu_buffer_rsrc_t rw = eq2_srd(a.w_code);
     const __amdgpu_buffer_rsrc_t rw_s = eq2_srd(a.w_scale);
     const uint32_t w_stride = a.lay.code_row_stride;

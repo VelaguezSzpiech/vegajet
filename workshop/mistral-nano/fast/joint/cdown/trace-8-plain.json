@@ -1,0 +1,33 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "./probe",
+  "sim",
+  "/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4-MTP.gguf",
+  "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/blk10.bin",
+  "8",
+  "6",
+  "0",
+  "plain"
+ ],
+ "rc": 1,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "vj_m5n_compact_up@1760": {
+   "runs": 1,
+   "us": 32.275
+  },
+  "vj_m5n_compact_down [1]@240": {
+   "runs": 1,
+   "us": 39.617
+  },
+  "vj_m5n_compact_down [2]@240": {
+   "runs": 1,
+   "us": 44.547
+  }
+ }
+}

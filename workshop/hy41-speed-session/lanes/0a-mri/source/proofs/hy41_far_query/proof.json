@@ -1,0 +1,9 @@
+{
+ "claim":"One workgroup per head concurrently projects FP32 weight and Q8 query, packs in LDS order and removes dense launch; 25 us per sparse layer at 8K raw.",
+ "baseline_us":10242.3, "forecast_us":9942.3,
+ "inputs":[{"value":10242.3,"label":"MEASURED","source":"mri/1227/steps.csv 8K raw plain median"},{"value":31.3,"label":"DERIVED","source":"mri/1227/passes_all.csv 8K drafts card 0 index_w stamp slope (2046.08-917.818)/36 including QK scaling"},{"value":25,"label":"ESTIMATE","source":"spb/work/query-sim.log dense 36.49 + stripe_query 11.05 versus fused 14.39 us standalone, discount for overlap and simulator uncertainty"}],
+ "iron_rule":[["prove","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--proposal","p.json"]],
+ "impact":{"rows":1,"parts":[{"op":"idx_proj","block":"index_w","layers":12,"delta_us":25}],"step_us_saved":300},
+ "refuted_if":"Less than 300 us saving at 8K raw on paired uninstrumented steps; any changed token or scratch, spill or >40 VGPR",
+ "cpu_check":{"log":"spb/work/query-cpu.log"},"simulator":{"version":"d6476e8ccf61","log":"spb/work/query-sim.log"}
+}

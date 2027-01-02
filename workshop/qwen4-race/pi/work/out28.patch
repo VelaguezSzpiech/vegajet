@@ -1,0 +1,63 @@
+--- a/ops/kernels/q4/vj_q4_gemv.hip
++++ b/ops/kernels/q4/vj_q4_gemv.hip
+@@ -461,8 +461,17 @@
+ 
+ }  // namespace
+ 
++__device__ __forceinline__ void q8_direct(const void*, const void*, const int8_t*, const float*,
++                                           float*, uint32_t, uint32_t, uint32_t, uint32_t);
++
+ // Single-projection entry points (M=1 Q8, M=1 Q4, batched TM=4 Q8, batched TM=8 Q8, batched TM=4 Q4)
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_gemv_m1_q8(const GemvKA a) {
++    if (a.rg == 1u && a.cols >= 1024u && a.cols <= 2048u) {
++        q8_direct(VJ_GLOBAL_PTR(const void, a.wq), VJ_GLOBAL_PTR(const void, a.wd),
++                  VJ_GLOBAL_PTR(const int8_t, a.xq), VJ_GLOBAL_PTR(const float, a.xd),
++                  VJ_GLOBAL_PTR(float, a.y), a.rows, a.cols, a.flags, blockIdx.x);
++        return;
++    }
+     gemv_m1_q8_body(VJ_GLOBAL_PTR(const void, a.wq), VJ_GLOBAL_PTR(const void, a.wd),
+                     VJ_GLOBAL_PTR(const int8_t, a.xq), VJ_GLOBAL_PTR(const float, a.xd),
+                     VJ_GLOBAL_PTR(float, a.y), a.rows, a.cols, a.flags, blockIdx.x, a.rg);
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -497,7 +497,8 @@
+                        uint64_t y, uint32_t M, uint32_t x_stride, uint32_t y_stride, bool barrier, uint32_t flags = 0) {
+         const bool use_m16 = (W.fmt == kWFmtQ8 && M >= 9u);
+         const bool use_m4_q8 = (W.fmt == kWFmtQ8 && !one_row(M, kMultiGemv) && !use_m16 && M <= 4u && !(W.cols >= 4096u && W.rows <= 512u));
+-        const uint32_t rg = use_m16 ? 4u : (use_m4_q8 ? 1u : ((W.rows >= 1024u) ? 2u : 1u));
++        const bool direct = W.fmt == kWFmtQ8 && one_row(M, kMultiGemv) && W.cols >= 1024u && W.cols <= 2048u;
++        const uint32_t rg = use_m16 ? 4u : (use_m4_q8 || direct ? 1u : ((W.rows >= 1024u) ? 2u : 1u));
+         const uint32_t gx = (W.rows + (rg * 4u) - 1u) / (rg * 4u);
+         if (W.fmt == kWFmtBF16) {
+             GemvKKA ka{W.wq, 0, 0, x_f32, 0, 0, y, W.rows, W.cols, M, x_stride, y_stride, flags, rg, 0};
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -94,7 +94,7 @@
+ 
+ static void test_emu_gemv_m4_exact() {
+     constexpr uint32_t rows = 29, ys = 32;
+-    for (uint32_t k : {1280u, 1536u, 2048u, 4096u}) {
++    for (uint32_t k : {1024u, 1280u, 1536u, 2048u, 4096u}) {
+         for (uint32_t m : {1u, 3u, 4u, 7u}) {
+             const uint32_t xs = k + 32u;
+             auto w = synth_qmat(rows, k, kWFmtQ8, 8151 + k + m, .03f);
+@@ -107,8 +107,8 @@
+             std::vector<float> one(m * ys, 0.5f), m4(one), set4(one);
+             for (uint32_t i = 0; i < m; ++i) {
+                 GemvKA o{addr(w.wq.data()), addr(w.wd.data()), addr(q.data() + i * xs), addr(d.data() + i * (xs / 32u)), 0,
+-                         addr(one.data() + i * ys), rows, k, 1, xs, ys, kWFmtQ8, flags, 2};
+-                emu::launch((rows + 7u) / 8u, 1, 1, 256, [&] { vj_q4_gemv_m1_q8(o); });
++                         addr(one.data() + i * ys), rows, k, 1, xs, ys, kWFmtQ8, flags, 1};
++                emu::launch((rows + 3u) / 4u, 1, 1, 256, [&] { vj_q4_gemv_m1_q8(o); });
+             }
+             const uint32_t rg = (m == 7u) ? 2u : 1u;
+             GemvKA a{addr(w.wq.data()), addr(w.wd.data()), addr(q.data()), addr(d.data()), 0,
+@@ -135,7 +135,7 @@
+             assert(!std::memcmp(one.data(), set1.data(), one.size() * sizeof(float)));
+         }
+     }
+-    std::printf("test_emu_gemv_m4_exact (K=1280,1536,2048,4096 M=1,3,4,7): BIT-EXACT PASS\n");
++    std::printf("test_emu_gemv_m4_exact (K=1024,1280,1536,2048,4096 M=1,3,4,7): BIT-EXACT PASS\n");
+ }
+ 
+ static void test_emu_tile16() {

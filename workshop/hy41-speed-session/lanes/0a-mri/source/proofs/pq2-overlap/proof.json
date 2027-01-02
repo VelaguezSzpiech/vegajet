@@ -1,0 +1,59 @@
+{
+ "claim": "Prefill, three cards, two half batches: the block of one half batch travels while the other half computes, sent by groups in the first grid lines of the Q8 product launch. Then the exchange costs almost no time of its own, and matrices can be split by rows over the cards without paying for the extra gathers. This run decides only that premise; it is no speed of the whole prefill.",
+ "baseline_us": 441000,
+ "forecast_us": 390300,
+ "inputs": [
+  {
+   "value": 2297,
+   "label": "DERIVED",
+   "source": "us per token, split by rows, one batch of 128, exchange not hidden: pq2/work/timeline.log B; times 192 tokens = 441.0 ms"
+  },
+  {
+   "value": 2033,
+   "label": "DERIVED",
+   "source": "us per token, split by rows, two half batches of 96, exchange hidden: pq2/work/timeline.log B; times 192 tokens = 390.3 ms"
+  },
+  {
+   "value": 512,
+   "label": "DERIVED",
+   "source": "sending waves per card for the own rows of 96 tokens, 512 KiB to each peer: pq2/work/overlap-plan.log"
+  }
+ ],
+ "iron_rule": [
+  [
+   "prove",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--proposal",
+   "p.json"
+  ]
+ ],
+ "impact": {
+  "rows": 96,
+  "parts": [
+   {
+    "op": "rest",
+    "layers": 1,
+    "delta_us": 50700
+   }
+  ],
+  "step_us_saved": 50700,
+  "step": "192 prompt tokens"
+ },
+ "checks": {
+  "correct": "test_hy41_prefill_split: 300 checks on the CPU with guard pages (32 to 128 rows, uneven and empty shares, late, torn and old cells, silent peer, set status). The probe compares received blocks and product bits of both ways on the cards",
+  "addresses": "every launch of the three cards inside its allocations, a wrong inbox is refused; checked again with the real addresses before the queues start",
+  "waits": "each receiver ends after 0.2 s with status 1 and zeros; 200 random orders of the three cards end",
+  "order": "tools/hy41_tx_order.py: no load reachable after a store to another card in both sending kernels"
+ },
+ "cpu_check": {
+  "log": "pq2/work/test_split.log"
+ },
+ "simulator": {
+  "version": "3d90b9a1ce3b",
+  "log": "pq2/work/overlap-sim.json"
+ },
+ "refuted_if": "Medians at 96 rows, worst card. RULE 1, the first form, decides: the arm together saves less than 70 % of the exchange time against the arm one after the other, or the launch with the sending groups takes more than 10 % longer than the product alone. RULE 2 is reported beside it: the same limits against the shorter and the longer of product and exchange; if only rule 2 holds, the exchange is longer than this product and the premise is open, not proven. Also refuted if received blocks or product bits differ."
+}

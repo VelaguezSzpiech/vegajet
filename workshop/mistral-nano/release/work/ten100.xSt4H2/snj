@@ -1,0 +1,4 @@
+set -eu
+gpuq verify
+export BRIEF=1
+exec ./snarrow ../wavesplit/group_3072x512.bin

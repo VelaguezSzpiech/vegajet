@@ -1,0 +1,11 @@
+set -eu
+s=$(realpath ../../src)
+export TMPDIR="$PWD"
+for name in wide_sched interleave lane_tiles lanes spec; do
+  flags=
+  case $name in lanes|spec) ;; *) flags="-DM5N_PACKED -DM5N_LONG_SWARM -DM5N_LOAD_SSE2 -DM5N_TEN -DM5N_WIDE30 -DM5N_RADIX -DM5N_WAVE_SPLIT";; esac
+  clang++-18 -I"$s" -std=c++20 -O1 $flags "$s/tests/test_m5n_$name.cpp" -o "test_$name"
+  "./test_$name" >"unit-$name" 2>&1 || { tail -5 "unit-$name";exit 1; }
+  tail -1 "unit-$name"
+done
+python3 -B "$s/tests/test_m5n_nano.py"

@@ -1,0 +1,12 @@
+set -euo pipefail
+cd "$B/path-b"
+declare -a children
+for i in 0 1 2;do
+ m=$(( 4+4*i ))
+ bash submit "$i" "$1-$m" "$2" "$m" "${@:3}" >"results/$1-$m.out" 2>&1 &
+ children+=($!)
+done
+rc=0
+for id in "${children[@]}";do wait "$id" || rc=1;done
+for m in 4 8 12;do tail -3 "results/$1-$m.out";done
+exit "$rc"

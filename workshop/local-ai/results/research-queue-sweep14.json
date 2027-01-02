@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "sweep": 14,
+  "created": "2026-11-08",
+  "goal": "Find any open-weights model that beats Qwen3.8-Flash-Next (UD-IQ2_XS v3.1 and ISTA IQ3_XXS/Q2_0 arms) on general use + coding, while fitting this rig: 1x MI50 32 GB (gfx906), 1x RTX 3070 8 GB, Threadripper X399, 64 GB DDR4-3000 (~62 GiB visible).",
+  "constraints_measured": {
+    "vram_amd_gb": 32,
+    "vram_nvidia_gb": 8,
+    "host_ram_gib_visible": 62,
+    "strata_needs_whole_pack_in_ram": "TRUE FOR STRATA ONLY - ds4/Xolotl/Abyss/Delta stream experts from NVMe",
+    "strata_cannot_mix_vendors": true,
+    "flashnext_baseline_tg_one_mi50": "25.98 t/s @ ncmoe 10 (Q2_0), 20.06-21.12 t/s (UD-Q2_K_XL)",
+    "flashnext_baseline_pp_one_mi50": "213.3 t/s (Q2_0)"
+  },
+  "next_thread": "S14-8",
+  "threads": [
+    {
+      "id": "S14-1",
+      "question": "Which open-weights models shipped after / above Qwen3.8-Flash-Next are plausible at <=60 GB total bytes?",
+      "depth": 2,
+      "parent": null,
+      "theme": "model-discovery",
+      "status": "done",
+      "qid": "Q261-Q265",
+      "note": "landscape mapped; 30+ candidates triaged in results/sweep14-model-landscape.md"
+    },
+    {
+      "id": "S14-2",
+      "question": "Can DeepSeek-V4.1-Flash (552B/16B active) fit 62 GiB RAM + 40 GB VRAM at any quant?",
+      "depth": 3,
+      "parent": "S14-1",
+      "theme": "capacity",
+      "status": "promoted",
+      "qid": "Q267,Q272,Q273,Q276,Q289",
+      "note": "YES via expert streaming: 2.00bpw, ~258 GB disk, 111 GB Engram; 23.0 t/s measured on one MI50 + 62 GB RAM by a third party"
+    },
+    {
+      "id": "S14-3",
+      "question": "Do Kimi / GLM / MiniMax / gpt-oss class models beat Flash-Next on coding at equal resident bytes?",
+      "depth": 2,
+      "parent": "S14-1",
+      "theme": "quality",
+      "status": "dead",
+      "qid": "Q278,Q280,Q286,Q287,Q288",
+      "note": "all 309-594B: smallest viable GGUF is 112.2 GB (MiniMax M3.1); GLM-5.3-Flash needs 128 GB at Q2. Reopen only if a sub-60 GB redistill appears."
+    },
+    {
+      "id": "S14-4",
+      "question": "Is there a Qwen3.8-Flash-Next successor/refresh with higher active-param efficiency?",
+      "depth": 2,
+      "parent": "S14-1",
+      "theme": "quality",
+      "status": "dead",
+      "qid": "Q265,Q289",
+      "note": "Qwen3.8-Flash-Next has no AA v5 index; Qwen4 due imminently (Xolotl QWEN4.md). Reopen when Qwen4 weights ship."
+    },
+    {
+      "id": "S14-5",
+      "question": "PLaMo 3 Translate: size, speed, quality as a literal text-encoding/translation specialist",
+      "depth": 1,
+      "parent": "S14-1",
+      "theme": "specialist",
+      "status": "done",
+      "qid": "Q264,Q300",
+      "note": "ANSWERED: PLaMo 3 Translate (PFN 2026-11-05) open weights 0.8B-31B, fits fully resident; predecessor says never quantise below ~Q4 (IQ3_XXS/Q2_K_S withdrawn for repetition). Reopen only if the user asks for a translation/encoding specialist stack."
+    },
+    {
+      "id": "S14-6",
+      "question": "Run Ornith-1.5-122B UD-IQ3_XXS (49.5 GB, one file) in our existing llama.cpp (qwen35moe, NEXTN/MTP supported) with -ngl 99 --n-cpu-moe sweep; measure decode vs Flash-Next and parity on the existing 20-task coding set",
+      "depth": 1,
+      "parent": "S14-1",
+      "theme": "experiment",
+      "status": "ready",
+      "qid": "Q266,Q284,Q291,Q293,Q294,Q296-Q299",
+      "note": "GATE PASSED: our b12171 registers qwen35moe and full NEXTN tensors -> no Strata pack, no new engine. Floor to beat from a weaker rig (24GB GPU/32GB RAM): 22 t/s on real coding. Also compare unsloth UD-IQ2_XXS 42.0 GB and zephel01 IQ3_XXS-B 51.7 GB."
+    },
+    {
+      "id": "S14-8",
+      "question": "Xolotl/IndrasMirror Flash-Next XQ 45 GB (2.61 bpw) and Qwen3.8-27B: can our gfx906 Strata load either pack, and what does each do to decode?",
+      "depth": 1,
+      "parent": "S14-1",
+      "theme": "experiment",
+      "status": "pending",
+      "qid": "Q276",
+      "note": "same model both sides, so it isolates engine/quant from model choice"
+    }
+  ]
+}

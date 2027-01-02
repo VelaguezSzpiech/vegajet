@@ -1,0 +1,5 @@
+retry:
+  fallbackChains:
+    default: []
+    "qwen-local-59afbb/*": []
+    "qwen-local-59afbb/castagna-qwen38-27b": []

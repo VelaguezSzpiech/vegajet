@@ -1,0 +1,102 @@
+{
+ "claim": "Whole three-card DFly2.1 draft step: sum3/sum4 attention sum (more groups), LDS-staged output matrix shlds2 and 8-wave BF16 products mm7l8/mm1l8 against measured whole4 best arm, one load, short and long context; tokens equal reference and cards agree; stored-row verifier keeps hidden<=2e-5 and conf<=5e-5.",
+ "baseline_us": 5466,
+ "forecast_us": 4500,
+ "inputs": [
+  {
+   "value": 5466,
+   "label": "MEASURED",
+   "source": "draft/work/cards/whole4.log best3+oldscore+mm7l+mm1l case1 pos2048 median 5465.9 us"
+  },
+  {
+   "value": 4586,
+   "label": "MEASURED",
+   "source": "draft/work/cards/whole4.log same arm case0 pos1 median 4585.6 us"
+  },
+  {
+   "value": 554.9,
+   "label": "MEASURED",
+   "source": "draft/work/cards/whole4.log sum2 card0 long total (16 stripes, 176 WGs)"
+  },
+  {
+   "value": 780.3,
+   "label": "MEASURED",
+   "source": "draft/work/cards/whole4.log shared2 card0 long 247.7 MB at 317.5 GB/s"
+  },
+  {
+   "value": 247.7,
+   "label": "DERIVED",
+   "source": "shared output matrix weights per card bytes (card0 247.73 MB)"
+  },
+  {
+   "value": 300,
+   "label": "ESTIMATE",
+   "source": "sum3/sum4: 4x/2x grid raises occupancy 11 to 44/22 waves; ESTIMATE sum 555 -> 255 us at long, short about unchanged"
+  },
+  {
+   "value": 266,
+   "label": "ESTIMATE",
+   "source": "shlds2: shared2 each of 16 subwarps rereads x (86 KB) per 32-row WG, 16x = 1.37 MB per WG; stage 128 cols once in LDS, same FMA order; ESTIMATE 780 -> 514 us"
+  },
+  {
+   "value": 0,
+   "label": "DERIVED",
+   "source": "gate/math_engine kernel_model: no BF16 fit (format BF16 has no measured kernel) and saving {launches:0,bytes:0} rejected; saving {launches:2} = 5.83 us/layer; both changes keep launches; gain is occupancy/L2 traffic not modelled there"
+  },
+  {
+   "value": 1497,
+   "label": "MEASURED",
+   "source": "draft/work/cards/whole4.log mm7l card0 long total (25 launches, 356 GB/s avg)"
+  },
+  {
+   "value": 608,
+   "label": "MEASURED",
+   "source": "draft/work/cards/whole4.log mm1l card0 long total (15 launches, 355 GB/s avg)"
+  },
+  {
+   "value": 400,
+   "label": "ESTIMATE",
+   "source": "mm7l8/mm1l8: 8 waves x 64 lanes (512 threads) halves per-wave serial columns and doubles waves in flight at the same grid (e.g. 96 WGs = 1.5 WG/CU); VGPR 45 mm7l8 / 32 mm1l8, CPU relL2 <=7.91e-7; estimate products 2105 -> 1705 us"
+  }
+ ],
+ "iron_rule": [
+  [
+   "inspect",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "all"
+  ]
+ ],
+ "refuted_if": "best new arm is not at least 200 us faster than cur at position 2048, or any arm's picked tokens differ from reference, or cards disagree, or stored-row verifier reports hidden_relL2 >2e-5, conf_max >5e-5 or token mismatch",
+ "impact": {
+  "rows": 7,
+  "parts": [
+   {
+    "op": "draft_attention_sum",
+    "layers": 5,
+    "delta_us": 60
+   },
+   {
+    "op": "output_matrix",
+    "layers": 1,
+    "delta_us": 266
+   },
+   {
+    "op": "draft_products",
+    "layers": 5,
+    "delta_us": 80
+   }
+  ],
+  "step_us_saved": 966
+ },
+ "checks": {
+  "correct": "draft/work/gpu-cpu.log: tests/test_hy41_draft_l_emu.cpp mm7l8 relL2 <=5.05e-7 and mm1l8 <=7.91e-7 vs double; mm7l/mm1l bit-identical to mm7/mm1; tests/test_hy41_draft_emu.cpp sum3/sum4 relL2 <=2.59e-7; shared test shlds2 bit-identical to shared2; layer-by-layer CPU diag shows free f32-vs-f64 2.8e-4 from FP16 cache rounding while same stored rows give 5.34e-6; card job checks tokens 7/7, cards bit-equal, cross-arm tokens, dumps stored cache rows; tools/hy41_draft_verify.py enforces unchanged 2e-5 / 5e-5 limits from stored rows",
+  "addresses": "tests/test_hy41_draft_addr.cpp: both cases x 5 arms x 3 cards x stamped/plain launch lists, 15090 launches / 57030 addresses PASS (work/addrcheck7.log); negative controls reject cross-card list, null pointer, foreign-card pointer, pool index and null pool list"
+ },
+ "cpu_check": {
+  "log": "draft/work/gpu-cpu.log"
+ }
+}

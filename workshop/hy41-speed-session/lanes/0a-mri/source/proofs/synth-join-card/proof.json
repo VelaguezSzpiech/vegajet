@@ -1,0 +1,68 @@
+{
+ "claim": "Real engine, best arm: the 79 mixing sites that follow a matrix product run inside its launch (@join), and the step inputs are copied to the card once, so that no other launch reads host memory (@card).",
+ "baseline_us": 8507.0,
+ "forecast_us": 8270.0,
+ "inputs": [
+  {
+   "value": 8507,
+   "label": "MEASURED",
+   "source": "synth/work/cards/real16speed.log, +beside@lean@site, case prof, cards"
+  },
+  {
+   "value": 126.4,
+   "label": "DERIVED",
+   "source": "ffn proofs/hy41_site_joins: 79 launches less x 1.6 us; judge.py books 0 for the fusion itself"
+  },
+  {
+   "value": 111,
+   "label": "DERIVED",
+   "source": "attn proofs/hy41-card-inputs/PROOF.md: begin 5.7, engram_rows 20.9, query_norm 93, minus the copy 8.9"
+  },
+  {
+   "value": 315,
+   "label": "ESTIMATE",
+   "source": "not counted: site code warm under the product 145 (ffn), k_b without host reads 170 (attn)"
+  },
+  {
+   "value": -266,
+   "label": "MEASURED",
+   "source": "not counted, points the other way: real17guard.log, six steps per arm, @join 8856 us on the cards against 8590 without. Too few steps for a verdict"
+  }
+ ],
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.237",
+   "--accepted",
+   "4.8",
+   "--target-tok-s",
+   "100"
+  ]
+ ],
+ "impact": {
+  "rows": 1,
+  "parts": [
+   {
+    "op": "rest",
+    "layers": 1,
+    "delta_us": 237
+   }
+  ],
+  "step_us_saved": 237
+ },
+ "checks": {
+  "correct": "best logits of every step bit by bit against the arm without the two forms (EXACT lines); real17guard: 0 of 18 differ",
+  "addresses": "SynthGuard on every new list, on the CPU with the loader's plan and in the engine on the real allocations"
+ },
+ "cpu_check": {
+  "log": "synth/work/real17-direct.log"
+ },
+ "refuted_if": "each on its own in one load, repeated cases: @join less than 100 us below the arm without it on the cards, or @card less than 100 us below the arm without it, or one best logit differs. What is refuted stays off"
+}

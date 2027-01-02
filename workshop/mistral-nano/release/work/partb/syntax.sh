@@ -1,0 +1,6 @@
+set -eu
+src=$(realpath ../../src)
+out=$PWD
+rocm=/srv/dev/opt/therock-7.12
+"$rocm/lib/llvm/bin/clang++" -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_LOAD_SSE2 -DM5N_TEN -DM5N_WIDE20 -DM5N_RADIX -DM5N_TAGS -fsyntax-only -std=c++20 -Wall -I"$src" -I"$src/ops/kernels/m5n" -I"$rocm/include" \
+    stable.cpp >engine.log 2>&1

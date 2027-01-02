@@ -1,0 +1,3 @@
+#!/bin/bash
+# forecast PROGRAM ARGS...: runs a probe on the CPU instead of the cards; time, exactness and the busiest unit of every kernel
+exec nice -n 15 python3 "$(dirname "$(readlink -f "$0")")/record.py" ${SUMMARY:+--summary "$SUMMARY"} -- "$@"

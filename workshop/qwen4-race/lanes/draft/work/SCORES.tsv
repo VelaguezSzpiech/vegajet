@@ -1,0 +1,11 @@
+time	lane	commit	mode	switches	old30	new30	old16	new16	same bits
+26 03:01	draft	fdc24dd3	short active K3 warm median ms	VJ_Q4_MTP_HEAD60=1 VJ_Q4_MTP_QUERY_PREFIX=1	55.55	54.92	31.52	30.87	yes
+26 03:01	draft	13aa4065	short active K3 warm median ms	VJ_Q4_DRAFT_WARM=1 on top of fdc24dd3	54.92	55.21	30.87	30.22	yes
+26 03:01	draft	13aa4065	short active K3 warm mean ms/step (derived)	all three vs none	50.977	50.135	31.120	30.064	yes
+26 03:01	draft	13aa4065	short active K3 warm mean ms/token (derived)	all three vs none	28.011	27.548	16.393	15.848	yes
+26 03:40	draft	418d050e	short forced K3 warm median ms	VJ_Q4_VERIFY_WARM=1	47.76	46.01	27.70	27.43	yes
+26 03:40	draft	418d050e	short forced K3 warm ms/token (derived)	VJ_Q4_VERIFY_WARM=1	25.189	24.631	14.205	14.104	yes
+26 03:40	draft	reverted	short forced K3 warm ms/token (derived)	VJ_Q4_VERIFY_STAGE=1 over warm	24.631	24.876	14.104	14.184	yes
+26 04:16	draft	b2ba16ae	short K1 vs fair last median ms (30 reverted)	VJ_Q4_DRAFT_FAIR16=1 retained only for 16	42.09	42.35	25.02	24.51	yes
+26 04:16	draft	b2ba16ae	short K1 vs fair last slowest tok/s (30 reverted)	VJ_Q4_DRAFT_FAIR16=1 retained only for 16	34.4	39.1	59.9	69.2	yes
+26 04:16	draft	b2ba16ae	short K1 vs fair last average tok/s (30 reverted)	VJ_Q4_DRAFT_FAIR16=1 retained only for 16	42.4	41.9	74.5	73.6	yes

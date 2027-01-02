@@ -1,0 +1,7 @@
+set -eu
+gpuq verify
+export VJ_ALLOW_GPU=1 LD_LIBRARY_PATH=/srv/dev/opt/therock-7.12/lib
+B=/srv/dev-bulk/builds/m5n/fast
+R=/srv/dev-bulk/builds/m5n/release
+cd "$B/team/strip2"
+for m in 4 8 12 5 6 7 9 10 11; do obj/cold$m "$R/work" 4 real 64;done

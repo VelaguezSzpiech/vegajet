@@ -1,0 +1,174 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "UNROLL": 4,
+        "OUTPUT": 2
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inl2/v000.hsaco",
+      "compile_ms": 1490.2,
+      "vgpr": 20,
+      "lds": 16,
+      "text": 2136,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "UNROLL": 4,
+        "OUTPUT": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inl2/v001.hsaco",
+      "compile_ms": 1361.8,
+      "vgpr": 20,
+      "lds": 16,
+      "text": 2136,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "UNROLL": 4,
+        "OUTPUT": 6
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inl2/v002.hsaco",
+      "compile_ms": 1341.3,
+      "vgpr": 20,
+      "lds": 16,
+      "text": 2136,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "UNROLL": 12,
+        "OUTPUT": 2
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inl2/v003.hsaco",
+      "compile_ms": 1346.7,
+      "vgpr": 28,
+      "lds": 16,
+      "text": 2252,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v004",
+      "macros": {
+        "UNROLL": 12,
+        "OUTPUT": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inl2/v004.hsaco",
+      "compile_ms": 1332.6,
+      "vgpr": 28,
+      "lds": 16,
+      "text": 2252,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v005",
+      "macros": {
+        "UNROLL": 12,
+        "OUTPUT": 6
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inl2/v005.hsaco",
+      "compile_ms": 1368.6,
+      "vgpr": 28,
+      "lds": 16,
+      "text": 2252,
+      "x4_per_wait": 0.0
+    }
+  ],
+  "survivors": [
+    {
+      "id": "v000",
+      "macros": {
+        "UNROLL": 4,
+        "OUTPUT": 2
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inl2/v000.hsaco",
+      "compile_ms": 1490.2,
+      "vgpr": 20,
+      "lds": 16,
+      "text": 2136,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "UNROLL": 4,
+        "OUTPUT": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inl2/v001.hsaco",
+      "compile_ms": 1361.8,
+      "vgpr": 20,
+      "lds": 16,
+      "text": 2136,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "UNROLL": 4,
+        "OUTPUT": 6
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inl2/v002.hsaco",
+      "compile_ms": 1341.3,
+      "vgpr": 20,
+      "lds": 16,
+      "text": 2136,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "UNROLL": 12,
+        "OUTPUT": 2
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inl2/v003.hsaco",
+      "compile_ms": 1346.7,
+      "vgpr": 28,
+      "lds": 16,
+      "text": 2252,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v004",
+      "macros": {
+        "UNROLL": 12,
+        "OUTPUT": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inl2/v004.hsaco",
+      "compile_ms": 1332.6,
+      "vgpr": 28,
+      "lds": 16,
+      "text": 2252,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v005",
+      "macros": {
+        "UNROLL": 12,
+        "OUTPUT": 6
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inl2/v005.hsaco",
+      "compile_ms": 1368.6,
+      "vgpr": 28,
+      "lds": 16,
+      "text": 2252,
+      "x4_per_wait": 0.0
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+12-25 13:07:09	1	MEASURE	clpipe/work/cards/side1.log	experts 1175 ms of 2460; IQ1_S gate/up 196, Down 157 on the path
+12-25 13:08:48	1	RANK	routed_experts_prompt_iq1s	353	160	IQ1_S gate/up and Down in the prompt: 8.56 cycles of FMA per 8 weights plus decode, 11.9 today
+12-25 13:08:48	1	LOOKUP	LEARNED, DEAD_ENDS, REFERENCE: 2048-entry table (8 KB per token) and 81-entry table lost in decode by build cost and bank conflicts; signed half table impossible (1331 of 2048 have inverse). New: 81-entry tables per 4 inputs, tokens rotated over the 32 banks so that no read collides, one table for all rows of an expert
+12-25 14:03:56	1	DROP	closed by the user's reset: FP32 tables in the prompt, 8-bit products instead; simulated 920+17 against 1115 us, not bit-equal, no card run
