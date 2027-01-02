@@ -1,0 +1,4 @@
+12-26 00:16:27	1	MEASURE	draft2/work/cards/two1.log	6940 us token to token, trace7 old arm sites, experts, out, split_last
+12-26 00:16:27	1	RANK	split_last	782	289	trace5 before t2last, largest exposed single launch overhead besides sites, serializing downstream experts
+12-26 00:16:27	1	LOOKUP	ffn trips2/3: moving choice before u gained 17us, instead split critical senders into independent cell-sized groups, no new wait
+12-26 00:17:11	1	PROVE	astra-cells

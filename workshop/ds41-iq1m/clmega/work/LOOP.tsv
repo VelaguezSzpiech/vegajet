@@ -1,0 +1,108 @@
+12-25 00:36:47	1	MEASURE	GOAL.md	Last exact path M6 at 1200: dense 11.075 ms, experts 6.879 + 6.297 ms. Both mega4 logs rejected on scalar router failure; r12 repeat pending.
+12-25 00:36:47	1	RANK	routed-experts-M6	13.176	4.8	Largest combined ready pair at 1200: gate/up and Down share expert descriptors and layout; test jointly only after proving the window fix.
+12-25 00:36:47	1	LOOKUP	Reviewed clmega TRIALS/EXPLAINED, clunlock st16-on/off, experts q1_lut_v4 and GOAL. Separate loads do not prove speed, descriptor offset fixed in 50b67416. No q1sh or order changes.
+12-25 00:36:47	1	PROVE	iq1-sum-tables,q1-gu-lut	1986
+12-25 00:37:10	1	CPU	iq1-sum-tables,q1-gu-lut	1986
+12-25 01:06:48	1	JOIN	abe0f7fd
+12-25 01:06:48	2	MEASURE	clmega/work/cards/mega5-p16.log	Independent scalar checks all pass, combined M6 first-vs-replay fails. Codevram exactly matched none, 13.582 to 12.003 ms M1 and 35.647 to 32.448 ms M6.
+12-25 01:06:48	2	RANK	code-residence	13.582	6.67	Largest isolated control-bit-identical step gain, 1577 us paired; needs 1200 replication before selecting defaults.
+12-25 01:06:48	2	LOOKUP	Reviewed clstep historical code placement, mega5-p16 and CARD-LOG, TRIALS, EXPLAINED. No valid isolated replication at 1200. Avoid mixing this with argument placement.
+12-25 01:06:48	2	PROVE	combined-code-vram	897
+12-25 01:06:48	2	CPU	combined-code-vram	897
+12-25 01:21:24	2	CARD	mega5-p1200	rc=75
+12-25 01:21:24	2	LEARN	1400	0	Zero credit, not a measured zero. Thermal stop 82C before scalar checks at M6 rep447. M1 none 17.070 vs code VRAM 14.010 diagnostic only.
+12-25 01:21:24	3	MEASURE	clmega/work/cards/mega5-p1200.log	Guard stopped after 447 M6 calls. Compare 4 arms with longer rests. Last full bit clean individual M1 13.582 to 12.003 @16; long 17.070 to 14.010 unverified.
+12-25 01:21:24	3	RANK	code-residence	17.07	6.67	Best control-bit-equal isolated change at 16; long result needs scalar verification without hitting 82C.
+12-25 01:21:24	3	LOOKUP	mega5-p1200 STOPPED before host_ready timeout; guarded.py sends SIGINT above limit. MEASURED load 69 s, pauses 64.6 s. Half the arms, 150 ms rests, both controls now flank VRAM.
+12-25 01:21:25	3	PROVE	combined-code-vram	897
+12-25 01:21:25	3	CPU	combined-code-vram	897
+12-25 01:29:11	3	JOIN	d563c531
+12-25 01:29:11	4	MEASURE	clmega/work/cards/mega5-p1200.log	Thermal stop before exact, no valid long speed. UPDATE 108 replaces four-arm replication with 3 arms and EXACT first, 20 timed rounds.
+12-25 01:29:11	4	RANK	combined-init-router-dense	13.126	6.67	Long-context diagnostic only. Bundle independent router placement, start and two dense/state co-dispatches on top of code residence; no planar until equal.
+12-25 01:29:11	4	LOOKUP	Reviewed flow_stack_ab_p16b, mixpair1, mega5-p16 and heat failure. Exclude router_stat, posty, M1 mix, idxfast and unsound planar switches. Arm comparison cannot price any one change.
+12-25 01:29:12	4	PROVE	dense-m1-mixpair,flow-begin-fast,flow-router-r1-row1	811
+12-25 01:29:12	4	CPU	dense-m1-mixpair,flow-begin-fast,flow-router-r1-row1	811
+12-25 01:36:06	4	CARD	mega6-exact1200	rc=0
+12-25 01:36:06	4	LEARN	810	0	No bit-exact M1 credit: aggregate M1 13.113 to 12.350 ms, relL2 5.05e-7 vs prior. M6 35.106 to 33.849 bitEq vs prior, neither equals none. First control divergence L3 row4 byte425 182 to 181 before expert or selector changes.
+12-25 01:38:28	5	MEASURE	clmega/work/cards/mega6-exact1200.log	1200 M1 revised 12.350 vs all 13.113 ms; M6 33.849 vs 35.106; independent scalar checks pass, first control difference layer 3 windows p1204 before expert ID changes.
+12-25 01:38:28	5	RANK	combined-short	11.071	6.67	Confirm same revised arm at 16; isolate code residence and check initial differences before any decision on defaults.
+12-25 01:38:28	5	LOOKUP	Reviewed mega5-p16, mega6-exact1200, flow_stack_ab_p16b, clunlock order CPU witnesses, TRIALS and GOAL. Use the same 3 arms at 16, exact before timing. No planar; must check first changes vs none.
+12-25 01:38:29	5	PROVE	dense-m1-mixpair,flow-begin-fast,flow-router-r1-row1	811
+12-25 01:38:29	5	CPU	dense-m1-mixpair,flow-begin-fast,flow-router-r1-row1	811
+12-25 01:58:17	5	CARD	mega6-exact16	rc=0
+12-25 01:58:27	5	LEARN	811	0	No bitwise credit: revised M1 11.069 to 10.520 ms, M6 30.160 to 29.048. Both differ from none at first window L17/M1 and L12/M6; M6 slot L25 row4 changed. Prior M6 cold/replay also unequal.
+12-25 01:58:27	6	MEASURE	clmega/work/cards/mega6-exact16.log	M1 none 13.764, revised 10.520; M6 none 35.545, revised 29.048; EXACT alone missed cross-arm window and expert slot differences.
+12-25 01:58:27	6	RANK	combined-residence	13.764	6.67	Recover largest measured bit-equal isolated saving: code residence; stack metadata and union reuse with identical arithmetic; include both contexts and packet traces.
+12-25 01:58:27	6	LOOKUP	mega5-p16 codevram bitEq vs none; long rc75 incomplete, mega6 optimized both positions unequal. Flow auxiliary silent queue failure confirmed in flow_aux_tp3_p1200; no AUX or planar. m7 byte budget repriced.
+12-25 01:58:28	6	PROVE	combined-code-vram,flow-csa-vram-meta-union	1378
+12-25 01:58:29	6	CPU	combined-code-vram,flow-csa-vram-meta-union	1378
+12-25 02:00:06	6	DROP	UPDATE 114 invalidates the old control baseline while still waiting; cancelled prior to grant. Code already resident in both mega6 masks, incremental gain zero. Trace r21 first.
+12-25 02:00:06	6	RANK	combined-trace	29.048	14.45	Need fresh exclusive M6 combined path and rank waits to price dense and expert work; last packet ledger predates code residence.
+12-25 02:00:06	6	LOOKUP	Reviewed clmri handoff, old tl16a, mega6 both, and flow failed CREATE_QUEUE. Trace original r21 without AUX. Validate VRAM symbol suffix and coverage before reusing critical path parser.
+12-25 02:02:25	6	DROP	The packet trace is diagnostic only, never a speed candidate. Pending diagnostic uses frozen f174b892 and -m trace; next priced change on that baseline is the grouped workgrid.
+12-25 02:02:25	6	RANK	routed_M6	13.176	4.8	Largest aged M6 grouped expert total at 1200: remove inactive workgroups only, paired vs revised 33.849 ms step, no new reduction order.
+12-25 02:02:25	6	LOOKUP	Reviewed clunlock LOOP, trials, proof and flat-task tests; host-only Q1 row packing and Down suffix trim. Avoid planar, arithmetic substitutions, and cold cache reordering. Keep exact revised masks.
+12-25 02:02:25	6	PROVE	iq1-live-grid	218
+12-25 02:46:01	6	DROP	Loop restarted on the renewed mega6 path: live grid block was named after the kernel mega6 no longer runs; bundle with the six-row mix pair
+12-25 02:46:01	6	RANK	dense_and_routed_M6	29.048	14.45	Largest six-row blocks on the new path: dense 9.87, Down 5.85, gate/up 5.63 ms; mix pair folds two launches into dense, live grid trims empty routed groups
+12-25 02:46:01	6	LOOKUP	dsdense mixm6-1/-2 and mixpair M1 card runs, clunlock livegrid CPU proof, flow aux queue refuted on mega6, posty and mix one-row refuted in mega5; neither idea was measured in a whole step before
+12-25 02:47:26	6	PROVE	dense-m6-mixpair	441
+12-25 02:47:26	6	CPU	dense-m6-mixpair	441
+12-25 02:54:53	6	CARD	mega7-exact16	rc=0
+12-25 02:54:53	6	LEARN	441	90	Six-row mix pair, whole step, bit-equal, EXACT PASS: -90 us [-228,+3] at 16, -117 [-262,+28] at 1200, against 828 from the probe. The probe launched the mixes alone behind the dense products; in the step they are largely hidden already. A probe must copy the neighbours of the step
+12-25 02:54:53	7	RESULT	iq1-live-grid	137	0	Whole step, bit-equal: -10 us [-140,+16] at 16, -27 [-260,+168] at 1200. Empty groups cost nothing measurable; refuted
+12-25 02:54:54	7	RESULT	flow-csa-vram-meta-union	125	183	csameta alone, bit-equal, six rows: -183 us [-312,-49] at 1200, -36 [-74,+79] at 16; one row -95 [-173,+76] and +5 [-173,+104]. Helps only at long context
+12-25 03:20:13	7	MEASURE	clmega/work/traces/mega7-trace-p1200.tsv	six rows at 1200: dense about 9.8 ms, Down 6.0, gate/up 5.8, attention 4.8; path on cards 0 and 2
+12-25 03:20:13	7	RANK	routed_M6	11.88	4.8	Down plus gate/up are the largest six-row gap after dense; six dependent launches per kernel in the layers 0-3, 9, 16
+12-25 03:20:13	7	LOOKUP	clunlock flat1 card run (bit-equal, 627 us by calculation), livegrid refuted in mega7, fold1 and offsets refuted; one launch for all tokens was never in a whole step
+12-25 03:20:14	7	PROVE	iq1-flat-launch	737
+12-25 03:20:14	7	CPU	iq1-flat-launch	737
+12-25 03:27:25	7	CARD	mega8-exact16	rc=0
+12-25 03:27:25	7	LEARN	627	764	Whole step, bit-equal, EXACT PASS: one routed launch for all six tokens -756 us [-913,-500] at 16, -772 [-1158,-242] at 1200. Serial per-token launches made parallel; probe and calculation 627. Busy host widened the spread, pairs stay significant
+12-25 03:36:47	8	MEASURE	clmega/work/traces/mega8-trace-p1200.tsv	six rows after flat: dense 9.8 ms, gate/up 5.6, Down 5.5, attention 4.7
+12-25 03:36:47	8	RANK	routed_M6	11.15	4.8	mixpair and flat without csameta were never measured together; staging needs exactly that selection
+12-25 03:36:48	8	LOOKUP	mega7, mega8: mixpair -90/-117, flat -756/-772 us with csameta in both arms
+12-25 03:36:48	8	PROVE	iq1-flat-launch	737
+12-25 03:36:48	8	CPU	iq1-flat-launch	737
+12-25 03:47:46	8	CARD	mega9-exact16	rc=0
+12-25 03:47:46	8	LEARN	627	0	Exactness run only, no new gain booked: mixpair plus switch flat without csameta, bit-equal, EXACT PASS at 16 and 1200, merged into staging. The gain of flat stays the one of mega8 (-756/-772 us).
+12-25 03:58:11	9	MEASURE	clmega/work/traces/mega8-trace-p1200.tsv	one row at 1,200: csa_m1 1,587 us on the path, 41 us per launch in the step against 22 simulated with a local list
+12-25 03:58:11	9	RANK	csa_m1	1.587	1.1	38 layers read the selection list from host memory
+12-25 03:58:11	9	LOOKUP	own reading of mega7-single1200: list in card memory 427 us faster; placement in card memory won 3 of 4 cases
+12-25 03:58:11	9	PROVE	csa-m1-sel-local	500
+12-25 03:58:11	9	CPU	csa-m1-sel-local	500
+12-25 04:13:56	9	DROP	not refuted: card 0 hung in a job of another lane before my run started; the second switch joins the same card run
+12-25 04:13:56	9	RANK	csa_m1	1.587	1.1	selection list in host memory, together with the index stage (0.75 ms one row, 1.7 ms six rows)
+12-25 04:13:56	9	LOOKUP	independent launches share one: yes; two launches of one queue never overlap (stp4); idxfast measured by flow -0.54 ms at six rows
+12-25 04:13:56	9	PROVE	csa-m1-sel-local,index-bf16-one-launch	729
+12-25 04:13:57	9	CPU	csa-m1-sel-local,index-bf16-one-launch	729
+12-25 04:33:58	9	CARD	mega12-p1200	rc=0
+12-25 04:36:24	9	LEARN	426	415	sellocal one row -415 us paired (interval -1073 to +22, minimum -448), forecast 426. idxpar six rows -582 [-742,-58], minimum -173, forecast 229. Identical arms differ by up to 0.47 ms in the paired median under this load, so small steps are read together: all three -826 one row, -1043 six rows
+12-25 05:04:19	10	MEASURE	clmega/work/tmp/bytes-floor.txt	One row at 1,200: reading needs 3.70 ms block after block, matrix launches on the path take 7.26 ms
+12-25 05:23:14	10	RANK	routed_experts_one_row	2.56	1.96	Largest gap at one row: 2.56 ms of launches per card, reading takes 0.60; Down IQ1_S alone 0.84
+12-25 05:29:52	10	LOOKUP	One queue never overlaps launches (ovl1); copy launches of task lists: host write into card memory refuted by onelayer with +340 us; router and gate/up in one launch not tried before on this path
+12-25 05:38:50	10	PROVE	router-gu-one-launch,iq1-down-rows	1552
+12-25 05:38:51	10	CPU	router-gu-one-launch,iq1-down-rows	1552
+12-25 05:45:25	10	CARD	mega13-p1200	rc=90
+12-25 05:45:25	10	LEARN	1343	1103	mega13 at 1,200, 40 pairs, all exact and bit-equal: six-row downrows -1103 us [-1311,-939] of 1230 claimed. One-row routergu +26 [-76,+255] of -113: refuted, the logits come later than the launch saves. One-row taskdirect +159, six-row +843: routed kernels reading the task list from host memory cost more than the copies
+12-25 05:56:46	11	MEASURE	clmega/work/cards/mega13-p1200.log	one row 11.81 ms: routed experts about 4.1 ms (Down IQ1_S 26 x 32.5 us, gate/up Q1_0 26 x 21, IQ1_S 14 x 42), dense 2.7 ms, selection 1.9 ms; six rows 31.2 ms with downrows
+12-25 09:49:39	11	RANK	routed_experts_one_row	11.808	11.43	Down IQ1_S at one row: 26 launches of 32.5 us on every card, uneven units (5 or 6 groups) and 32-lane sums; one output row per lane needs neither
+12-25 09:49:39	11	LOOKUP	clunlock's six-row kernel of the same kind (measured 1103 of 1230 us), DEAD_ENDS (byte tables, column split change the sum order), Hy4.1 cold-code measurement (about 1 us per KB): new code kept at 5,068 bytes against 4,912
+12-25 09:49:40	11	PROVE	iq1-down-row1,dense-row1-q8prep	455
+12-25 09:49:40	11	CPU	iq1-down-row1,dense-row1-q8prep	455
+12-25 10:49:18	11	CARD	mega14-p1200	rc=0
+12-25 10:49:18	11	LEARN	541	441	one-row Down, kernel times from the trace: IQ1_S 32.5 to 20.8 us, IQ1_M 40.5 to 20.0, IQ2_XS 39.6 to 25.9; simulator was 13 to 21 percent too fast for this one-group-per-unit form. Whole step paired -189 us [-379,+103] alone (load 25, undecided), -446 [-616,-295] with row1pairs. A repetition count above 61 silently becomes 3
+12-25 11:01:23	12	MEASURE	clmega/work/traces/mega14-trace-p1200.tsv	mega14 selection, 11.7 ms at one row: paired O_A+O_B 1606 us, compressed attention 1124, state+q_a pair 852, q_b (dense row1) 903, gate/up IQ1_S 582, Down IQ1_S 513
+12-25 11:01:23	12	RANK	dense_q5k_row1	0.903	0.65	q_b, output_a and output_b together are the largest one-row block; the 64-row copy measured -488 us [-799,+323] on the older base, it replaces the fused O_A+O_B launch
+12-25 11:01:23	12	LOOKUP	TRIALS and LEARNED: row1pairs -446 us with Down; r64-p1200 of cldense -488 us bit-equal; peerx refuted, descnc and bundle wait for their own exactness run; one-row gate/up by rows stopped at 112 us
+12-25 11:01:32	12	PROVE	dense-r64	457
+12-25 11:01:32	12	CPU	dense-r64	457
+12-25 12:11:13	12	CARD	mega15e-p1200	rc=0
+12-25 12:11:38	12	LEARN	457	323	r64 on top of Down against the O_A+O_B pair, mega15e-p1200, 60 pairs, -323 [-415,-202] us; the forecast was against separate launches without the pair. Net of the experts that the copy displaces 155 to 254 us at one row without draft, a loss with draft or six rows
+12-25 12:11:38	13	RESULT	iq1-down-row1	517	428	mega15e-p1200, Down alone, 60 pairs, -428 [-550,-274] us, both halves equal; proven now
+12-25 12:11:38	13	RESULT	dense-row1-q8prep	96	65	mega15e-p1200, O_A+O_B pair on top of Down, -65 [-218,+67] us: not proven, below what 60 pairs can show
+12-25 12:16:26	13	MEASURE	clmega/work/traces/mega15e-trace.tsv	mega15e, four arms at one row, r64 arm 11.07 ms
+12-25 13:12:23	13	RANK	gu_m6 down_m6 gu_flat (six rows)	31.4	30.2	six rows are the largest lever for drafts: typed Down, IQ1_S and Q1_0 gate/up with one output row per lane, forecasts 590+458+207 us on the critical path of mega14; one row: attention core csa_m1 1,124 us
+12-25 13:12:24	13	LOOKUP	clunlock TRIALS: IQ1_S Down by rows -1.3 ms at six rows in mega13; row layout for gate/up saves less (17 % against 35 %); typed Down never on a card in the whole step; csa_quad never on a card; REFERENCE.md: kernels rewritten by rows held 0.6 to 0.9 of the forecast
+12-25 13:18:27	13	PROVE	iq1-down-rows-typed,iq1-gu-rows,iq1-gu-rows-q1,clattn-csa-quad	1354
+12-25 13:21:28	13	CPU	iq1-down-rows-typed,iq1-gu-rows,iq1-gu-rows-q1,clattn-csa-quad	1354

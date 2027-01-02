@@ -1,0 +1,43 @@
+VJ_GDP_DEV float recur(float (&s)[4u * N], const float* __restrict__ rec, float g, float b0, float b1, float b2,
+                       uint32_t r, uint32_t c0) {
+#pragma unroll
+    for (uint32_t j = 0; j < 3u; ++j) {
+        const float4* k = reinterpret_cast<const float4*>(rec + 128u + j * 128u + c0);
+        float pred = 0.0f;
+#pragma unroll
+        for (uint32_t c = 0; c < N; ++c) {
+            const float4 kk = k[c];
+            pred = fmaf(s[4u * c], kk.x, pred);
+            pred = fmaf(s[4u * c + 1u], kk.y, pred);
+            pred = fmaf(s[4u * c + 2u], kk.z, pred);
+            pred = fmaf(s[4u * c + 3u], kk.w, pred);
+            VJ_GDP_SCHED_FENCE(pred);
+        }
+        pred = row_sum<N>(pred);
+        const float gj = j == 0u ? g : 1.0f;
+        const float beta = j == 0u ? b0 : (j == 1u ? b1 : b2);
+        const float dv = beta * (rec[512u + j * 64u + r] - gj * pred);
+#pragma unroll
+        for (uint32_t c = 0; c < N; ++c) {
+            const float4 kk = k[c];
+            s[4u * c] = fmaf(dv, kk.x, gj * s[4u * c]);
+            s[4u * c + 1u] = fmaf(dv, kk.y, gj * s[4u * c + 1u]);
+            s[4u * c + 2u] = fmaf(dv, kk.z, gj * s[4u * c + 2u]);
+            s[4u * c + 3u] = fmaf(dv, kk.w, gj * s[4u * c + 3u]);
+            VJ_GDP_SCHED_FENCE(s[4u * c + 3u]);
+        }
+    }
+    const float4* q = reinterpret_cast<const float4*>(rec + c0);
+    float o = 0.0f;
+#pragma unroll
+    for (uint32_t c = 0; c < N; ++c) {
+        const float4 qq = q[c];
+        o = fmaf(s[4u * c], qq.x, o);
+        o = fmaf(s[4u * c + 1u], qq.y, o);
+        o = fmaf(s[4u * c + 2u], qq.z, o);
+        o = fmaf(s[4u * c + 3u], qq.w, o);
+            VJ_GDP_SCHED_FENCE(o);
+    }
+    return row_sum<N>(o);
+}
+nh=8 heads, 4x256 threads per head per independent run. 1..4 packed runs of 1..13 rows, positions arbitrary. Same s_ring layout size=8 rows per head per lane. Each normal verify row must store full state including all previous positions unless final_only. Bit-exact reduction order, multiplication/addition and fmaf fusion. z output and ring addresses exact. Must preserve leading single-row also. No cross-WG barriers or spin. Can request 64/128 threads if noted in result. Keep 568B args.

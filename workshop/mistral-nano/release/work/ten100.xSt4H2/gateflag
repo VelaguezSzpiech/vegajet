@@ -1,0 +1,11 @@
+set -eu
+S=$(realpath ../../src)
+F=finish/ops/kernels/m5n/vj_m5n_row_mix.hip
+export TMPDIR=$PWD
+R=/srv/dev/opt/therock-7.12
+n=$PWD/finish/long20_vj_m5n_row_mix
+clang-format-18 -i -style=file:"$S/.clang-format" "$F"
+"$R/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$S" -DVJ_GEMV_ROWS=2 -DM5N_PACKED -DM5N_LONG_SWARM -I"$S/ops/kernels/m5n" -x hip "$F" -o "$n.hsaco"
+"$R/lib/llvm/bin/clang-offload-bundler" --type=o --unbundle --input="$n.hsaco" --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$n.co"
+python3 -B "$S/tools/vj_strict_gate.py" --max-vgpr 48 --src "$F" --kernarg-map finish/tools/m5n/compact_abi.txt "$n.co" |tee finish/row.gate
+python3 -B "$S/tests/m5n_fast_emu/poll_check.py" "$n.co"

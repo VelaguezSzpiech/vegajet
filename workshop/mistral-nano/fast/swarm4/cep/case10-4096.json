@@ -1,0 +1,29 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "./probe",
+  "/srv/dev-bulk/builds/m5n/fast/swarm4/cep/fuse.hsaco",
+  "10",
+  "4096"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "collapse@160": {
+   "runs": 1,
+   "us": 4.16
+  },
+  "ep@160": {
+   "runs": 1,
+   "us": 3.546
+  },
+  "collapse_ep@160": {
+   "runs": 1,
+   "us": 4.425
+  }
+ }
+}

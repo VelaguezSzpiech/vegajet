@@ -1,0 +1,2 @@
+cd /srv/dev-bulk/builds/hy41/draft2/w4
+timeout 1500 python3 -B tools/hy41_lin_query_sim.py /srv/dev-bulk/builds/hy41/draft2/eng10/mod/vj_hy41_lin.hsaco /srv/dev-bulk/builds/hy41/draft2/att/mod/vj_hy41_lin_query.hsaco 22,0,200 22,0,1500 11,1,200 11,1,60000 22,0,0 22,0,15 22,0,16 22,0,63,0,1 22,0,79 22,0,1023 22,0,1024,0,1 22,0,1100,2 11,1,3 11,1,17,0,1 11,1,111 11,1,1203,0,1 11,1,2047 11,1,2048 11,1,5003,0,1 11,1,5000,8 > /srv/dev/projects/hy41-flash/draft2/work/att/bits.log 2>&1; echo rc=$? >> /srv/dev/projects/hy41-flash/draft2/work/att/bits.log

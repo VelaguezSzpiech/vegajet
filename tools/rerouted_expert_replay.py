@@ -46,7 +46,12 @@ def rows(path, expert_count, top_k):
                 if width is None:
                     width = values.shape[1]
                 require(values.shape[1] == width, "inconsistent output width")
-                yield split, batch, weight, ids, gates, values
+                cohort = row.get("cohort")
+                source = row.get("source_id")
+                for name, value in (("cohort", cohort), ("source_id", source)):
+                    require(value is None or (isinstance(value, str) and value.strip()),
+                            f"invalid {name}")
+                yield split, batch, weight, ids, gates, values, cohort, source
             except (TypeError, KeyError, ValueError, OverflowError) as exc:
                 raise ValueError(f"invalid capture at row {i}: {exc}") from exc
 
@@ -58,10 +63,16 @@ def combine(gates, values, rank):
     return (g / g.sum()) @ values[rank]
 
 
-def saliency(path, expert_count, top_k):
+def saliency(path, expert_count, top_k, strict_sources=False):
     scores = np.zeros(expert_count)
     splits = set()
-    for split, _, w, ids, gates, values in rows(path, expert_count, top_k):
+    owners = {}
+    for split, _, w, ids, gates, values, cohort, source in rows(path, expert_count, top_k):
+        if strict_sources:
+            require(cohort and source, "a screened capture requires cohort and source_id on every row")
+        if source is not None:
+            require(owners.setdefault(source, (split, cohort)) == (split, cohort),
+                    "source_id reused across calibration/heldout or cohorts")
         splits.add(split)
         if split != "calibration":
             continue
@@ -106,19 +117,32 @@ class Stats:
                 "candidate_union_max": max(counts, default=None)}
 
 
-def evaluate(path, expert_count, top_k, masks, calibration_only=False):
+def evaluate(path, expert_count, top_k, masks, calibration_only=False, stratify=False):
     stats = [{split: Stats() for split in ("calibration", "heldout")} for _ in masks]
-    for split, batch, weight, ids, gates, values in rows(path, expert_count, top_k):
+    by_cohort = [{} for _ in masks]
+    for split, batch, weight, ids, gates, values, cohort, source in rows(path, expert_count, top_k):
         if calibration_only and split != "calibration":
             continue
         reference = combine(gates, values, list(range(top_k)))
-        for keep, accum in zip(masks, stats):
+        for keep, accum, strata in zip(masks, stats, by_cohort):
             rank = [i for i, expert in enumerate(ids) if expert in keep][:top_k]
             # Do not fake a result by renormalizing fewer than top-k experts.
             chosen = rank if len(rank) == top_k else None
             output = combine(gates, values, rank) if chosen is not None else None
             accum[split].add(batch, weight, ids, reference, chosen, output, top_k)
-    return [{split: item.result() for split, item in accum.items()} for accum in stats]
+            if stratify and split == "heldout":
+                if cohort not in strata:
+                    strata[cohort] = Stats(), set()
+                sub, sources = strata[cohort]
+                sources.add(source)
+                sub.add(batch, weight, ids, reference, chosen, output, top_k)
+    results = [{split: item.result() for split, item in accum.items()} for accum in stats]
+    if stratify:
+        for report, strata in zip(results, by_cohort):
+            report["heldout_by_cohort"] = {
+                name: dict(sub.result(), independent_sources=len(sources))
+                for name, (sub, sources) in sorted(strata.items())}
+    return results
 
 
 def objective(result):
@@ -126,14 +150,22 @@ def objective(result):
     return c["relative_l2"] if c["complete"] else math.inf
 
 
-def replay(path, expert_count, top_k, percentages, pins=(), swap_width=4, passes=1, initial_keep=None):
+def replay(path, expert_count, top_k, percentages, pins=(), swap_width=4, passes=1, initial_keep=None,
+           required_cohorts=(), max_layer_error=None, min_sources=3):
     require(type(expert_count) is int and type(top_k) is int and 1 <= top_k < expert_count, "invalid expert count/top-k")
     pins = set(pins)
     require(all(type(e) is int and 0 <= e < expert_count for e in pins), "invalid pin")
     require(1 <= swap_width <= 8 and 0 <= passes <= 3, "swap_width must be 1..8; passes 0..3")
     require(all(type(p) is int and 1 <= p <= 30 for p in percentages), "pruning must be 1..30 percent")
     require(len(percentages) > 0 and len(set(percentages)) == len(percentages), "duplicate or empty pruning rates")
-    scores = saliency(path, expert_count, top_k)
+    # No automatic pass by default. Threshold is layer reconstruction (not logits KL).
+    strict = max_layer_error is not None
+    require(strict == bool(required_cohorts), "specify both required cohorts and max heldout relative L2")
+    require(not strict or (math.isfinite(max_layer_error) and max_layer_error >= 0), "invalid layer threshold")
+    require(type(min_sources) is int and min_sources >= 1, "invalid minimum independent sources")
+    require(len(required_cohorts) == len(set(required_cohorts))
+            and all(isinstance(v, str) and v.strip() for v in required_cohorts), "invalid required cohorts")
+    scores = saliency(path, expert_count, top_k, strict_sources=strict)
     universe = set(range(expert_count))
     base = universe if initial_keep is None else set(initial_keep)
     require(len(base) >= top_k and base <= universe and pins <= base, "invalid initial keep set")
@@ -164,10 +196,23 @@ def replay(path, expert_count, top_k, percentages, pins=(), swap_width=4, passes
             remove, add = swaps[index]
             keep, best = masks[index], tested[index]
             accepted.append({"removed": remove, "restored": add})
-        baseline, refined = evaluate(path, expert_count, top_k, [before, keep])
+        baseline, refined = evaluate(path, expert_count, top_k, [before, keep], stratify=strict)
+        gate = {"status": "not_assessed"}
+        if strict:
+            groups = refined["heldout_by_cohort"]
+            # Check all observed cohorts too: a caller cannot hide a poor domain
+            # simply by failing to name it. Never feed stratified results into selection.
+            missing = sorted(set(required_cohorts) - set(groups))
+            failed = sorted(name for name, g in groups.items()
+                            if not g["complete"] or g["independent_sources"] < min_sources
+                            or g["relative_l2"] > max_layer_error)
+            eligible = not (missing or failed) and refined["calibration"]["complete"]
+            gate = {"status": "pass_layer_only" if eligible else "reject", "missing_cohorts": missing,
+                    "failed_cohorts": failed, "max_heldout_relative_l2": max_layer_error,
+                    "min_independent_sources_per_cohort": min_sources}
         results.append({"requested_drop_percent": percent, "actual_drop_count": len(base) - count,
                         "kept_count": count, "baseline_keep": sorted(before), "refined_keep": sorted(keep),
-                        "accepted_swaps": accepted, "baseline": baseline, "refined": refined})
+                        "accepted_swaps": accepted, "baseline": baseline, "refined": refined, "heldout_screen": gate})
     return {"scope": "layer-local reconstruction and per-batch expert union; not model quality or latency",
             "expert_count": expert_count, "top_k": top_k, "initial_count": len(base), "pins": sorted(pins), "initial": initial,
             "results": results}
@@ -183,6 +228,9 @@ def main(argv=None):
     p.add_argument("--initial-keep", type=Path, help="JSON array of existing retained IDs; omit for full layer")
     p.add_argument("--swap-width", type=int, default=4)
     p.add_argument("--passes", type=int, default=1)
+    p.add_argument("--require-cohort", action="append", default=[], help="frozen held-out domain, repeatable")
+    p.add_argument("--max-heldout-relative-l2", type=float, help="predeclared layer output error cap for every cohort")
+    p.add_argument("--min-sources-per-cohort", type=int, default=3, help="minimum distinct held-out source IDs per cohort")
     args = p.parse_args(argv)
     try:
         initial = json.loads(args.initial_keep.read_text()) if args.initial_keep else None
@@ -192,13 +240,14 @@ def main(argv=None):
         with args.trace.open("rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()
         result = replay(args.trace, args.expert_count, args.top_k, args.drop_percent,
-                        args.pin, args.swap_width, args.passes, initial)
+                        args.pin, args.swap_width, args.passes, initial, args.require_cohort,
+                        args.max_heldout_relative_l2, args.min_sources_per_cohort)
         # Provenance only; never export activations, prompts, token IDs or local paths.
         with args.trace.open("rb") as f:
             require(hashlib.file_digest(f, "sha256").hexdigest() == digest, "capture changed during replay")
         result["capture_sha256"] = digest
         print(json.dumps(result, indent=2, allow_nan=False))
-        return 0
+        return int(any(r["heldout_screen"]["status"] == "reject" for r in result["results"]))
     except (OSError, ValueError, TypeError) as exc:
         print(f"rerouted replay: {exc}", file=sys.stderr)
         return 2

@@ -1,0 +1,206 @@
+diff --git a/core/hy41_far_step.hpp b/core/hy41_far_step.hpp
+index d4b080c..362c5cb 100644
+--- a/core/hy41_far_step.hpp
++++ b/core/hy41_far_step.hpp
+@@ -110,8 +110,7 @@ inline bool direct_shape(const ScanRows& ls, size_t i) {
+     const Launch& x = (*ls.back())[i];
+     if (x.bytes != sizeof(attn::IndexScanKA) || std::strcmp(x.kernel, "vj_hy41_stripe_scan")) return false;
+     attn::IndexScanKA s; std::memcpy(&s, x.ka, sizeof s);
+-    static_assert(attn::kDirectTiles * kCards <= kMirroredPools);
+-    return s.own >= kFirstPool && s.own <= attn::kDirectTiles * kCards;
++    return direct_depth(s.own);
+ }
+ inline bool direct_launch(const ScanRows& ls, size_t i, uint32_t row, uint32_t count, Launch& out) {
+     if (!count || count > kRowsMax || row + count > ls.size() || !direct_shape(ls, i)) return false;
+@@ -144,6 +143,8 @@ template <class Have, class There> inline bool spans(const Launch& x, Have have,
+         }
+         return true;
+     }
++    // Includes vj_hy41_far_direct_indep: validate every row's ScanPart and
++    // strided boxes before applying the scalar kernels' gy == 1 constraint.
+     if (std::strstr(x.kernel, "_indep")) return indep_spans(x, have, there);
+     if (x.gy != 1u || x.block != 256u) return false;
+     if (is("vj_hy41_far_direct")) {
+diff --git a/core/hy41_indep_far.hpp b/core/hy41_indep_far.hpp
+index b6261fb..80e7a36 100644
+--- a/core/hy41_indep_far.hpp
++++ b/core/hy41_indep_far.hpp
+@@ -36,6 +36,12 @@ static_assert(kRowsMax == 4 && kCards == 3 && sizeof(StoreIndepKA) == 240 && siz
+               sizeof(ScanIndepKA) == 152 && sizeof(MergeIndepKA) == 80 && sizeof(GatherIndepKA) == 144);
+ HY41_HD constexpr uint64_t indep_at(uint64_t base, uint32_t step, uint32_t m) { return base + uint64_t(step) * m; }
+ #ifndef __HIP__
++// Use global depth for both direct launch forms: at the boundary only
++// one card may have an extra tile, but all must make the same choice.
++constexpr bool direct_depth(uint32_t own) {
++    static_assert(attn::kDirectTiles * kCards <= kMirroredPools);
++    return own >= kFirstPool && own <= attn::kDirectTiles * kCards;
++}
+ namespace indep {
+ constexpr uint64_t list_bytes = (attn::kPick * sizeof(Cell) + 255u) & ~255ull;
+ constexpr uint64_t sync_bytes = attn::kISync * 4ull, sel_bytes = (kTopPools + 2u) * 4ull;
+@@ -50,6 +56,9 @@ template<class Size> inline bool disjoint(const uint64_t* addr, uint32_t m, Size
+     }
+     return true;
+ }
++constexpr bool direct(uint32_t own, const attn::ScanPart& p) {
++    return direct_depth(own) && p.n && p.n == p.n0 && p.n <= attn::kDirectTiles;
++}
+ inline bool exchange(uint32_t card, uint32_t tag, uint32_t own) {
+     return card < kCards && tag && tag <= 65535 && own >= kFirstPool && own < kMaxContext / kPool;
+ }
+@@ -91,7 +100,8 @@ template<class Have, class There> inline bool indep_spans(const Launch& x, Have
+             if (!a.packed[m] || a.packed[m] > UINT64_MAX - offset || !local(a.stage[m], kStageBytes) ||
+                 !local(a.packed[m] + offset, record(a.format))) return false;
+         }
+-    } else if (is("vj_hy41_stripe_scan_indep")) {
++    } else if (is("vj_hy41_stripe_scan_indep") || is("vj_hy41_far_direct_indep")) {
++        const bool fast = is("vj_hy41_far_direct_indep");
+         ScanIndepKA a;
+         if (!read(a, attn::kIGroups) || !(a.norm_max > 0) || !std::isfinite(a.norm_max) || ((a.list | a.list_step) & 15u) ||
+             !stride(a.sync, a.sync_step, a.rows, sync_bytes) || !stride(a.list, a.list_step, a.rows, list_bytes) ||
+@@ -101,8 +111,8 @@ template<class Have, class There> inline bool indep_spans(const Launch& x, Have
+             const auto p = attn::scan_part(a.own[m], a.card);
+             const uint64_t tiles = p.n > p.n0 ? p.t1 + p.n - p.n0 : p.t0 + p.n0;
+             const uint64_t bytes = 4 * attn::scan_tmp(p.n);
+-            if (!p.n || tiles > kCacheTiles || !stride(a.tmp, a.tmp_step, a.rows, bytes) ||
+-                !local(a.keys[m], tiles * kIdxDim * 4u) || !local(a.screen[m], tiles * kScreenBytes) ||
++            if ((fast && !direct(a.own[m], p)) || !p.n || tiles > kCacheTiles || !stride(a.tmp, a.tmp_step, a.rows, bytes) ||
++                !local(a.keys[m], tiles * kIdxDim * 4u) || (!fast && !local(a.screen[m], tiles * kScreenBytes)) ||
+                 !local(indep_at(a.tmp, a.tmp_step, m), bytes) || !local(indep_at(a.sync, a.sync_step, m), sync_bytes) ||
+                 !local(indep_at(a.list, a.list_step, m), list_bytes)) return false;
+             for (uint32_t j = 0; j < 2; ++j) {
+@@ -174,6 +184,7 @@ inline bool indep_merge(const std::vector<const std::vector<Launch>*>& lists, si
+     }
+     if (!std::strcmp(x.kernel, "vj_hy41_stripe_scan")) {
+         ScanIndepKA a{};
++        bool direct = true;
+         for (uint32_t m = 0; m < rows; ++m) {
+             attn::IndexScanKA s;
+             if (!read(m, s, attn::kIGroups) || s.sel || s.sel_flag || s.epoch || !indep::exchange(s.card, s.tag, s.own)) return false;
+@@ -185,8 +196,9 @@ inline bool indep_merge(const std::vector<const std::vector<Launch>*>& lists, si
+             if (!m) a.tx[1] = s.tx[1];
+             if (s.tx[1] != indep_at(a.tx[1], a.tx_step, m)) return false;
+             a.own[m] = s.own; a.keys[m] = s.keys; a.screen[m] = s.screen;
++            direct &= indep::direct(s.own, p);
+         }
+-        return emit(a, "vj_hy41_stripe_scan_indep", attn::kIGroups);
++        return emit(a, direct ? "vj_hy41_far_direct_indep" : "vj_hy41_stripe_scan_indep", attn::kIGroups);
+     }
+     if (!std::strcmp(x.kernel, "vj_hy41_far_merge")) {
+         MergeIndepKA a{};
+diff --git a/ops/kernels/vj_hy41_indep_far.hip b/ops/kernels/vj_hy41_indep_far.hip
+index 2a9e560..2d373f4 100644
+--- a/ops/kernels/vj_hy41_indep_far.hip
++++ b/ops/kernels/vj_hy41_indep_far.hip
+@@ -370,6 +370,97 @@ DI void emit_cell(uint32_t m, uint32_t j, uint32_t score, uint32_t pool) {
+ }
+ } // namespace
+ 
++// Single-row specialization of far_direct. Each y has a different key cache;
++// 16 lanes score 16 consecutive pools for each of the 16 heads.
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_direct_indep(far::ScanIndepKA) {
++    const Args<far::ScanIndepKA> a;
++    const uint32_t m = __builtin_amdgcn_workgroup_id_y(), id = __builtin_amdgcn_workgroup_id_x();
++    const uint32_t t = __builtin_amdgcn_workitem_id_x(), h = t >> 4, lane = t & 15;
++    const ScanPart part = scan_part(a->own[m], a->card);
++    const uint32_t n = part.n, first = part.t0;
++    const uint64_t sync = far::indep_at(a->sync, a->sync_step, m);
++    if (sc<uint32_t>(sync + kIStatus * 4ull)) return; // failed query: do not publish cells
++    const uint64_t tmp = far::indep_at(a->tmp, a->tmp_step, m);
++    const G<uint32_t> src = gp<uint32_t>(tmp) + kXHead;
++    static_assert(kPick <= kIGroups * 16); // short rows take at most one turn
++    constexpr uint32_t cached = 2048;
++    __shared__ union {
++        struct { f4 keys[16][33]; float dots[16][16]; } dot;
++        struct { uint32_t score[cached], hist[256]; } pick;
++    } stage;
++    auto& dot = stage.dot;
++    #pragma unroll 1
++    for (uint32_t base = id * 16; base < n; base += kIGroups * 16) {
++        UN for (uint32_t offset = 0; offset < 16; offset += 8) {
++            const uint32_t j = (t >> 5) + offset;
++            if (base + j < n) dot.keys[j][t & 31] = ld<f4>(a->keys[m] + (first + base + j) * 512ull + (t & 31) * 16);
++        }
++        __syncthreads();
++        const uint32_t i = base + lane;
++        float x = 0;
++        if (i < n) {
++            // Eight FMAs in flight at a time, in scalar direct-scan order.
++            #pragma unroll 1
++            for (uint32_t d = 0; d < 32; d += 2) {
++                f4 q[2], k[2];
++                UN for (uint32_t j = 0; j < 2; ++j) {
++                    q[j] = ld<f4>(tmp + kXQ * 4ull + h * 512 + (d + j) * 16);
++                    k[j] = dot.keys[lane][d + j];
++                }
++                UN for (int j = 0; j < 8; ++j) x = __builtin_fmaf(k[j / 4][j & 3], q[j / 4][j & 3], x);
++            }
++        }
++        dot.dots[h][lane] = x;
++        __syncthreads();
++        if (t < 16 && i < n) {
++            const f16v wt = sc<f16v>(tmp + (kXP + kPW) * 4ull);
++            float p[4] = {};
++            UN for (int g = 0; g < 4; ++g) UN for (int j = 0; j < 4; ++j)
++                p[g] = __builtin_fmaf(fmaxf(dot.dots[4*g+j][lane], 0.f), wt[4*g+j], p[g]);
++            const uint32_t u = order_bits((p[0] + p[1]) + (p[2] + p[3]));
++            // All candidates survive at short depths. Their final indices are
++            // already known, so avoid both global scratch and a grid meeting.
++            if (n <= kPick) emit_cell(m, i, u, first + i);
++            else src[i] = u;
++        }
++        if (n > kPick) __syncthreads(); // before reusing dots or taking a ticket
++    }
++    if (n <= kPick) {
++        const uint32_t j = n + id * 256 + t;
++        if (j < kPick) emit_cell(m, j, 0, kNoPool);
++        return;
++    }
++
++    // Only the last group needs the scores. Publish each group's stores
++    // before its ticket; no waiting for other rows or nonresident groups.
++    __shared__ uint32_t ticket;
++    if (!t) ticket = __atomic_fetch_add(gp<uint32_t>(sync) + 2 * kSyncStep, 1u, __ATOMIC_ACQ_REL);
++    __syncthreads();
++    if (__builtin_amdgcn_readfirstlane(ticket) != kIGroups - 1) return;
++    __atomic_thread_fence(__ATOMIC_ACQUIRE);
++    // Recycle key LDS for radix selection. Keep the long tail in scratch
++    // rather than allocating kDirectTiles words plus a histogram per group.
++    auto& pick = stage.pick;
++    for (uint32_t i = t; i < n && i < cached; i += 256) pick.score[i] = src[i];
++    __syncthreads();
++    const auto score = [&](uint32_t i) { return i < cached ? pick.score[i] : src[i]; };
++    uint32_t need, equal;
++    const uint32_t cut = rank511(score, n, t, pick.hist, need, equal);
++    uint32_t put = 0, ties = 0;
++    #pragma unroll 1
++    for (uint32_t b = 0; b < n; b += 256) {
++        const uint32_t i = b + t, u = i < n ? score(i) : 0;
++        uint32_t nt = 0, np;
++        const bool eq = i < n && u == cut;
++        const uint32_t before = equal == need ? 0 : prefix(eq, t, nt);
++        const bool on = i < n && (u > cut || (eq && ties + before < need));
++        const uint32_t j = put + prefix(on, t, np);
++        if (on) emit_cell(m, j, u, first + i);
++        put += np; ties += nt;
++    }
++    if (!t && put != kPick) gp<uint32_t>(sync)[kIStatus] = 100;
++}
++
+ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_stripe_scan_indep(far::ScanIndepKA) {
+     const Args<far::ScanIndepKA> a;
+     const uint32_t m = __builtin_amdgcn_workgroup_id_y(), id = __builtin_amdgcn_workgroup_id_x();
+@@ -387,7 +478,12 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_stripe_scan_indep(f
+         B += sc<float>(tmp + (kXCnt + 64 + i) * 4ull);
+         S += sc<float>(tmp + (kXCnt + 32 + i) * 4ull);
+     }
+-    const auto uniform = [](float x) { return __builtin_bit_cast(float, __builtin_amdgcn_readfirstlane(__builtin_bit_cast(int, x))); };
++    // Keep uniform bounds in SGPRs across the 32-word screen key (LLVM 22
++    // otherwise retains the original vector values through the dot loop).
++    const auto uniform = [](float x) {
++        HIDE_V(x);
++        return __builtin_bit_cast(float, __builtin_amdgcn_readfirstlane(__builtin_bit_cast(int, x)));
++    };
+     float low = uniform((S - A) * .5f * a->norm_max);
+     A = uniform(A * 1.00001f); B = uniform(B * 1.00001f);
+     const float slack = uniform(1e-5f * A);

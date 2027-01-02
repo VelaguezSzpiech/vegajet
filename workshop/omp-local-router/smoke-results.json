@@ -1,0 +1,10 @@
+[
+  {
+    "model": "deepseek-v4.1-flash-coder",
+    "seconds": 158.52,
+    "exit": 1,
+    "stdout": "",
+    "stderr": "Working...\nDeadline exceeded\n",
+    "pass": false
+  }
+]

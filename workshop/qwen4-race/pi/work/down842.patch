@@ -1,0 +1,96 @@
+--- a/ops/kernels/q4/vj_q4_gemv.hip
++++ b/ops/kernels/q4/vj_q4_gemv.hip
+@@ -624,10 +624,10 @@
+ // Four groups of four waves share activation pairs in LDS. Each thread
+ // keeps both weight vectors for TM tokens. Preserve the K partition, FMA
+ // order, wave tree and final four adds of m1_q8_4w.
+-template<uint32_t TM>
++template<uint32_t TM, uint32_t Stage = 2>
+ __device__ __forceinline__ void hc_down_tile(const GemvKA& a) {
+-    __shared__ uint4 q[2][512];
+-    __shared__ float d[2][256], partial[TM][16];
++    __shared__ uint4 q[Stage][512];
++    __shared__ float d[Stage][256], partial[TM][16];
+     const uint32_t t = threadIdx.x, wave = Q4_UNIFORM(t >> 6), lane = t & 63u;
+     const uint32_t row = blockIdx.x * 4u + (wave >> 2), first = blockIdx.y * TM;
+     const uint32_t c = (wave & 3u) * 128u + lane;
+@@ -645,29 +645,33 @@
+     // staging barrier, but don't double the LDS footprint.
+     uint4 next{};
+     float next_d = 0.f;
+-    if (TM == 4u && first + 2u + half < a.M) {
++    if (Stage == 2u && TM == 4u && first + 2u + half < a.M) {
+         const uint32_t m = first + 2u + half;
+         next = buf_ld<uint4>(sx, col*16u, m*a.x_stride);
+         if (col < 256u) next_d = buf_ld<float>(ss, col*4u, m*(a.x_stride >> 3));
+     }
+     Q4_SCHED_BARRIER();
+ #pragma unroll 1
+-    for (uint32_t i = 0; i < TM && first+i < a.M; i += 2u) {
++    for (uint32_t i = 0; i < TM && first+i < a.M; i += Stage) {
+         const uint32_t m = first + i;
+-        const uint32_t token = m + (m+half < a.M ? half : 0u);
+-        const bool prefetched = TM == 4u && i == 2u;
+-        const uint4 x = prefetched ? next : buf_ld<uint4>(sx, col*16u, token*a.x_stride);
+-        if (col < 256u) d[half][col] = prefetched ? next_d : buf_ld<float>(ss, col*4u, token*(a.x_stride >> 3));
+-        q[half][col] = x;
++#pragma unroll
++        for (uint32_t p = 0; p < Stage; p += 2) {
++            const uint32_t u = p + half;
++            const uint32_t token = m + (m+u < a.M ? u : 0u);
++            const bool prefetched = Stage == 2u && TM == 4u && i == 2u;
++            const uint4 x = prefetched ? next : buf_ld<uint4>(sx, col*16u, token*a.x_stride);
++            if (col < 256u) d[u][col] = prefetched ? next_d : buf_ld<float>(ss, col*4u, token*(a.x_stride >> 3));
++            q[u][col] = x;
++        }
+         __syncthreads();
+-        float pair[2];
++        float pair[Stage];
+ #pragma unroll
+-        for (uint32_t u = 0; u < 2; ++u) {
++        for (uint32_t u = 0; u < Stage; ++u) {
+             float v = fmaf(f16_bits_to_f32(s0)*d[u][c>>1], float(dot16_q8_i32(w0, q[u][c])), 0.f);
+             pair[u] = fmaf(f16_bits_to_f32(s1)*d[u][(c>>1)+32u], float(dot16_q8_i32(w1, q[u][c+64u])), v);
+         }
+-        vjred::sum<2>(pair, 64u, lane);
+-        if (lane < 2u) partial[i+lane][wave] = pair[0];
++        vjred::sum<Stage>(pair, 64u, lane);
++        if (lane < Stage) partial[i+lane][wave] = pair[0];
+         __syncthreads();
+     }
+     const uint32_t u = t >> 2, j = (t & 3u) * 4u, out = blockIdx.x*4u + (t & 3u);
+@@ -679,6 +683,10 @@
+     }
+ }
+ 
++// Stage four rows per round, halving the number of group barriers.
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_down_quad8(const GemvKA a) {
++    hc_down_tile<8, 4>(a);
++}
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_down_tile8(const GemvKA a) {
+     hc_down_tile<8>(a);
+ }
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -56,7 +56,7 @@
+         auto L = [&](const char* f, const char* sym) { return q.load(dir + "/" + f + ".co", sym, cache); };
+         gemv_m1_q8 = L("vj_q4_gemv", "vj_q4_gemv_m1_q8");
+         hc_down_tile1 = L("vj_q4_gemv", "vj_q4_hc_down_tile1");
+-        hc_down_tile8 = L("vj_q4_gemv", "vj_q4_hc_down_tile8");
++        hc_down_tile8 = L("vj_q4_gemv", std::getenv("VJ_Q4_OLD_DOWN8") ? "vj_q4_hc_down_tile8" : "vj_q4_hc_down_quad8");
+         hc_down_tile4 = L("vj_q4_gemv", "vj_q4_hc_down_tile4");
+         gemv_m1_q8_4w = L("vj_q4_gemv", "vj_q4_gemv_m1_q8_4w");
+         gemv_m1_q4 = L("vj_q4_gemv", "vj_q4_gemv_m1_q4");
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -1011,6 +1011,10 @@
+     if (C != 8192u) return;
+     std::fill(many.begin(), many.end(), 0.f);
+     emu::launch((R+3)/4, (M+7)/8, 1, 1024, [&] { vj_q4_hc_down_tile8(k); });
++    const auto old = many;
++    std::fill(many.begin(), many.end(), NAN);
++    emu::launch((R+3)/4, (M+7)/8, 1, 1024, [&] { vj_q4_hc_down_quad8(k); });
++    assert(!std::memcmp(old.data(), many.data(), old.size()*sizeof(float)));
+     assert(!std::memcmp(one.data(), many.data(), one.size()*sizeof(float)));
+     std::printf("test_emu_mix_down_rows M=%u: BIT-EXACT PASS\n", M);
+ }

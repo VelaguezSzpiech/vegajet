@@ -1,0 +1,9 @@
+set -eu
+cd "$B/path-b"
+for m in {2..12}; do for n in 1344 1376 4096;do test -s "cep/check-$m-$n.sha256";done;done
+bash submit 0 cepNative0 cep2 4 8 12 >results/cepNative0.out & a=$!
+bash submit 1 cepNative1 cep2 2 3 5 6 >results/cepNative1.out & b=$!
+bash submit 2 cepNative2 cep2 7 9 10 11 >results/cepNative2.out & c=$!
+rc=0;for id in "$a" "$b" "$c";do wait "$id" || rc=1;done; if [[ $rc != 0 ]];then exit $rc;fi
+python3 -IB screenhealth.py cepNative{0,1,2}|tee results/cepNative.rails
+python3 -IB "$B/ras-check" >results/cepNative.ras

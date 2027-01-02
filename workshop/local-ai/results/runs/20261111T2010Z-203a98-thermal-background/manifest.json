@@ -1,0 +1,299 @@
+{
+  "id": "20261111T2010Z-203a98-thermal-background",
+  "session": "203a98",
+  "purpose": "Measure six temperatures, clocks and fan tracking during bounded background inference",
+  "kind": "soak",
+  "uses_gpu": true,
+  "hypothesis": "40 percent airflow floor maintains safe temperatures; observe whether junction crosses fan ramp threshold",
+  "baseline_run": null,
+  "model": [],
+  "engine": [
+    "$HOME/src/strata-0.2.12/build-gfx906/strata"
+  ],
+  "image": [],
+  "configs": [
+    "strata-flash-next-coder.json"
+  ],
+  "context_tokens": null,
+  "flags_note": null,
+  "mode": "wrapped",
+  "status": "failed",
+  "started_utc": "2026-11-11T20:09:25Z",
+  "finished_utc": "2026-11-11T20:12:38Z",
+  "duration_s": 193.5,
+  "exit_code": 1,
+  "host": "workstation",
+  "command": [
+    "python3",
+    "-u",
+    "$HOME/local-ai/run/thermal-background-203a98.py",
+    "20261111T2010Z-203a98-thermal-background"
+  ],
+  "results": {
+    "peak_junction_C": 68.0,
+    "peak_vr_gfx_C": 54.0,
+    "peak_vr_soc_C": 52.0,
+    "peak_vr_mem_C": 40.0,
+    "peak_blower_rpm": 1839.0
+  },
+  "correctness": "UNGATED: thermal tracking only, not model correctness",
+  "verdict": "INCONCLUSIVE: user requested curve change; agent stopped inference, causing connection reset. Fan ramp observed but six-minute soak not completed.",
+  "notes": [],
+  "power_cap_w_at_start": [
+    100.0
+  ],
+  "pid": 16134,
+  "telemetry_summary": {
+    "samples": 183,
+    "t_s": {
+      "min": 1.0,
+      "median": 96.8,
+      "max": 192.8
+    },
+    "amd0_sclk_mhz": {
+      "min": 918.0,
+      "median": 1162.0,
+      "max": 1720.0
+    },
+    "amd0_mclk_mhz": {
+      "min": 350.0,
+      "median": 1000.0,
+      "max": 1000.0
+    },
+    "amd0_power_w": {
+      "min": 15.0,
+      "median": 99.0,
+      "max": 141.0
+    },
+    "amd0_cap_w": {
+      "min": 100.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_edge_c": {
+      "min": 31.0,
+      "median": 52.0,
+      "max": 57.0
+    },
+    "amd0_junction_c": {
+      "min": 33.0,
+      "median": 61.0,
+      "max": 68.0
+    },
+    "amd0_mem_c": {
+      "min": 33.0,
+      "median": 54.0,
+      "max": 59.0
+    },
+    "amd0_busy_pct": {
+      "min": 0.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_vram_used_mib": {
+      "min": 41.15,
+      "median": 32186.87,
+      "max": 32192.72
+    },
+    "amd0_gfx_act_pct": {
+      "min": 0.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_umc_pct": {
+      "min": 0.0,
+      "median": 5.0,
+      "max": 49.0
+    },
+    "fan_it8686.fan1_rpm": {
+      "min": 424.0,
+      "median": 531.0,
+      "max": 946.0
+    },
+    "fan_it8686.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan4_rpm": {
+      "min": 1391.0,
+      "median": 1403.0,
+      "max": 1839.0
+    },
+    "fan_it8686.fan5_rpm": {
+      "min": 683.0,
+      "median": 801.0,
+      "max": 1229.0
+    },
+    "fan_it8792.fan1_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "cpu_mhz_avg": {
+      "min": 3427.0,
+      "median": 3548.0,
+      "max": 3684.0
+    },
+    "cpu_mhz_max": {
+      "min": 3686.16,
+      "median": 3913.37,
+      "max": 4091.87
+    },
+    "cpu_busy_pct": {
+      "min": 0.6,
+      "median": 9.7,
+      "max": 76.0
+    },
+    "cpu_tdie_c": {
+      "min": 37.5,
+      "median": 46.62,
+      "max": 57.75
+    },
+    "ram_used_gib": {
+      "min": 5.04,
+      "median": 29.8,
+      "max": 30.74
+    },
+    "swap_used_gib": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme0n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme0n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.4
+    },
+    "nvme1n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 655.0
+    },
+    "nvme1n1_write_mbs": {
+      "min": 0.1,
+      "median": 0.1,
+      "max": 8.2
+    },
+    "nvme2n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme2n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdf_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 253.9
+    },
+    "sdf_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nv_sm_mhz": {
+      "min": 225.0,
+      "median": 405.0,
+      "max": 705.0
+    },
+    "nv_mem_mhz": {
+      "min": 405.0,
+      "median": 405.0,
+      "max": 810.0
+    },
+    "nv_power_w": {
+      "min": 35.18,
+      "median": 36.68,
+      "max": 40.18
+    },
+    "nv_temp_c": {
+      "min": 56.0,
+      "median": 56.0,
+      "max": 57.0
+    },
+    "nv_util_pct": {
+      "min": 13.0,
+      "median": 34.0,
+      "max": 68.0
+    },
+    "nv_mem_used_mib": {
+      "min": 2309.0,
+      "median": 2309.0,
+      "max": 2313.0
+    }
+  }
+}

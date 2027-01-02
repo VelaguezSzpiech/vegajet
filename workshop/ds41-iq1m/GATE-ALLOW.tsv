@@ -1,0 +1,10 @@
+accept	accept-m25-routed-dispatch	held20_2	second half of one study of 20 held-out texts, split only because of the 82 C stop (coordinator, 25 Dec)
+clctx	csarows	rows3b	new kernel file within 64 registers after rows3a was refused at load without a measurement; user approved the whole-model runs at 1,200, 1M and 256K (coordinator, 26 Dec)
+clctx	csarows	rows3c	new kernel file within 64 registers after rows3a was refused at load without a measurement; user approved the whole-model runs at 1,200, 1M and 256K (coordinator, 26 Dec)
+clprefill	dense-p8-whole-lines	dmodel256	second load of the same whole-model test (256K), planned before dmodel1; the first ended at the time limit
+clctx	idxscan	idx1b	planned whole-model run of the search kernels; the two card runs before measured different kernels (scan and lists in idx1e, cuts in idx1d), both bit-equal
+clctx	idxcut	idx1b	planned whole-model run together with idxscan
+clprefill	level	scoresh_on_r	scoresh_on lost its last passes at the third text to the time limit; the repeat holds only that text
+clprefill	level	scoresh_stack_r	scoresh_stack lost its last passes at the third text to the time limit; the repeat holds only that text
+clctx	chat-auto-1m	cs3_auto	the number of slots is fixed per load, so one measurement is four loads s36, auto, auto, s36; order and rules fixed before the first (chatslots_read.py, proof refuted_if)
+clctx	chat-auto-1m	cs4_s36	the number of slots is fixed per load, so one measurement is four loads s36, auto, auto, s36; order and rules fixed before the first (chatslots_read.py, proof refuted_if)

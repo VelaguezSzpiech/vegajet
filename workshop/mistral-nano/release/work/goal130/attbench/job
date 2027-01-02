@@ -1,0 +1,5 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+gpuq verify
+exec python3 -IB "$(dirname "$(realpath "$0")")/watch.py" "$@"

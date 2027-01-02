@@ -1,0 +1,16 @@
+{
+  "id": "v000",
+  "macros": {
+    "M5N_GROUP": 8,
+    "STRIP": 1,
+    "EXTRA": 0,
+    "UPBLOCK": 256
+  },
+  "ok": true,
+  "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/fubias/v000.hsaco",
+  "compile_ms": 1512.5,
+  "vgpr": 40,
+  "lds": 7680,
+  "text": 6584,
+  "x4_per_wait": 0.0
+}

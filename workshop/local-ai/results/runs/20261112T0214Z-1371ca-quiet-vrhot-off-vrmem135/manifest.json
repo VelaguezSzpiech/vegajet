@@ -1,0 +1,302 @@
+{
+  "id": "20261112T0214Z-1371ca-quiet-vrhot-off-vrmem135",
+  "session": "1371ca",
+  "purpose": "Do VR0HOT/VR1HOT off (pp_features) plus Tvr_memLimit 115->135 (runtime pp_table) together hold the clocks on the QUIET fan curve at 150 W, 600 s?",
+  "kind": "soak",
+  "uses_gpu": true,
+  "hypothesis": "The collapse is two stacked trips on raw VrMem1 (VR-hot ~114, table limit 115); with both moved, clocks hold",
+  "baseline_run": "20261112T0158Z-1371ca-quiet-vrhot-off",
+  "model": [],
+  "engine": [],
+  "image": [],
+  "configs": [
+    "pp_table-vrmem135-1371ca.bin"
+  ],
+  "context_tokens": null,
+  "flags_note": "pp_table Tvr_memLimit 135 (file offset 522); pp_features 0x18c0e2cf (VR0HOT, VR1HOT off); fan4 profile MI50 blower quiet; raw tracer; stop at raw VrMem1>=130",
+  "mode": "wrapped",
+  "status": "done",
+  "started_utc": "2026-11-12T02:12:45Z",
+  "finished_utc": "2026-11-12T02:23:13Z",
+  "duration_s": 628.6,
+  "exit_code": 0,
+  "host": "workstation",
+  "command": [
+    "python3",
+    "run/thermal-background-203a98.py",
+    "20261112T0214Z-1371ca-quiet-vrhot-off-vrmem135",
+    "150",
+    "600"
+  ],
+  "results": {
+    "low_clock_samples_under_load": 0.0,
+    "vrmem1_bit7_samples": 0.0,
+    "max_vrmem1_raw": 117.0,
+    "max_vrmem0_c": 44.0,
+    "requests_completed": 8.0,
+    "load_s": 606.8
+  },
+  "correctness": null,
+  "verdict": "CONFIRMED: with Tvr_memLimit 135 (runtime pp_table) AND VR0HOT/VR1HOT off (pp_features), the quiet curve held full clocks for the whole 606.8 s at 150 W: 967 busy tracer samples, none below 1000 MHz sclk, mclk 1000 (942) or 800 (25), ThrottlerStatus only 0x2000 (PPT) or 0, never bit 7. Raw VrMem1 passed 114 at 211 s, 115 at 275 s, 116 at 298 s, 117 at 445 s; one-minute means 115.1, 115.9, 116.0, 116.4, 116.3 (levelling). 8 requests at 72.3-74.8 s each. Peaks edge 56, junction 75, HBM 60, VrGfx 65, VrSoc 62, VrMem0 44.",
+  "notes": [
+    "POLICY: cap 150.0 W is above 100 W: burst of 3 min or less only, or approved: User approved in session 1371ca on 2026-11-12: Run the combined test (pp_table limit 135 + VR-hot off, quiet curve, 150 W, 10 minutes, RAM-only)",
+    "pp_table write done with mi50-guard, coolercontrold and the desktop sensor panel paused; no kernel message; readback equals the modified file. The write reset power1_cap to 225 W and pp_features to 0x18f0e2ff (VR-hot back on); cap re-set to 150 W and features written to 0x18c0e2cf afterwards. Configuration left live (RAM-only) after the run."
+  ],
+  "power_cap_w_at_start": [
+    150.0
+  ],
+  "pid": 20687,
+  "telemetry_summary": {
+    "samples": 598,
+    "t_s": {
+      "min": 1.0,
+      "median": 314.95,
+      "max": 628.0
+    },
+    "amd0_sclk_mhz": {
+      "min": 922.0,
+      "median": 1480.0,
+      "max": 1721.0
+    },
+    "amd0_mclk_mhz": {
+      "min": 350.0,
+      "median": 1000.0,
+      "max": 1000.0
+    },
+    "amd0_power_w": {
+      "min": 15.0,
+      "median": 148.0,
+      "max": 228.0
+    },
+    "amd0_cap_w": {
+      "min": 150.0,
+      "median": 150.0,
+      "max": 150.0
+    },
+    "amd0_edge_c": {
+      "min": 28.0,
+      "median": 55.0,
+      "max": 56.0
+    },
+    "amd0_junction_c": {
+      "min": 30.0,
+      "median": 72.0,
+      "max": 74.0
+    },
+    "amd0_mem_c": {
+      "min": 30.0,
+      "median": 58.0,
+      "max": 60.0
+    },
+    "amd0_busy_pct": {
+      "min": 0.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_vram_used_mib": {
+      "min": 43.94,
+      "median": 32198.67,
+      "max": 32202.16
+    },
+    "amd0_gfx_act_pct": {
+      "min": 0.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_umc_pct": {
+      "min": 0.0,
+      "median": 8.0,
+      "max": 37.0
+    },
+    "fan_it8686.fan1_rpm": {
+      "min": 504.0,
+      "median": 544.0,
+      "max": 965.0
+    },
+    "fan_it8686.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan4_rpm": {
+      "min": 1634.0,
+      "median": 2872.0,
+      "max": 3358.0
+    },
+    "fan_it8686.fan5_rpm": {
+      "min": 783.0,
+      "median": 827.0,
+      "max": 1238.0
+    },
+    "fan_it8792.fan1_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "cpu_mhz_avg": {
+      "min": 3390.0,
+      "median": 3556.0,
+      "max": 3692.0
+    },
+    "cpu_mhz_max": {
+      "min": 3667.47,
+      "median": 3754.68,
+      "max": 4076.11
+    },
+    "cpu_busy_pct": {
+      "min": 5.2,
+      "median": 10.2,
+      "max": 75.8
+    },
+    "cpu_tdie_c": {
+      "min": 44.38,
+      "median": 46.75,
+      "max": 57.25
+    },
+    "ram_used_gib": {
+      "min": 5.02,
+      "median": 32.41,
+      "max": 33.62
+    },
+    "swap_used_gib": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme0n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 38.9
+    },
+    "nvme0n1_write_mbs": {
+      "min": 0.1,
+      "median": 0.1,
+      "max": 17.6
+    },
+    "nvme1n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme1n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.9
+    },
+    "nvme2n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 40.8
+    },
+    "nvme2n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdf_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdf_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nv_sm_mhz": {
+      "min": 240.0,
+      "median": 450.0,
+      "max": 1770.0
+    },
+    "nv_mem_mhz": {
+      "min": 405.0,
+      "median": 810.0,
+      "max": 7001.0
+    },
+    "nv_power_w": {
+      "min": 33.87,
+      "median": 37.43,
+      "max": 66.94
+    },
+    "nv_temp_c": {
+      "min": 39.0,
+      "median": 50.0,
+      "max": 58.0
+    },
+    "nv_util_pct": {
+      "min": 3.0,
+      "median": 26.0,
+      "max": 100.0
+    },
+    "nv_mem_used_mib": {
+      "min": 1889.0,
+      "median": 1893.0,
+      "max": 2450.0
+    }
+  }
+}

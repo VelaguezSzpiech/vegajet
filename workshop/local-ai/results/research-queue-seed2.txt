@@ -1,0 +1,30 @@
+engine|warpfront hipfire MI50 gfx906 inference engine
+engine|ExLlamaV2 ExLlamaV3 gfx906 ROCm support
+engine|llama.cpp fork gfx906 patches tensor parallel MI50
+engine|MLC-LLM gfx906 MI50 compile support
+engine|custom HIP kernel MoE GEMV gfx906 performance
+kernel|MI50 flash attention kernel gfx906 MFMA
+kernel|gfx906 MFMA matrix core usage quantized inference
+kernel|ROCm 6.4 gfx906 Tensile tuning rocBLAS performance
+kernel|ggml MMQ nwarps gfx906 tuning
+kernel|gfx906 wavefront size 64 occupancy MoE kernel
+firmware|MI50 VBIOS power limit unlock amdgpu ppfeaturemask overdrive
+firmware|AMD Instinct MI50 power play table editing MPT smu
+firmware|gfx906 overclock undervolt amdgpu smu overdrive
+firmware|MI50 32GB VBIOS flash unlock power
+firmware|amdgpu ppfeaturemask overdrive fan control MI50
+topology|AMD MI50 HBM2 memory bandwidth achieved benchmark
+topology|GPU peer to peer DMA MI50 PCIe transfer speed
+topology|PCIe ATS PASID IOMMU overhead GPU inference
+topology|hugepages mmap model loading inference performance
+topology|resizable BAR GPU VRAM mapping inference
+cooling|MI50 passive cooling shroud mod junction temperature
+cooling|Instinct MI50 blower fan mod 3D printed
+cooling|MI50 thermal pad repaste junction temperature
+cooling|passive server GPU airflow duct build inference
+quant|GSQ RCO quantization quality benchmark
+quant|IQ2_XS vs Q3_XXS quality loss perplexity benchmark
+quant|Qwen3-Next 80B A3B GGUF quantization comparison
+quant|MoE quantization expert precision importance quality
+quant|imatrix importance matrix quantization MoE quality
+misc|llama.cpp batch size 1 decode latency kernel launch overhead

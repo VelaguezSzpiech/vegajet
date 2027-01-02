@@ -1,0 +1,534 @@
+# GPU, PCIe, memory-error and GPU-service lines only
+[    0.319146] workstation kernel: pci <pci-01>: BAR 0 [mem 0xe16a0000-0xe16a7fff 64bit]
+[    0.319502] workstation kernel: pci <pci-01>: BAR 5 [mem 0xe1680000-0xe169ffff]
+[    0.322130] workstation kernel: pci <pci-04>: BAR 0 [mem 0xe1500000-0xe151ffff]
+[    0.322137] workstation kernel: pci <pci-04>: BAR 2 [io  0x2000-0x201f]
+[    0.322142] workstation kernel: pci <pci-04>: BAR 3 [mem 0xe1520000-0xe1523fff]
+[    0.323125] workstation kernel: pci <pci-08>: BAR 0 [mem 0xe1800000-0xe1803fff 64bit]
+[    0.323477] workstation kernel: pci <pci-09>: BAR 0 [mem 0xe0000000-0xe0ffffff]
+[    0.323481] workstation kernel: pci <pci-09>: BAR 1 [mem 0xc0000000-0xcfffffff 64bit pref]
+[    0.323486] workstation kernel: pci <pci-09>: BAR 3 [mem 0xd0000000-0xd1ffffff 64bit pref]
+[    0.323489] workstation kernel: pci <pci-09>: BAR 5 [io  0x1000-0x107f]
+[    0.324017] workstation kernel: pci <pci-09>: BAR 0 [mem 0xe1080000-0xe1083fff]
+[    0.324462] workstation kernel: pci <pci-0a>: BAR 2 [mem 0xe1300000-0xe13fffff]
+[    0.324466] workstation kernel: pci <pci-0a>: BAR 5 [mem 0xe1400000-0xe1401fff]
+[    0.324633] workstation kernel: pci <pci-0a>: BAR 0 [mem 0xe1200000-0xe12fffff 64bit]
+[    0.325289] workstation kernel: pci <pci-0b>: BAR 5 [mem 0xe1708000-0xe1708fff]
+[    0.325471] workstation kernel: pci <pci-0b>: BAR 0 [mem 0xe1700000-0xe1707fff]
+[    0.334133] workstation kernel: pci <pci-41>: BAR 0 [mem 0xaff00000-0xaff03fff 64bit]
+[    0.334552] workstation kernel: pci <pci-42>: BAR 0 [mem 0xafe00000-0xafe03fff 64bit]
+[    0.335405] workstation kernel: pci <pci-43>: BAR 0 [mem 0xafc00000-0xafc03fff]
+[    0.336465] workstation kernel: pci <pci-45>: BAR 0 [mem 0x90000000-0x9fffffff 64bit pref]
+[    0.336470] workstation kernel: pci <pci-45>: BAR 2 [mem 0xa0000000-0xa01fffff 64bit pref]
+[    0.336474] workstation kernel: pci <pci-45>: BAR 4 [io  0x4000-0x40ff]
+[    0.336478] workstation kernel: pci <pci-45>: BAR 5 [mem 0xafb00000-0xafb7ffff]
+[    0.337132] workstation kernel: pci <pci-46>: BAR 0 [mem 0xafa00000-0xafa03fff]
+[    0.338464] workstation kernel: pci <pci-48>: BAR 0 [mem 0x70000000-0x7fffffff 64bit pref]
+[    0.338469] workstation kernel: pci <pci-48>: BAR 2 [mem 0x80000000-0x801fffff 64bit pref]
+[    0.338473] workstation kernel: pci <pci-48>: BAR 4 [io  0x3000-0x30ff]
+[    0.338477] workstation kernel: pci <pci-48>: BAR 5 [mem 0xaf900000-0xaf97ffff]
+[    0.339256] workstation kernel: pci <pci-49>: BAR 2 [mem 0xaf700000-0xaf7fffff]
+[    0.339260] workstation kernel: pci <pci-49>: BAR 5 [mem 0xaf800000-0xaf801fff]
+[    0.339438] workstation kernel: pci <pci-49>: BAR 0 [mem 0xaf600000-0xaf6fffff 64bit]
+[    0.340306] workstation kernel: pci <pci-4a>: BAR 5 [mem 0xafd00000-0xafd00fff]
+[    0.407659] workstation kernel: pci <pci-00>: AMD-Vi: IOMMU performance counters supported
+[    0.407862] workstation kernel: pci <pci-00>: Adding to iommu group 0
+[    0.407892] workstation kernel: pci <pci-00>: Adding to iommu group 0
+[    0.407921] workstation kernel: pci <pci-00>: Adding to iommu group 0
+[    0.407956] workstation kernel: pci <pci-00>: Adding to iommu group 0
+[    0.408007] workstation kernel: pci <pci-00>: Adding to iommu group 1
+[    0.408057] workstation kernel: pci <pci-00>: Adding to iommu group 2
+[    0.408110] workstation kernel: pci <pci-00>: Adding to iommu group 3
+[    0.408181] workstation kernel: pci <pci-00>: Adding to iommu group 4
+[    0.408212] workstation kernel: pci <pci-00>: Adding to iommu group 4
+[    0.408282] workstation kernel: pci <pci-00>: Adding to iommu group 5
+[    0.408313] workstation kernel: pci <pci-00>: Adding to iommu group 5
+[    0.408384] workstation kernel: pci <pci-00>: Adding to iommu group 6
+[    0.408415] workstation kernel: pci <pci-00>: Adding to iommu group 6
+[    0.408604] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.408636] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.408668] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.408703] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.408735] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.408767] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.408799] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.408832] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.409023] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.409058] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.409092] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.409125] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.409160] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.409194] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.409228] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.409264] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.409273] workstation kernel: pci <pci-01>: Adding to iommu group 0
+[    0.409283] workstation kernel: pci <pci-01>: Adding to iommu group 0
+[    0.409292] workstation kernel: pci <pci-01>: Adding to iommu group 0
+[    0.409300] workstation kernel: pci <pci-02>: Adding to iommu group 0
+[    0.409309] workstation kernel: pci <pci-02>: Adding to iommu group 0
+[    0.409318] workstation kernel: pci <pci-02>: Adding to iommu group 0
+[    0.409326] workstation kernel: pci <pci-02>: Adding to iommu group 0
+[    0.409335] workstation kernel: pci <pci-02>: Adding to iommu group 0
+[    0.409344] workstation kernel: pci <pci-04>: Adding to iommu group 0
+[    0.409353] workstation kernel: pci <pci-08>: Adding to iommu group 0
+[    0.409361] workstation kernel: pci <pci-09>: Adding to iommu group 0
+[    0.409369] workstation kernel: pci <pci-09>: Adding to iommu group 0
+[    0.409377] workstation kernel: pci <pci-0a>: Adding to iommu group 4
+[    0.409385] workstation kernel: pci <pci-0a>: Adding to iommu group 4
+[    0.409393] workstation kernel: pci <pci-0a>: Adding to iommu group 4
+[    0.409402] workstation kernel: pci <pci-0b>: Adding to iommu group 5
+[    0.409415] workstation kernel: pci <pci-0b>: Adding to iommu group 5
+[    0.409424] workstation kernel: pci <pci-0b>: Adding to iommu group 5
+[    0.410286] workstation kernel: perf/amd_iommu: Detected AMD IOMMU #0 (2 banks, 4 counters/bank).
+[    0.432660] workstation kernel: pcieport <pci-00>: PME: Signaling with IRQ 27
+[    0.433487] workstation kernel: pcieport <pci-00>: PME: Signaling with IRQ 28
+[    0.434318] workstation kernel: pcieport <pci-00>: PME: Signaling with IRQ 29
+[    0.434602] workstation kernel: pcieport <pci-00>: PME: Signaling with IRQ 30
+[    0.435445] workstation kernel: pcieport <pci-00>: PME: Signaling with IRQ 32
+[    0.437397] workstation kernel: pcieport <pci-40>: PME: Signaling with IRQ 42
+[    0.437685] workstation kernel: pcieport <pci-40>: PME: Signaling with IRQ 43
+[    0.438481] workstation kernel: pcieport <pci-40>: PME: Signaling with IRQ 44
+[    0.438767] workstation kernel: pcieport <pci-40>: PME: Signaling with IRQ 45
+[    0.439539] workstation kernel: pcieport <pci-40>: PME: Signaling with IRQ 46
+[    0.440435] workstation kernel: pcieport <pci-40>: PME: Signaling with IRQ 48
+[    0.451049] workstation kernel: Linux agpgart interface v0.103
+[    0.521512] workstation kernel: rtc_cmos PNP0B00:00: alarms up to one month, y3k, 114 bytes nvram
+[    0.522154] workstation kernel: simple-framebuffer simple-framebuffer.0: [drm] Registered 1 planes with drm panic
+[    0.522188] workstation kernel: [drm] Initialized simpledrm 1.0.0 for simple-framebuffer.0 on minor 0
+[    0.523743] workstation kernel: simple-framebuffer simple-framebuffer.0: [drm] fb0: simpledrmdrmfb frame buffer device
+[    0.689868] workstation kernel: evm: security.SMACK64TRANSMUTE
+[    0.693153] workstation kernel: RAS: Correctable Errors collector initialized.
+[    5.641557] workstation systemd[1]: multi-user.target: Found ordering cycle on mi50-vrmem1-watch.service/start
+[    5.641563] workstation systemd[1]: multi-user.target: Found dependency on mi50-guard.service/start
+[    5.641571] workstation systemd[1]: multi-user.target: Job mi50-vrmem1-watch.service/start deleted to break ordering cycle starting with multi-user.target/start
+[    5.665788] workstation systemd[1]: Listening on systemd-oomd.socket - Userspace Out-Of-Memory (OOM) Killer Socket.
+[    5.691480] workstation kernel: pstore: Using crash dump compression: deflate
+[   10.206981] workstation kernel: MCE: In-kernel MCE decoding enabled.
+[   10.220570] workstation kernel: amdgpu: Virtual CRAT table created for CPU
+[   10.220610] workstation kernel: amdgpu: Topology: Add CPU node
+[   10.220695] workstation kernel: amdgpu: Overdrive is enabled, please disable it before reporting any bugs unrelated to overdrive.
+[   10.220842] workstation kernel: amdgpu <pci-45>: enabling device (0000 -> 0003)
+[   10.220939] workstation kernel: amdgpu <pci-45>: initializing kernel modesetting (VEGA20 0x1002:0x66A0 0x1002:0x081E 0x00).
+[   10.220959] workstation kernel: amdgpu <pci-45>: register mmio base: 0xAFB00000
+[   10.220963] workstation kernel: amdgpu <pci-45>: register mmio size: 524288
+[   10.222304] workstation kernel: amdgpu <pci-45>: detected ip block number 0 <common_v2_0_0> (soc15_common)
+[   10.222310] workstation kernel: amdgpu <pci-45>: detected ip block number 1 <gmc_v9_0_0> (gmc_v9_0)
+[   10.222314] workstation kernel: amdgpu <pci-45>: detected ip block number 2 <ih_v4_2_0> (vega20_ih)
+[   10.222318] workstation kernel: amdgpu <pci-45>: detected ip block number 3 <psp_v11_0_0> (psp)
+[   10.222322] workstation kernel: amdgpu <pci-45>: detected ip block number 4 <smu_v1_0_0> (powerplay)
+[   10.222328] workstation kernel: amdgpu <pci-45>: detected ip block number 5 <dce_v1_0_0> (dm)
+[   10.222334] workstation kernel: amdgpu <pci-45>: detected ip block number 6 <gfx_v9_0_0> (gfx_v9_0)
+[   10.222338] workstation kernel: amdgpu <pci-45>: detected ip block number 7 <sdma_v4_0_0> (sdma_v4_0)
+[   10.222342] workstation kernel: amdgpu <pci-45>: detected ip block number 8 <uvd_v7_0_0> (uvd_v7_0)
+[   10.222345] workstation kernel: amdgpu <pci-45>: detected ip block number 9 <vce_v4_0_0> (vce_v4_0)
+[   10.226201] workstation kernel: amdgpu <pci-45>: Fetched VBIOS from platform
+[   10.226206] workstation kernel: amdgpu <pci-45>: [drm] ATOM BIOS: 113-D1640200-043
+[   10.228874] workstation kernel: [drm] [nvidia-drm] [GPU ID 0x00000900] Loading driver
+[   10.232881] workstation kernel: amdgpu <pci-45>: [drm] UVD(0) is enabled in VM mode
+[   10.232886] workstation kernel: amdgpu <pci-45>: [drm] UVD(1) is enabled in VM mode
+[   10.232889] workstation kernel: amdgpu <pci-45>: [drm] UVD(0) ENC is enabled in VM mode
+[   10.232892] workstation kernel: amdgpu <pci-45>: [drm] UVD(1) ENC is enabled in VM mode
+[   10.233989] workstation kernel: amdgpu <pci-45>: Found VCE firmware Version: 57.6 Binary ID: 4
+[   10.233996] workstation kernel: amdgpu <pci-45>: [drm] VCE enabled in VM mode
+[   10.234039] workstation kernel: amdgpu <pci-45>: Trusted Memory Zone (TMZ) feature not supported
+[   10.234058] workstation kernel: amdgpu <pci-45>: GPU posting now...
+[   10.234671] workstation kernel: amdgpu <pci-45>: MEM ECC is active.
+[   10.234677] workstation kernel: amdgpu <pci-45>: SRAM ECC is active.
+[   10.234700] workstation kernel: amdgpu <pci-45>: RAS INFO: ras initialized successfully, hardware ability[e7f7f] ras_mask[e7f7f]
+[   10.234715] workstation kernel: amdgpu <pci-45>: vm size is 2048 GB, 3 levels, block size is 11-bit, fragment size is 9-bit
+[   10.234754] workstation kernel: amdgpu <pci-45>: BAR 0 [mem 0x90000000-0x9fffffff 64bit pref]: releasing
+[   10.234760] workstation kernel: amdgpu <pci-45>: BAR 2 [mem 0xa0000000-0xa01fffff 64bit pref]: releasing
+[   10.234766] workstation kernel: pcieport <pci-44>: bridge window [mem 0x90000000-0xa01fffff 64bit pref]: releasing
+[   10.234772] workstation kernel: pcieport <pci-43>: bridge window [mem 0x90000000-0xa01fffff 64bit pref]: releasing
+[   10.234778] workstation kernel: pcieport <pci-40>: bridge window [mem 0x90000000-0xa01fffff 64bit pref]: releasing
+[   10.234790] workstation kernel: pcieport <pci-40>: bridge window [mem 0x48000000000-0x488001fffff 64bit pref]: assigned
+[   10.234801] workstation kernel: pcieport <pci-43>: bridge window [mem 0x48000000000-0x488001fffff 64bit pref]: assigned
+[   10.234807] workstation kernel: pcieport <pci-44>: bridge window [mem 0x48000000000-0x488001fffff 64bit pref]: assigned
+[   10.234812] workstation kernel: amdgpu <pci-45>: BAR 0 [mem 0x48000000000-0x487ffffffff 64bit pref]: assigned
+[   10.234829] workstation kernel: amdgpu <pci-45>: BAR 2 [mem 0x48800000000-0x488001fffff 64bit pref]: assigned
+[   10.234843] workstation kernel: pcieport <pci-40>: PCI bridge to [bus 43-45]
+[   10.234848] workstation kernel: pcieport <pci-40>:   bridge window [io  0x4000-0x4fff]
+[   10.234855] workstation kernel: pcieport <pci-40>:   bridge window [mem 0xafb00000-0xafcfffff]
+[   10.234861] workstation kernel: pcieport <pci-40>:   bridge window [mem 0x48000000000-0x488001fffff 64bit pref]
+[   10.234867] workstation kernel: pcieport <pci-43>: PCI bridge to [bus 44-45]
+[   10.234873] workstation kernel: pcieport <pci-43>:   bridge window [io  0x4000-0x4fff]
+[   10.234881] workstation kernel: pcieport <pci-43>:   bridge window [mem 0xafb00000-0xafbfffff]
+[   10.234888] workstation kernel: pcieport <pci-43>:   bridge window [mem 0x48000000000-0x488001fffff 64bit pref]
+[   10.234897] workstation kernel: pcieport <pci-44>: PCI bridge to [bus 45]
+[   10.234903] workstation kernel: pcieport <pci-44>:   bridge window [io  0x4000-0x4fff]
+[   10.234911] workstation kernel: pcieport <pci-44>:   bridge window [mem 0xafb00000-0xafbfffff]
+[   10.234918] workstation kernel: pcieport <pci-44>:   bridge window [mem 0x48000000000-0x488001fffff 64bit pref]
+[   10.234931] workstation kernel: amdgpu <pci-45>: VRAM: 32752M 0x0000008000000000 - 0x00000087FEFFFFFF (32752M used)
+[   10.234936] workstation kernel: amdgpu <pci-45>: GART: 512M 0x0000000000000000 - 0x000000001FFFFFFF
+[   10.234955] workstation kernel: amdgpu <pci-45>: [drm] Detected VRAM RAM=32752M, BAR=32768M
+[   10.234960] workstation kernel: amdgpu <pci-45>: [drm] RAM width 4096bits HBM
+[   10.235179] workstation kernel: amdgpu <pci-45>:  32752M of VRAM memory ready
+[   10.235186] workstation kernel: amdgpu <pci-45>:  32085M of GTT memory ready.
+[   10.235227] workstation kernel: amdgpu <pci-45>: [drm] GART: num cpu pages 131072, num gpu pages 131072
+[   10.235968] workstation kernel: amdgpu <pci-45>: memory partition mode query is not supported
+[   10.236127] workstation kernel: amdgpu <pci-45>: [drm] PCIE GART of 512M enabled.
+[   10.236133] workstation kernel: amdgpu <pci-45>: [drm] PTB located at 0x00000087FEF00000
+[   10.236833] workstation kernel: amdgpu: hwmgr_sw_init smu backed is vega20_smu
+[   10.241348] workstation kernel: amdgpu <pci-45>: [drm] Found UVD firmware ENC: 1.2 DEC: .43 Family ID: 19
+[   10.241419] workstation kernel: amdgpu <pci-45>: [drm] PSP loading UVD firmware
+[   10.245068] workstation kernel: amdgpu <pci-45>: [drm] PSP loading VCE firmware
+[   10.364625] workstation kernel: [drm] Initialized nvidia-drm 0.0.0 for <pci-09> on minor 2
+[   10.396404] workstation kernel: amdgpu <pci-45>: reserve 0x400000 from 0x87fe000000 for PSP TMR
+[   10.407621] workstation kernel: nvidia <pci-09>: [drm] fb1: nvidia-drmdrmfb frame buffer device
+[   10.484779] workstation kernel: amdgpu <pci-45>: memory partition mode query is not supported
+[   10.488877] workstation kernel: amdgpu <pci-45>: RAP: optional rap ta ucode is not available
+[   10.517310] workstation kernel: amdgpu <pci-45>: [drm] Display Core v3.2.369 initialized on DCE 12.1
+[   10.521285] workstation kernel: amdgpu <pci-45>: kiq ring mec 2 pipe 1 q 0
+[   10.563958] workstation kernel: amdgpu <pci-45>: [drm] UVD and UVD ENC initialized successfully.
+[   10.764645] workstation kernel: amdgpu <pci-45>: [drm] VCE initialized successfully.
+[   10.776688] workstation kernel: kfd kfd: Allocated 3969056 bytes on gart
+[   10.776727] workstation kernel: kfd kfd: Total number of KFD nodes to be created: 1
+[   10.777090] workstation kernel: amdgpu: Virtual CRAT table created for GPU
+[   10.777730] workstation kernel: amdgpu: Topology: Add GPU node [0x1002:0x66a0]
+[   10.777738] workstation kernel: kfd kfd: added device 1002:66a0
+[   10.777764] workstation kernel: amdgpu <pci-45>: SE 4, SH per SE 1, CU per SH 16, active_cu_number 60
+[   10.777773] workstation kernel: amdgpu <pci-45>: ring gfx uses VM inv eng 0 on hub 0
+[   10.777778] workstation kernel: amdgpu <pci-45>: ring comp_1.0.0 uses VM inv eng 1 on hub 0
+[   10.777783] workstation kernel: amdgpu <pci-45>: ring comp_1.1.0 uses VM inv eng 4 on hub 0
+[   10.777786] workstation kernel: amdgpu <pci-45>: ring comp_1.2.0 uses VM inv eng 5 on hub 0
+[   10.777790] workstation kernel: amdgpu <pci-45>: ring comp_1.3.0 uses VM inv eng 6 on hub 0
+[   10.777794] workstation kernel: amdgpu <pci-45>: ring comp_1.0.1 uses VM inv eng 7 on hub 0
+[   10.777799] workstation kernel: amdgpu <pci-45>: ring comp_1.1.1 uses VM inv eng 8 on hub 0
+[   10.777803] workstation kernel: amdgpu <pci-45>: ring comp_1.2.1 uses VM inv eng 9 on hub 0
+[   10.777807] workstation kernel: amdgpu <pci-45>: ring comp_1.3.1 uses VM inv eng 10 on hub 0
+[   10.777812] workstation kernel: amdgpu <pci-45>: ring kiq_0.2.1.0 uses VM inv eng 11 on hub 0
+[   10.777816] workstation kernel: amdgpu <pci-45>: ring sdma0 uses VM inv eng 0 on hub 8
+[   10.777820] workstation kernel: amdgpu <pci-45>: ring sdma0 shares VM invalidation engine 0 with ring page0 on hub 8
+[   10.777825] workstation kernel: amdgpu <pci-45>: ring page0 uses VM inv eng 1 on hub 8
+[   10.777829] workstation kernel: amdgpu <pci-45>: ring sdma1 uses VM inv eng 4 on hub 8
+[   10.777833] workstation kernel: amdgpu <pci-45>: ring sdma1 shares VM invalidation engine 4 with ring page1 on hub 8
+[   10.777838] workstation kernel: amdgpu <pci-45>: ring page1 uses VM inv eng 5 on hub 8
+[   10.777841] workstation kernel: amdgpu <pci-45>: ring uvd_0 uses VM inv eng 6 on hub 8
+[   10.777845] workstation kernel: amdgpu <pci-45>: ring uvd_enc_0.0 uses VM inv eng 7 on hub 8
+[   10.777850] workstation kernel: amdgpu <pci-45>: ring uvd_enc_0.1 uses VM inv eng 8 on hub 8
+[   10.777853] workstation kernel: amdgpu <pci-45>: ring uvd_1 uses VM inv eng 9 on hub 8
+[   10.777857] workstation kernel: amdgpu <pci-45>: ring uvd_enc_1.0 uses VM inv eng 10 on hub 8
+[   10.777861] workstation kernel: amdgpu <pci-45>: ring uvd_enc_1.1 uses VM inv eng 11 on hub 8
+[   10.777865] workstation kernel: amdgpu <pci-45>: ring vce0 uses VM inv eng 12 on hub 8
+[   10.777869] workstation kernel: amdgpu <pci-45>: ring vce1 uses VM inv eng 13 on hub 8
+[   10.777874] workstation kernel: amdgpu <pci-45>: ring vce2 uses VM inv eng 14 on hub 8
+[   10.977801] workstation kernel: amdgpu: HMM registered 32752MB device memory
+[   10.978677] workstation kernel: amdgpu: Detected AMDGPU DF Counters. # of Counters = 8.
+[   10.978723] workstation kernel: amdgpu: Detected AMDGPU 2 Perf Events.
+[   10.979134] workstation kernel: amdgpu <pci-45>: runtime pm is manually disabled
+[   10.979138] workstation kernel: amdgpu <pci-45>: Runtime PM not available
+[   10.982459] workstation kernel: amdgpu <pci-45>: [drm] Registered 6 planes with drm panic
+[   10.982468] workstation kernel: [drm] Initialized amdgpu 3.64.0 for <pci-45> on minor 1
+[   10.985481] workstation kernel: amdgpu <pci-45>: [drm] Cannot find any crtc or sizes
+[   10.986188] workstation kernel: amdgpu <pci-48>: initializing kernel modesetting (VEGA20 0x1002:0x66A0 0x1002:0x081E 0x00).
+[   10.986234] workstation kernel: amdgpu <pci-48>: register mmio base: 0xAF900000
+[   10.986237] workstation kernel: amdgpu <pci-48>: register mmio size: 524288
+[   10.987032] workstation kernel: amdgpu <pci-48>: detected ip block number 0 <common_v2_0_0> (soc15_common)
+[   10.987040] workstation kernel: amdgpu <pci-48>: detected ip block number 1 <gmc_v9_0_0> (gmc_v9_0)
+[   10.987046] workstation kernel: amdgpu <pci-48>: detected ip block number 2 <ih_v4_2_0> (vega20_ih)
+[   10.987053] workstation kernel: amdgpu <pci-48>: detected ip block number 3 <psp_v11_0_0> (psp)
+[   10.987059] workstation kernel: amdgpu <pci-48>: detected ip block number 4 <smu_v1_0_0> (powerplay)
+[   10.987066] workstation kernel: amdgpu <pci-48>: detected ip block number 5 <dce_v1_0_0> (dm)
+[   10.987072] workstation kernel: amdgpu <pci-48>: detected ip block number 6 <gfx_v9_0_0> (gfx_v9_0)
+[   10.987079] workstation kernel: amdgpu <pci-48>: detected ip block number 7 <sdma_v4_0_0> (sdma_v4_0)
+[   10.987084] workstation kernel: amdgpu <pci-48>: detected ip block number 8 <uvd_v7_0_0> (uvd_v7_0)
+[   10.987090] workstation kernel: amdgpu <pci-48>: detected ip block number 9 <vce_v4_0_0> (vce_v4_0)
+[   10.987138] workstation kernel: amdgpu <pci-48>: No more images in PCI ROM
+[   10.987168] workstation kernel: amdgpu <pci-48>: Fetched VBIOS from ROM BAR
+[   10.987174] workstation kernel: amdgpu <pci-48>: [drm] ATOM BIOS: 113-D1640200-043
+[   10.987863] workstation kernel: amdgpu <pci-48>: [drm] UVD(0) is enabled in VM mode
+[   10.987870] workstation kernel: amdgpu <pci-48>: [drm] UVD(1) is enabled in VM mode
+[   10.987873] workstation kernel: amdgpu <pci-48>: [drm] UVD(0) ENC is enabled in VM mode
+[   10.987876] workstation kernel: amdgpu <pci-48>: [drm] UVD(1) ENC is enabled in VM mode
+[   10.987978] workstation kernel: amdgpu <pci-48>: Found VCE firmware Version: 57.6 Binary ID: 4
+[   10.987984] workstation kernel: amdgpu <pci-48>: [drm] VCE enabled in VM mode
+[   11.006786] workstation kernel: amdgpu <pci-48>: vgaarb: deactivate vga console
+[   11.006797] workstation kernel: amdgpu <pci-48>: Trusted Memory Zone (TMZ) feature not supported
+[   11.006872] workstation kernel: amdgpu <pci-48>: MEM ECC is active.
+[   11.006876] workstation kernel: amdgpu <pci-48>: SRAM ECC is active.
+[   11.006899] workstation kernel: amdgpu <pci-48>: RAS INFO: ras initialized successfully, hardware ability[e7f7f] ras_mask[e7f7f]
+[   11.006914] workstation kernel: amdgpu <pci-48>: vm size is 2048 GB, 3 levels, block size is 11-bit, fragment size is 9-bit
+[   11.006954] workstation kernel: amdgpu <pci-48>: BAR 0 [mem 0x70000000-0x7fffffff 64bit pref]: releasing
+[   11.006962] workstation kernel: amdgpu <pci-48>: BAR 2 [mem 0x80000000-0x801fffff 64bit pref]: releasing
+[   11.006969] workstation kernel: pcieport <pci-47>: bridge window [mem 0x70000000-0x801fffff 64bit pref]: releasing
+[   11.006973] workstation kernel: pcieport <pci-46>: bridge window [mem 0x70000000-0x801fffff 64bit pref]: releasing
+[   11.006978] workstation kernel: pcieport <pci-40>: bridge window [mem 0x70000000-0x801fffff 64bit pref]: releasing
+[   11.006990] workstation kernel: pcieport <pci-40>: bridge window [mem 0x49000000000-0x498001fffff 64bit pref]: assigned
+[   11.007002] workstation kernel: pcieport <pci-46>: bridge window [mem 0x49000000000-0x498001fffff 64bit pref]: assigned
+[   11.007041] workstation kernel: pcieport <pci-47>: bridge window [mem 0x49000000000-0x498001fffff 64bit pref]: assigned
+[   11.007048] workstation kernel: amdgpu <pci-48>: BAR 0 [mem 0x49000000000-0x497ffffffff 64bit pref]: assigned
+[   11.007062] workstation kernel: amdgpu <pci-48>: BAR 2 [mem 0x49800000000-0x498001fffff 64bit pref]: assigned
+[   11.007076] workstation kernel: pcieport <pci-40>: PCI bridge to [bus 46-48]
+[   11.007081] workstation kernel: pcieport <pci-40>:   bridge window [io  0x3000-0x3fff]
+[   11.007088] workstation kernel: pcieport <pci-40>:   bridge window [mem 0xaf900000-0xafafffff]
+[   11.007095] workstation kernel: pcieport <pci-40>:   bridge window [mem 0x49000000000-0x498001fffff 64bit pref]
+[   11.007104] workstation kernel: pcieport <pci-46>: PCI bridge to [bus 47-48]
+[   11.007111] workstation kernel: pcieport <pci-46>:   bridge window [io  0x3000-0x3fff]
+[   11.007120] workstation kernel: pcieport <pci-46>:   bridge window [mem 0xaf900000-0xaf9fffff]
+[   11.007128] workstation kernel: pcieport <pci-46>:   bridge window [mem 0x49000000000-0x498001fffff 64bit pref]
+[   11.007137] workstation kernel: pcieport <pci-47>: PCI bridge to [bus 48]
+[   11.007142] workstation kernel: pcieport <pci-47>:   bridge window [io  0x3000-0x3fff]
+[   11.007149] workstation kernel: pcieport <pci-47>:   bridge window [mem 0xaf900000-0xaf9fffff]
+[   11.007156] workstation kernel: pcieport <pci-47>:   bridge window [mem 0x49000000000-0x498001fffff 64bit pref]
+[   11.007169] workstation kernel: amdgpu <pci-48>: VRAM: 32752M 0x0000008000000000 - 0x00000087FEFFFFFF (32752M used)
+[   11.007174] workstation kernel: amdgpu <pci-48>: GART: 512M 0x0000000000000000 - 0x000000001FFFFFFF
+[   11.007194] workstation kernel: amdgpu <pci-48>: [drm] Detected VRAM RAM=32752M, BAR=32768M
+[   11.007200] workstation kernel: amdgpu <pci-48>: [drm] RAM width 4096bits HBM
+[   11.007371] workstation kernel: amdgpu <pci-48>:  32752M of VRAM memory ready
+[   11.007377] workstation kernel: amdgpu <pci-48>:  32085M of GTT memory ready.
+[   11.007420] workstation kernel: amdgpu <pci-48>: [drm] GART: num cpu pages 131072, num gpu pages 131072
+[   11.007794] workstation kernel: amdgpu <pci-48>: memory partition mode query is not supported
+[   11.007940] workstation kernel: amdgpu <pci-48>: [drm] PCIE GART of 512M enabled.
+[   11.007945] workstation kernel: amdgpu <pci-48>: [drm] PTB located at 0x00000087FEF00000
+[   11.008722] workstation kernel: amdgpu: hwmgr_sw_init smu backed is vega20_smu
+[   11.010321] workstation kernel: amdgpu <pci-48>: [drm] Found UVD firmware ENC: 1.2 DEC: .43 Family ID: 19
+[   11.010373] workstation kernel: amdgpu <pci-48>: [drm] PSP loading UVD firmware
+[   11.012278] workstation kernel: amdgpu <pci-48>: [drm] PSP loading VCE firmware
+[   11.164818] workstation kernel: amdgpu <pci-48>: reserve 0x400000 from 0x87fe000000 for PSP TMR
+[   11.244216] workstation kernel: amdgpu <pci-48>: memory partition mode query is not supported
+[   11.248201] workstation kernel: amdgpu <pci-48>: RAP: optional rap ta ucode is not available
+[   11.276591] workstation kernel: amdgpu <pci-48>: [drm] Display Core v3.2.369 initialized on DCE 12.1
+[   11.294898] workstation kernel: amdgpu <pci-48>: kiq ring mec 2 pipe 1 q 0
+[   11.337526] workstation kernel: amdgpu <pci-48>: [drm] UVD and UVD ENC initialized successfully.
+[   11.538166] workstation kernel: amdgpu <pci-48>: [drm] VCE initialized successfully.
+[   11.543977] workstation kernel: kfd kfd: Allocated 3969056 bytes on gart
+[   11.544003] workstation kernel: kfd kfd: Total number of KFD nodes to be created: 1
+[   11.544231] workstation kernel: amdgpu: Virtual CRAT table created for GPU
+[   11.545148] workstation kernel: amdgpu: Topology: Add GPU node [0x1002:0x66a0]
+[   11.545153] workstation kernel: kfd kfd: added device 1002:66a0
+[   11.545172] workstation kernel: amdgpu <pci-48>: SE 4, SH per SE 1, CU per SH 16, active_cu_number 60
+[   11.545177] workstation kernel: amdgpu <pci-48>: ring gfx uses VM inv eng 0 on hub 0
+[   11.545181] workstation kernel: amdgpu <pci-48>: ring comp_1.0.0 uses VM inv eng 1 on hub 0
+[   11.545184] workstation kernel: amdgpu <pci-48>: ring comp_1.1.0 uses VM inv eng 4 on hub 0
+[   11.545188] workstation kernel: amdgpu <pci-48>: ring comp_1.2.0 uses VM inv eng 5 on hub 0
+[   11.545191] workstation kernel: amdgpu <pci-48>: ring comp_1.3.0 uses VM inv eng 6 on hub 0
+[   11.545194] workstation kernel: amdgpu <pci-48>: ring comp_1.0.1 uses VM inv eng 7 on hub 0
+[   11.545196] workstation kernel: amdgpu <pci-48>: ring comp_1.1.1 uses VM inv eng 8 on hub 0
+[   11.545199] workstation kernel: amdgpu <pci-48>: ring comp_1.2.1 uses VM inv eng 9 on hub 0
+[   11.545202] workstation kernel: amdgpu <pci-48>: ring comp_1.3.1 uses VM inv eng 10 on hub 0
+[   11.545205] workstation kernel: amdgpu <pci-48>: ring kiq_0.2.1.0 uses VM inv eng 11 on hub 0
+[   11.545208] workstation kernel: amdgpu <pci-48>: ring sdma0 uses VM inv eng 0 on hub 8
+[   11.545210] workstation kernel: amdgpu <pci-48>: ring sdma0 shares VM invalidation engine 0 with ring page0 on hub 8
+[   11.545213] workstation kernel: amdgpu <pci-48>: ring page0 uses VM inv eng 1 on hub 8
+[   11.545216] workstation kernel: amdgpu <pci-48>: ring sdma1 uses VM inv eng 4 on hub 8
+[   11.545219] workstation kernel: amdgpu <pci-48>: ring sdma1 shares VM invalidation engine 4 with ring page1 on hub 8
+[   11.545222] workstation kernel: amdgpu <pci-48>: ring page1 uses VM inv eng 5 on hub 8
+[   11.545224] workstation kernel: amdgpu <pci-48>: ring uvd_0 uses VM inv eng 6 on hub 8
+[   11.545227] workstation kernel: amdgpu <pci-48>: ring uvd_enc_0.0 uses VM inv eng 7 on hub 8
+[   11.545230] workstation kernel: amdgpu <pci-48>: ring uvd_enc_0.1 uses VM inv eng 8 on hub 8
+[   11.545232] workstation kernel: amdgpu <pci-48>: ring uvd_1 uses VM inv eng 9 on hub 8
+[   11.545235] workstation kernel: amdgpu <pci-48>: ring uvd_enc_1.0 uses VM inv eng 10 on hub 8
+[   11.545238] workstation kernel: amdgpu <pci-48>: ring uvd_enc_1.1 uses VM inv eng 11 on hub 8
+[   11.545240] workstation kernel: amdgpu <pci-48>: ring vce0 uses VM inv eng 12 on hub 8
+[   11.545243] workstation kernel: amdgpu <pci-48>: ring vce1 uses VM inv eng 13 on hub 8
+[   11.545246] workstation kernel: amdgpu <pci-48>: ring vce2 uses VM inv eng 14 on hub 8
+[   11.711530] workstation kernel: amdgpu: HMM registered 32752MB device memory
+[   11.713053] workstation kernel: amdgpu: Detected AMDGPU DF Counters. # of Counters = 8.
+[   11.713102] workstation kernel: amdgpu: Detected AMDGPU 2 Perf Events.
+[   11.713493] workstation kernel: amdgpu <pci-48>: runtime pm is manually disabled
+[   11.713504] workstation kernel: amdgpu <pci-48>: Runtime PM not available
+[   11.715734] workstation kernel: amdgpu <pci-48>: [drm] Registered 6 planes with drm panic
+[   11.715740] workstation kernel: [drm] Initialized amdgpu 3.64.0 for <pci-48> on minor 3
+[   11.721720] workstation kernel: amdgpu <pci-48>: [drm] Cannot find any crtc or sizes
+[   23.441292] workstation kernel: amdgpu: Failed to map VA 0x748fdc6e0000 in vm. ret -22
+[   23.441302] workstation kernel: amdgpu: Failed to map bo to gpuvm
+[   23.441308] workstation kernel: amdgpu <pci-45>: Failed to map peer:<pci-45> mem_domain:2
+[   24.656190] workstation kernel: amdgpu: Failed to map VA 0x7c4447880000 in vm. ret -22
+[   24.656198] workstation kernel: amdgpu: Failed to map bo to gpuvm
+[   24.656202] workstation kernel: amdgpu <pci-45>: Failed to map peer:<pci-45> mem_domain:2
+[   25.886240] workstation kernel: amdgpu: Failed to map VA 0x7fc240ba0000 in vm. ret -22
+[   25.886249] workstation kernel: amdgpu: Failed to map bo to gpuvm
+[   25.886253] workstation kernel: amdgpu <pci-45>: Failed to map peer:<pci-45> mem_domain:2
+[   27.092572] workstation kernel: amdgpu: Failed to map VA 0x762f123c0000 in vm. ret -22
+[   27.092581] workstation kernel: amdgpu: Failed to map bo to gpuvm
+[   27.092584] workstation kernel: amdgpu <pci-45>: Failed to map peer:<pci-45> mem_domain:2
+[   28.315191] workstation kernel: amdgpu: Failed to map VA 0x747a2a4a0000 in vm. ret -22
+[   28.315199] workstation kernel: amdgpu: Failed to map bo to gpuvm
+[   28.315203] workstation kernel: amdgpu <pci-45>: Failed to map peer:<pci-45> mem_domain:2
+[   29.532196] workstation kernel: amdgpu: Failed to map VA 0x716d9ed80000 in vm. ret -22
+[   29.532205] workstation kernel: amdgpu: Failed to map bo to gpuvm
+[   29.532209] workstation kernel: amdgpu <pci-45>: Failed to map peer:<pci-45> mem_domain:2
+[  167.639311] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:8 vmid:8 pasid:216)
+[  167.639324] workstation kernel: amdgpu <pci-45>:  Process qwen4exp_runner pid 8157 thread qwen4exp_runner pid 8157
+[  167.639328] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x0000001f45847000 from IH client 0x1b (UTCL2)
+[  167.639337] workstation kernel: amdgpu <pci-45>: VM_L2_PROTECTION_FAULT_STATUS:0x00800810
+[  167.639340] workstation kernel: amdgpu <pci-45>:          Faulty UTCL2 client ID: CPF (0x4)
+[  167.639344] workstation kernel: amdgpu <pci-45>:          MORE_FAULTS: 0x0
+[  167.639347] workstation kernel: amdgpu <pci-45>:          WALKER_ERROR: 0x0
+[  167.639349] workstation kernel: amdgpu <pci-45>:          PERMISSION_FAULTS: 0x1
+[  167.639352] workstation kernel: amdgpu <pci-45>:          MAPPING_ERROR: 0x0
+[  167.639355] workstation kernel: amdgpu <pci-45>:          RW: 0x0
+[  167.755199] workstation kernel: amdgpu <pci-45>: 1 correctable hardware errors detected in pcie_bif block
+[  169.041547] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:8 vmid:8 pasid:218)
+[  169.041560] workstation kernel: amdgpu <pci-45>:  Process qwen4exp_runner pid 8161 thread qwen4exp_runner pid 8161
+[  169.041565] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x0000001f45847000 from IH client 0x1b (UTCL2)
+[  169.041574] workstation kernel: amdgpu <pci-45>: VM_L2_PROTECTION_FAULT_STATUS:0x00800810
+[  169.041577] workstation kernel: amdgpu <pci-45>:          Faulty UTCL2 client ID: CPF (0x4)
+[  169.041581] workstation kernel: amdgpu <pci-45>:          MORE_FAULTS: 0x0
+[  169.041584] workstation kernel: amdgpu <pci-45>:          WALKER_ERROR: 0x0
+[  169.041587] workstation kernel: amdgpu <pci-45>:          PERMISSION_FAULTS: 0x1
+[  169.041590] workstation kernel: amdgpu <pci-45>:          MAPPING_ERROR: 0x0
+[  169.041592] workstation kernel: amdgpu <pci-45>:          RW: 0x0
+[  184.162969] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:8 vmid:8 pasid:220)
+[  184.162981] workstation kernel: amdgpu <pci-45>:  Process qwen4exp_runner pid 8200 thread qwen4exp_runner pid 8200
+[  184.162986] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x0000001f45847000 from IH client 0x1b (UTCL2)
+[  195.929782] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:153 vmid:7 pasid:162)
+[  195.929794] workstation kernel: amdgpu <pci-45>:  Process hex pid 6513 thread hex pid 6513
+[  195.929799] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000080000005d000 from IH client 0x1b (UTCL2)
+[  195.929807] workstation kernel: amdgpu <pci-45>: VM_L2_PROTECTION_FAULT_STATUS:0x00800811
+[  195.929810] workstation kernel: amdgpu <pci-45>:          Faulty UTCL2 client ID: CPF (0x4)
+[  195.929813] workstation kernel: amdgpu <pci-45>:          MORE_FAULTS: 0x1
+[  195.929816] workstation kernel: amdgpu <pci-45>:          WALKER_ERROR: 0x0
+[  195.929819] workstation kernel: amdgpu <pci-45>:          PERMISSION_FAULTS: 0x1
+[  195.929822] workstation kernel: amdgpu <pci-45>:          MAPPING_ERROR: 0x0
+[  195.929825] workstation kernel: amdgpu <pci-45>:          RW: 0x0
+[  195.929828] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:153 vmid:7 pasid:162)
+[  195.929832] workstation kernel: amdgpu <pci-45>:  Process hex pid 6513 thread hex pid 6513
+[  195.929836] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000080000005d000 from IH client 0x1b (UTCL2)
+[  195.929842] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:153 vmid:7 pasid:162)
+[  195.929846] workstation kernel: amdgpu <pci-45>:  Process hex pid 6513 thread hex pid 6513
+[  195.929850] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000080000005d000 from IH client 0x1b (UTCL2)
+[  195.929856] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:153 vmid:7 pasid:162)
+[  195.929860] workstation kernel: amdgpu <pci-45>:  Process hex pid 6513 thread hex pid 6513
+[  195.929863] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000080000005d000 from IH client 0x1b (UTCL2)
+[  195.929869] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:153 vmid:7 pasid:162)
+[  195.929873] workstation kernel: amdgpu <pci-45>:  Process hex pid 6513 thread hex pid 6513
+[  195.929877] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000080000005d000 from IH client 0x1b (UTCL2)
+[  195.929883] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:153 vmid:7 pasid:162)
+[  195.929887] workstation kernel: amdgpu <pci-45>:  Process hex pid 6513 thread hex pid 6513
+[  195.929890] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000080000005d000 from IH client 0x1b (UTCL2)
+[  195.929896] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:153 vmid:7 pasid:162)
+[  195.929900] workstation kernel: amdgpu <pci-45>:  Process hex pid 6513 thread hex pid 6513
+[  195.929904] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000080000005d000 from IH client 0x1b (UTCL2)
+[  195.929910] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:153 vmid:7 pasid:162)
+[  195.929914] workstation kernel: amdgpu <pci-45>:  Process hex pid 6513 thread hex pid 6513
+[  195.929917] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000080000005d000 from IH client 0x1b (UTCL2)
+[  195.929924] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:153 vmid:7 pasid:162)
+[  195.929928] workstation kernel: amdgpu <pci-45>:  Process hex pid 6513 thread hex pid 6513
+[  195.929931] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000080000005d000 from IH client 0x1b (UTCL2)
+[  195.929938] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:153 vmid:7 pasid:162)
+[  195.929942] workstation kernel: amdgpu <pci-45>:  Process hex pid 6513 thread hex pid 6513
+[  195.929946] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000080000005d000 from IH client 0x1b (UTCL2)
+[  197.992694] workstation kernel: amdgpu <pci-45>: Dumping IP State
+[  197.995925] workstation kernel: amdgpu <pci-45>: Dumping IP State Completed
+[  197.996011] workstation kernel: amdgpu <pci-45>: [drm] AMDGPU device coredump file has been created
+[  197.996014] workstation kernel: amdgpu <pci-45>: [drm] Check your /sys/class/drm/card1/device/devcoredump/data
+[  197.996017] workstation kernel: amdgpu <pci-45>: ring gfx timeout, signaled seq=1, emitted seq=3
+[  197.996023] workstation kernel: amdgpu <pci-45>:  Process hex pid 6513 thread hex pid 6513
+[  197.996027] workstation kernel: amdgpu <pci-45>: Starting gfx ring reset
+[  197.996068] workstation kernel: amdgpu <pci-45>: Ring gfx reset succeeded
+[  197.996072] workstation kernel: amdgpu <pci-45>: [drm] device wedged, but recovered through reset
+[  372.164923] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:8 vmid:8 pasid:230)
+[  372.164935] workstation kernel: amdgpu <pci-45>:  Process qwen4exp_runner pid 8893 thread qwen4exp_runner pid 8893
+[  372.164941] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x0000001f454e7000 from IH client 0x1b (UTCL2)
+[  372.164952] workstation kernel: amdgpu <pci-45>: VM_L2_PROTECTION_FAULT_STATUS:0x00800810
+[  372.164956] workstation kernel: amdgpu <pci-45>:          Faulty UTCL2 client ID: CPF (0x4)
+[  372.164961] workstation kernel: amdgpu <pci-45>:          MORE_FAULTS: 0x0
+[  372.164965] workstation kernel: amdgpu <pci-45>:          WALKER_ERROR: 0x0
+[  372.164970] workstation kernel: amdgpu <pci-45>:          PERMISSION_FAULTS: 0x1
+[  372.164973] workstation kernel: amdgpu <pci-45>:          MAPPING_ERROR: 0x0
+[  372.164977] workstation kernel: amdgpu <pci-45>:          RW: 0x0
+[  373.518034] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:8 vmid:8 pasid:232)
+[  373.518046] workstation kernel: amdgpu <pci-45>:  Process qwen4exp_runner pid 8897 thread qwen4exp_runner pid 8897
+[  373.518051] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x0000001f45847000 from IH client 0x1b (UTCL2)
+[  373.518060] workstation kernel: amdgpu <pci-45>: VM_L2_PROTECTION_FAULT_STATUS:0x00800810
+[  373.518063] workstation kernel: amdgpu <pci-45>:          Faulty UTCL2 client ID: CPF (0x4)
+[  373.518066] workstation kernel: amdgpu <pci-45>:          MORE_FAULTS: 0x0
+[  373.518069] workstation kernel: amdgpu <pci-45>:          WALKER_ERROR: 0x0
+[  373.518072] workstation kernel: amdgpu <pci-45>:          PERMISSION_FAULTS: 0x1
+[  373.518075] workstation kernel: amdgpu <pci-45>:          MAPPING_ERROR: 0x0
+[  373.518078] workstation kernel: amdgpu <pci-45>:          RW: 0x0
+[  581.151752] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:8 vmid:8 pasid:234)
+[  581.151766] workstation kernel: amdgpu <pci-45>:  Process qwen4exp_runner pid 8963 thread qwen4exp_runner pid 8963
+[  581.151771] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x0000001f454e7000 from IH client 0x1b (UTCL2)
+[  581.151781] workstation kernel: amdgpu <pci-45>: VM_L2_PROTECTION_FAULT_STATUS:0x00800810
+[  581.151785] workstation kernel: amdgpu <pci-45>:          Faulty UTCL2 client ID: CPF (0x4)
+[  581.151789] workstation kernel: amdgpu <pci-45>:          MORE_FAULTS: 0x0
+[  581.151793] workstation kernel: amdgpu <pci-45>:          WALKER_ERROR: 0x0
+[  581.151797] workstation kernel: amdgpu <pci-45>:          PERMISSION_FAULTS: 0x1
+[  581.151800] workstation kernel: amdgpu <pci-45>:          MAPPING_ERROR: 0x0
+[  581.151804] workstation kernel: amdgpu <pci-45>:          RW: 0x0
+[  698.003340] workstation kernel: RIP: 0010:amdgpu_vm_ptes_update+0x18b/0xab0 [amdgpu]
+[  698.003760] workstation kernel:  amdgpu_vm_update_range+0x295/0x940 [amdgpu]
+[  698.004088] workstation kernel:  svm_range_map_to_gpu+0x140/0x400 [amdgpu]
+[  698.004474] workstation kernel:  svm_range_map_to_gpus+0x156/0x3b0 [amdgpu]
+[  698.004851] workstation kernel:  svm_range_validate_and_map+0x918/0xa70 [amdgpu]
+[  698.005229] workstation kernel:  svm_range_set_attr+0x450/0x8c0 [amdgpu]
+[  698.005609] workstation kernel:  svm_ioctl+0x62/0x80 [amdgpu]
+[  698.005959] workstation kernel:  kfd_ioctl_svm+0x5e/0xe0 [amdgpu]
+[  698.006300] workstation kernel:  kfd_ioctl+0x532/0x680 [amdgpu]
+[  698.006666] workstation kernel:  ? __pfx_kfd_ioctl_svm+0x10/0x10 [amdgpu]
+[  698.904579] workstation kernel: RIP: 0010:amdgpu_vm_ptes_update+0x18b/0xab0 [amdgpu]
+[ 1362.347361] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:8 vmid:8 pasid:252)
+[ 1362.347373] workstation kernel: amdgpu <pci-45>:  Process mi50_kfd_bench pid 11832 thread mi50_kfd_bench pid 11832
+[ 1362.347377] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x00000012114e7000 from IH client 0x1b (UTCL2)
+[ 1362.347386] workstation kernel: amdgpu <pci-45>: VM_L2_PROTECTION_FAULT_STATUS:0x00800810
+[ 1362.347389] workstation kernel: amdgpu <pci-45>:          Faulty UTCL2 client ID: CPF (0x4)
+[ 1362.347392] workstation kernel: amdgpu <pci-45>:          MORE_FAULTS: 0x0
+[ 1362.347395] workstation kernel: amdgpu <pci-45>:          WALKER_ERROR: 0x0
+[ 1362.347398] workstation kernel: amdgpu <pci-45>:          PERMISSION_FAULTS: 0x1
+[ 1362.347401] workstation kernel: amdgpu <pci-45>:          MAPPING_ERROR: 0x0
+[ 1362.347404] workstation kernel: amdgpu <pci-45>:          RW: 0x0
+[ 1521.056208] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:8 vmid:8 pasid:254)
+[ 1521.056220] workstation kernel: amdgpu <pci-45>:  Process qwen4exp_runner pid 11904 thread qwen4exp_runner pid 11904
+[ 1521.056224] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x0000001f45847000 from IH client 0x1b (UTCL2)
+[ 1521.056234] workstation kernel: amdgpu <pci-45>: VM_L2_PROTECTION_FAULT_STATUS:0x00800810
+[ 1521.056237] workstation kernel: amdgpu <pci-45>:          Faulty UTCL2 client ID: CPF (0x4)
+[ 1521.056241] workstation kernel: amdgpu <pci-45>:          MORE_FAULTS: 0x0
+[ 1521.056244] workstation kernel: amdgpu <pci-45>:          WALKER_ERROR: 0x0
+[ 1521.056247] workstation kernel: amdgpu <pci-45>:          PERMISSION_FAULTS: 0x1
+[ 1521.056250] workstation kernel: amdgpu <pci-45>:          MAPPING_ERROR: 0x0
+[ 1521.056252] workstation kernel: amdgpu <pci-45>:          RW: 0x0
+[ 1633.138563] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:24 vmid:8 pasid:256)
+[ 1633.138574] workstation kernel: amdgpu <pci-45>:  Process hbm2_arena_soak pid 12491 thread hbm2_arena_soak pid 12491
+[ 1633.138578] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000001ffffbf0000 from IH client 0x1b (UTCL2)
+[ 1633.138587] workstation kernel: amdgpu <pci-45>: VM_L2_PROTECTION_FAULT_STATUS:0x00801231
+[ 1633.138590] workstation kernel: amdgpu <pci-45>:          Faulty UTCL2 client ID: SQC (inst) (0x9)
+[ 1633.138593] workstation kernel: amdgpu <pci-45>:          MORE_FAULTS: 0x1
+[ 1633.138596] workstation kernel: amdgpu <pci-45>:          WALKER_ERROR: 0x0
+[ 1633.138599] workstation kernel: amdgpu <pci-45>:          PERMISSION_FAULTS: 0x3
+[ 1633.138601] workstation kernel: amdgpu <pci-45>:          MAPPING_ERROR: 0x0
+[ 1633.138604] workstation kernel: amdgpu <pci-45>:          RW: 0x0
+[ 1633.138611] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:24 vmid:8 pasid:256)
+[ 1633.138615] workstation kernel: amdgpu <pci-45>:  Process hbm2_arena_soak pid 12491 thread hbm2_arena_soak pid 12491
+[ 1633.138618] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000001ffffbf0000 from IH client 0x1b (UTCL2)
+[ 1633.138625] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:24 vmid:8 pasid:256)
+[ 1633.138629] workstation kernel: amdgpu <pci-45>:  Process hbm2_arena_soak pid 12491 thread hbm2_arena_soak pid 12491
+[ 1633.138632] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000001ffffbf0000 from IH client 0x1b (UTCL2)
+[ 1633.138639] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:24 vmid:8 pasid:256)
+[ 1633.138643] workstation kernel: amdgpu <pci-45>:  Process hbm2_arena_soak pid 12491 thread hbm2_arena_soak pid 12491
+[ 1633.138646] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000001ffffbf0000 from IH client 0x1b (UTCL2)
+[ 1633.138652] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:24 vmid:8 pasid:256)
+[ 1633.138656] workstation kernel: amdgpu <pci-45>:  Process hbm2_arena_soak pid 12491 thread hbm2_arena_soak pid 12491
+[ 1633.138659] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000001ffffbf0000 from IH client 0x1b (UTCL2)
+[ 1633.138666] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:24 vmid:8 pasid:256)
+[ 1633.138669] workstation kernel: amdgpu <pci-45>:  Process hbm2_arena_soak pid 12491 thread hbm2_arena_soak pid 12491
+[ 1633.138672] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000001ffffbf0000 from IH client 0x1b (UTCL2)
+[ 1633.138679] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:24 vmid:8 pasid:256)
+[ 1633.138682] workstation kernel: amdgpu <pci-45>:  Process hbm2_arena_soak pid 12491 thread hbm2_arena_soak pid 12491
+[ 1633.138685] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000001ffffbf0000 from IH client 0x1b (UTCL2)
+[ 1633.138692] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:24 vmid:8 pasid:256)
+[ 1633.138696] workstation kernel: amdgpu <pci-45>:  Process hbm2_arena_soak pid 12491 thread hbm2_arena_soak pid 12491
+[ 1633.138699] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000001ffffbf0000 from IH client 0x1b (UTCL2)
+[ 1633.138706] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:24 vmid:8 pasid:256)
+[ 1633.138709] workstation kernel: amdgpu <pci-45>:  Process hbm2_arena_soak pid 12491 thread hbm2_arena_soak pid 12491
+[ 1633.138712] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000001ffffbf0000 from IH client 0x1b (UTCL2)
+[ 1633.138720] workstation kernel: amdgpu <pci-45>: [gfxhub0] no-retry page fault (src_id:0 ring:24 vmid:8 pasid:256)
+[ 1633.138723] workstation kernel: amdgpu <pci-45>:  Process hbm2_arena_soak pid 12491 thread hbm2_arena_soak pid 12491
+[ 1633.138727] workstation kernel: amdgpu <pci-45>:   in page starting at address 0x000001ffffbf0000 from IH client 0x1b (UTCL2)
+[ 1637.138765] workstation kernel: amdgpu <pci-45>: Queue preemption failed for queue with doorbell_id: 80004000
+[ 1637.138968] workstation kernel: amdgpu <pci-45>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 0, simd_id 3, cu_id 7, err_type 2
+[ 1637.138974] workstation kernel: amdgpu <pci-45>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 0, simd_id 1, cu_id 7, err_type 2
+[ 1637.138979] workstation kernel: amdgpu <pci-45>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 0, simd_id 2, cu_id 10, err_type 2
+[ 1637.138984] workstation kernel: amdgpu <pci-45>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 0, simd_id 0, cu_id 10, err_type 2
+[ 1637.138989] workstation kernel: amdgpu <pci-45>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 0, simd_id 1, cu_id 15, err_type 2
+[ 1637.138993] workstation kernel: amdgpu <pci-45>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 0, simd_id 0, cu_id 15, err_type 2
+[ 1637.138998] workstation kernel: amdgpu <pci-45>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 0, simd_id 2, cu_id 15, err_type 2
+[ 1637.139003] workstation kernel: amdgpu <pci-45>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 1, simd_id 2, cu_id 15, err_type 2
+[ 1637.139015] workstation kernel: amdgpu <pci-45>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 0, simd_id 3, cu_id 15, err_type 2
+[ 1637.139019] workstation kernel: amdgpu <pci-45>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 1, simd_id 0, cu_id 15, err_type 2
+[ 1637.139122] workstation kernel: amdgpu <pci-45>: GPU reset begin!. Source:  4
+[ 1637.140053] workstation kernel: amdgpu <pci-45>: Dumping IP State
+[ 1637.143302] workstation kernel: amdgpu <pci-45>: Dumping IP State Completed
+[ 1637.186285] workstation kernel: amdgpu <pci-45>: psp gfx command UNLOAD_TA(0x2) failed and response status is (0x117)
+[ 1637.229067] workstation kernel: amdgpu <pci-45>: BACO reset

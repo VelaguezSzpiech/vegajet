@@ -1,0 +1,84 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "M5N_GROUP": 4,
+        "STRIP": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/pup2/v000.hsaco",
+      "compile_ms": 1496.1,
+      "vgpr": 47,
+      "lds": 3456,
+      "text": 4324,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "M5N_GROUP": 4,
+        "STRIP": 2
+      },
+      "ok": false,
+      "compile_ms": 1435.9,
+      "error": "vj_m5n_compact_up                              48   60   3456   20   6328    0     0     0  FAIL(scratch=20,vgpr_spill=4)"
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "M5N_GROUP": 4,
+        "STRIP": 3
+      },
+      "ok": false,
+      "compile_ms": 1429.8,
+      "error": "vj_m5n_compact_up                              48   60   3456   32   8212    0     0     0  FAIL(scratch=32,vgpr_spill=7)"
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "M5N_GROUP": 8,
+        "STRIP": 1
+      },
+      "ok": false,
+      "compile_ms": 1413.8,
+      "error": "vj_m5n_compact_up                              48   64   6912   12   6208    0     0     0  FAIL(scratch=12,vgpr_spill=2)"
+    },
+    {
+      "id": "v004",
+      "macros": {
+        "M5N_GROUP": 8,
+        "STRIP": 2
+      },
+      "ok": false,
+      "compile_ms": 1588.6,
+      "error": "vj_m5n_compact_up                              48   64   6912   40   9680    0     0     0  FAIL(scratch=40,vgpr_spill=9)"
+    },
+    {
+      "id": "v005",
+      "macros": {
+        "M5N_GROUP": 8,
+        "STRIP": 3
+      },
+      "ok": false,
+      "compile_ms": 1535.2,
+      "error": "vj_m5n_compact_up                              48   64   6912   48  12892    0     0     0  FAIL(scratch=48,vgpr_spill=11)"
+    }
+  ],
+  "survivors": [
+    {
+      "id": "v000",
+      "macros": {
+        "M5N_GROUP": 4,
+        "STRIP": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/pup2/v000.hsaco",
+      "compile_ms": 1496.1,
+      "vgpr": 47,
+      "lds": 3456,
+      "text": 4324,
+      "x4_per_wait": 0.0
+    }
+  ]
+}

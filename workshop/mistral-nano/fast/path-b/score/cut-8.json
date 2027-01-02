@@ -1,0 +1,33 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "/srv/dev-bulk/builds/m5n/fast/path-b/score/bscore_probe",
+  "8",
+  "both",
+  "sim",
+  "/srv/dev-bulk/builds/m5n/fast/production/q8/long20_vj_m5n_r30_7.co",
+  "pack/current.co",
+  "128",
+  "64"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "vj_m5n_block_score@16": {
+   "runs": 2,
+   "us": 6.723
+  },
+  "vj_m5n_packed_score@6": {
+   "runs": 1,
+   "us": 6.691
+  },
+  "vj_m5n_packed_score@16": {
+   "runs": 1,
+   "us": 3.969
+  }
+ }
+}

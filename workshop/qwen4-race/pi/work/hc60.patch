@@ -1,0 +1,51 @@
+--- a/ops/kernels/q4/vj_q4_hc_ple.hip
++++ b/ops/kernels/q4/vj_q4_hc_ple.hip
+@@ -246,10 +246,10 @@
+ // Reuse a Q8 weight tile for TM rows: four streams in parallel, four waves per stream. The
+ // 32-column tile is also the output quantization group. Row offsets vary
+ // within each wave, so include them in voffset (no scalar waterfall).
+-template<uint32_t TM, bool RawFirst = false, bool Overlap = false, bool Quartet = false, bool PairLoads = false, bool FullEight = false>
++template<uint32_t TM, bool RawFirst = false, bool Overlap = false, bool Quartet = false, bool PairLoads = false, bool FullEight = false, bool LaneRows = false>
+ __device__ __forceinline__ void hc_up_streams(const HcUpMixKA& a) {
+     __shared__ uint4 q[TM][16];
+-    __shared__ float d[TM][8], gates[TM][4][32];
++    __shared__ float d[TM][8], gates[TM][4][LaneRows ? 34 : 32];
+     const uint32_t first = FullEight ? 0u : blockIdx.y * TM;
+     const uint32_t t = threadIdx.x, s = t >> 8, j = (t >> 3) & 31u, g = t & 7u;
+     const uint32_t col = blockIdx.x * 32u + j;
+@@ -293,7 +293,23 @@
+         const int32_t dot = dot16_q8_i32(w0, q[u][2*g]) + dot16_q8_i32(w1, q[u][2*g+1]);
+         return vjred::sum8_dpp((f16_bits_to_f32(scale) * d[u][g]) * float(dot));
+     };
+-    if constexpr (FullEight) {
++    if constexpr (LaneRows) {
++        // Transpose the eight gate reductions: lane g keeps row g. Same
++        // xor-1/2/4 tree, one sigmoid and LDS write instead of eight.
++        // Row stride 136 floats shifts the bank by eight for each row.
++        static_assert(FullEight && TM == 8);
++        float dot[8];
++#pragma unroll
++        for (uint32_t u = 0; u < 8; ++u) {
++            const int32_t v = dot16_q8_i32(w0, q[u][2*g]) + dot16_q8_i32(w1, q[u][2*g+1]);
++            dot[u] = (f16_bits_to_f32(scale) * d[u][g]) * float(v);
++            Q4_SCHED_BARRIER();
++        }
++        vjred::step<1,8,1>(dot,g);
++        vjred::step<2,8,2>(dot,g);
++        vjred::step<4,8,4>(dot,g);
++        gates[g][s][j] = sigmoid_dev(dot[0]);
++    } else if constexpr (FullEight) {
+         // A complete check has no tail. Use literal LDS row offsets and
+         // consume gates in pairs to bound the live activation footprint.
+         static_assert(TM == 8);
+@@ -389,6 +405,10 @@
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_gate_first_m4(const HcUpMixKA a) { hc_up_streams<4, true, true>(a); }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_raw_first_m4(const HcUpMixKA a) { hc_up_streams<4, true>(a); }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_up_mix_m4_q8(const HcUpMixKA a) { hc_up_streams<4>(a); }
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_lanes8(HcUpMixKA a) {
++    a.M = 8;
++    hc_up_streams<8, true, false, false, false, true, true>(a);
++}
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_full8(HcUpMixKA a) {
+     a.M = 8;
+     hc_up_streams<8, true, false, false, false, true>(a);

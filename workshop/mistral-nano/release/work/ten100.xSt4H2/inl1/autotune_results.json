@@ -1,0 +1,14 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "MULTI": 1
+      },
+      "ok": false,
+      "compile_ms": 1189.1,
+      "error": "failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -O3 -fuse-cuid=none -I /srv/dev-bulk/vj-ds41-swarm/repo -I /srv/dev-bulk/vj-ds41-swarm/repo/ops/kernels -I /srv/dev-bulk/vj-ds41-swarm/repo/include -DMULTI=1 -DUP=1 -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_WIDE30 -DM5N_TEN -o \"/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inl1/v000.bundle\" -x hip /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/inline.hip"
+    }
+  ],
+  "survivors": []
+}

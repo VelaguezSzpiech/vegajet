@@ -1,0 +1,10 @@
+#!/bin/bash
+set -euo pipefail
+out=/srv/dev-bulk/builds/m5n/fast/$1
+test $(df --output=avail -B1 / | tail -1) -gt 10737418240
+test $(df --output=avail -B1 /srv/dev-bulk | tail -1) -gt 5905580032
+mkdir "$out"
+export JOBS=2 M5N_PACKED=1 M5N_FUSED_ROWS=1 M5N_MATCH_N32BANK=1 M5N_STACKED_SELECT=1 M5N_PACKED_SCORE=1 M5N_FULL_CHUNK=1 M5N_INT8_ROWS=${2:-0}
+TMPDIR="$out" tools/m5n/build_engine.sh "$out" > "$out/build.log" 2>&1
+cd "$out"
+sha256sum vj_m5n_engine long20_*.co >SHA256SUMS

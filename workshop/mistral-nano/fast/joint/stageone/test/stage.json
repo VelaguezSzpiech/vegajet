@@ -1,0 +1,107 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "./probe",
+  "sim"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "vj_m5n_stage1_lanes_large [1]@8": {
+   "runs": 154,
+   "us": 24.967
+  },
+  "vj_m5n_stage1_lanes_large [2]@16": {
+   "runs": 14,
+   "us": 4.382
+  },
+  "vj_m5n_stage1_lanes_large [2]@32": {
+   "runs": 15,
+   "us": 4.426
+  },
+  "vj_m5n_stage1_lanes_large [2]@48": {
+   "runs": 14,
+   "us": 4.403
+  },
+  "vj_m5n_stage1_lanes_large [2]@64": {
+   "runs": 15,
+   "us": 4.546
+  },
+  "vj_m5n_stage1_lanes_large [2]@80": {
+   "runs": 14,
+   "us": 4.568
+  },
+  "vj_m5n_stage1_lanes_large [2]@96": {
+   "runs": 15,
+   "us": 4.814
+  },
+  "vj_m5n_stage1_lanes_large [2]@112": {
+   "runs": 15,
+   "us": 4.956
+  },
+  "vj_m5n_stage1_lanes_large [2]@128": {
+   "runs": 15,
+   "us": 5.024
+  },
+  "vj_m5n_stage1_lanes_large [2]@144": {
+   "runs": 15,
+   "us": 5.038
+  },
+  "vj_m5n_stage1_lanes_large [2]@160": {
+   "runs": 15,
+   "us": 5.126
+  },
+  "vj_m5n_stage1_lanes_large [2]@176": {
+   "runs": 15,
+   "us": 5.159
+  },
+  "vj_m5n_stage1_lanes_large [2]@192": {
+   "runs": 16,
+   "us": 5.393
+  },
+  "vj_m5n_stage1_lanes_large [2]@208": {
+   "runs": 18,
+   "us": 5.45
+  },
+  "vj_m5n_stage1_lanes_large [1]@16": {
+   "runs": 14,
+   "us": 17.113
+  },
+  "vj_m5n_stage1_lanes_large [1]@32": {
+   "runs": 8,
+   "us": 12.412
+  },
+  "vj_m5n_stage1_lanes_large [1]@80": {
+   "runs": 4,
+   "us": 11.377
+  },
+  "vj_m5n_stage1_lanes_large [1]@24": {
+   "runs": 6,
+   "us": 14.263
+  },
+  "vj_m5n_stage1_lanes_large [1]@56": {
+   "runs": 2,
+   "us": 11.725
+  },
+  "vj_m5n_stage1_lanes_large [1]@40": {
+   "runs": 3,
+   "us": 17.393
+  },
+  "vj_m5n_stage1_lanes_large [1]@48": {
+   "runs": 3,
+   "us": 16.492
+  },
+  "vj_m5n_stage1_lanes_large [1]@64": {
+   "runs": 1,
+   "us": 10.354
+  },
+  "vj_m5n_stage1_lanes_large [1]@72": {
+   "runs": 1,
+   "us": 10.37
+  }
+ }
+}

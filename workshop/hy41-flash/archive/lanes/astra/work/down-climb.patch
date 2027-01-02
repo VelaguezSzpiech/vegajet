@@ -1,0 +1,172 @@
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index ec06f0ec..45303142 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1765,6 +1765,40 @@ vj_hy41_down_sl_18 tiled
+ vj_hy41_down_sl384_23 tiled
+ vj_hy41_down_sl384_21 tiled
+ vj_hy41_down_sl384_18 tiled
++# CPU-only paired expert down screening; same register cap as the base build.
++vj_hy41_dp192_23 tiled
++vj_hy41_dp192_21 tiled
++vj_hy41_dp192_18 tiled
++vj_hy41_dp96_23 tiled
++vj_hy41_dp96_21 tiled
++vj_hy41_dp96_18 tiled
++vj_hy41_dp768_w_23 tiled
++vj_hy41_dp768_w_21 tiled
++vj_hy41_dp768_w_18 tiled
++vj_hy41_dp192_w_23 tiled
++vj_hy41_dp192_w_21 tiled
++vj_hy41_dp192_w_18 tiled
++vj_hy41_dp768_s_23 tiled
++vj_hy41_dp768_s_21 tiled
++vj_hy41_dp768_s_18 tiled
++vj_hy41_dp192_s_23 tiled
++vj_hy41_dp192_s_21 tiled
++vj_hy41_dp192_s_18 tiled
++vj_hy41_dp768_23 tiled
++vj_hy41_dp768_21 tiled
++vj_hy41_dp768_18 tiled
++vj_hy41_dp384_23 tiled
++vj_hy41_dp384_21 tiled
++vj_hy41_dp384_18 tiled
++vj_hy41_dp768_l_23 tiled
++vj_hy41_dp768_l_21 tiled
++vj_hy41_dp768_l_18 tiled
++vj_hy41_dp768_a_23 tiled
++vj_hy41_dp768_a_21 tiled
++vj_hy41_dp768_a_18 tiled
++vj_hy41_dp768_la_23 tiled
++vj_hy41_dp768_la_21 tiled
++vj_hy41_dp768_la_18 tiled
+ # 1-read-per-weight k-row attention Q/K/norm for k = 2..4 rows (ops/kernels/vj_hy41_rmq.hip)
+ vj_hy41_rmq_k2 stream
+ vj_hy41_rmq_k3 stream
+diff --git a/ops/kernels/vj_hy41_down_sl.hip b/ops/kernels/vj_hy41_down_sl.hip
+index adf8ac97..d623f47a 100644
+--- a/ops/kernels/vj_hy41_down_sl.hip
++++ b/ops/kernels/vj_hy41_down_sl.hip
+@@ -24,8 +24,8 @@ using namespace vegajet::hy41;
+ using namespace vegajet::hy41::simd;
+ 
+ constexpr uint32_t kGroups = VJ_SL_G;
+-static_assert(kGroups == 768u || kGroups == 384u);
+-constexpr uint32_t kWaves = (kGroups == 768u) ? 2u : 4u;
++static_assert(kGroups == 768u || kGroups == 384u || kGroups == 192u || kGroups == 96u);
++constexpr uint32_t kWaves = 1536u / kGroups;
+ constexpr uint32_t kLanes = 64u * kWaves;
+ constexpr uint32_t F = VJ_HY_FMT, kTile = down_sl_tile(F);
+ constexpr uint32_t kWords = F == 23u ? 256u : F == 21u ? 1024u : 512u;
+@@ -54,7 +54,12 @@ constexpr Tab make_tab() {
+     return r;
+ }
+ alignas(16) __constant__ constexpr Tab kTab = make_tab();
+-struct alignas(16) Shared { uint32_t tab[kWords]; };
++struct alignas(16) Shared {
++    uint32_t tab[kWords >= kLanes ? kWords : kLanes];
++#ifdef VJ_SL_SEPARATE
++    float exchange[kLanes];
++#endif
++};
+ 
+ #ifdef HY41_EMU
+ template <class T> using C = const T*;
+@@ -84,7 +89,11 @@ __device__ __forceinline__ uint32_t ld4_new(Buf r, uint32_t v, uint32_t s) { ret
+ __device__ __forceinline__ uint32_t ld2(Buf r, uint32_t v, uint32_t s) { asm("" : "+s"(s)); return uint16_t(__builtin_amdgcn_raw_buffer_load_b16(r, v, s, 0)); }
+ __device__ __forceinline__ void stored() { asm volatile("s_waitcnt vmcnt(0)" ::: "memory"); }
+ __device__ __forceinline__ void lds_barrier() { asm volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier" ::: "memory"); }
++#ifdef VJ_SL_WINNER
++__device__ __forceinline__ uint32_t count(G<uint32_t> p) { return __hip_atomic_fetch_add((uint32_t*)p, 1u, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT); }
++#else
+ __device__ __forceinline__ uint32_t count(G<uint32_t> p) { return __hip_atomic_fetch_add((uint32_t*)p, 1u, __ATOMIC_ACQ_REL, __HIP_MEMORY_SCOPE_AGENT); }
++#endif
+ __device__ __forceinline__ uint32_t bfi(uint32_t m, uint32_t a, uint32_t b) { uint32_t o; asm("v_bfi_b32 %0, %1, %2, %3" : "=v"(o) : "s"(m), "v"(a), "v"(b)); return o; }
+ __device__ __forceinline__ void dot2s(uint32_t w, uint32_t xh, uint32_t xr, float& h, float& r) {
+     asm("v_dot2_f32_f16 %0, %1, %2, %0" : "+v"(h) : "v"(w), "s"(xh));
+@@ -194,7 +203,13 @@ __device__ __forceinline__ bool comes_last(uint64_t counter, uint32_t lane, uint
+     uint32_t last = 0u;
+     if (lane == 0u) {
+         const auto n = gp<uint32_t>(counter);
+-        if (count(n) == all - 1u) { *n = 0u; last = 1u; }
++        if (count(n) == all - 1u) {
++#if defined(VJ_SL_WINNER) && !defined(HY41_EMU)
++            // Every preceding increment is a release in this RMW sequence.
++            __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
++#endif
++            *n = 0u; last = 1u;
++        }
+     }
+     return uni(last) != 0u;
+ }
+@@ -207,11 +222,24 @@ __device__ __forceinline__ void run_down_sl(const DownSlArgs& k, uint32_t group,
+ #endif
+     if (uni((kabi ^ kDownSlAbi) | (group >= kGroups ? 1u : 0u)) != 0u) return;
+ 
++#ifdef VJ_SL_STRIPS
++    // A permutation only. In round-robin placement groups 60 apart access
++    // neighbouring tiles of roughly the same expert, sharing scalar lines.
++    static_assert(kGroups == 768u || kGroups == 192u);
++    const uint32_t flat = (group % 12u) * (kGroups / 12u) + group / 12u;
++    group = uni((flat % 24u) * (kGroups / 24u) + flat / 24u);
++#endif
+     const uint32_t lane = tid & 63u, v4 = lane * 4u;
+     const uint32_t wave = uni(tid >> 6);
+-    const uint32_t place = uni(group & 15u);
++    constexpr uint32_t fan = kGroups / 24u;
++    const uint32_t place = kGroups <= 192u ? uni((group % fan) * (kWaves / 4u) + wave / 4u) : uni(group & 15u);
+     uint32_t blk, w_in_blk, tile;
+-    if constexpr (kGroups == 768u) {
++    if constexpr (kGroups <= 192u) {
++        blk = (wave >> 1u) & 1u;
++        w_in_blk = wave & 1u;
++        tile = (group / fan) + (group % fan) * (24u / fan);
++        tile -= tile >= 24u ? 24u : 0u;
++    } else if constexpr (kGroups == 768u) {
+         blk = uni((group >> 4) & 1u);
+         w_in_blk = wave;
+         tile = (group >> 5) + (place & 7u) * 3u + blk * 12u;
+@@ -231,6 +259,9 @@ __device__ __forceinline__ void run_down_sl(const DownSlArgs& k, uint32_t group,
+     const u32x8 rest_all = load_s8(qa + 512u);
+     u32x16 xh_cur = load_s16(qa + 0u);
+     u32x16 xr_cur = load_s16(qa + 256u);
++#ifdef VJ_SL_EARLY
++    BAR();
++#endif
+ 
+     const Buf w = buf(kw + uint64_t(e) * kstride + uint64_t(blk * kDownSlTiles + tile) * kTile, kTile);
+     const uint32_t g0 = uni(w_in_blk * 4u);
+@@ -279,9 +310,32 @@ UNR     for (uint32_t kk = 0; kk < 16u; ++kk) xh_a[kk] = xh_cur[kk], xr_a[kk] =
+     }
+     float block = s2[1] + s2[0];
+ 
++#ifdef VJ_SL_SEPARATE
++    // No wave writes the lookup table after setup. One group barrier still
++    // separates exchange stores from the reducing wave's reads.
++    float* over = m.exchange;
++#else
+     lds_barrier();
+     float* over = reinterpret_cast<float*>(m.tab);
+-    if constexpr (kGroups == 768u) {
++#endif
++    if constexpr (kGroups <= 192u) {
++        if (wave != 0u) over[tid] = block;
++        lds_barrier();
++        if (wave != 0u) return;
++        float b[kWaves / 2u];
++UNR     for (uint32_t j = 0; j < kWaves / 2u; ++j)
++            b[j] = over[lane + (2u*j+1u)*64u] + (j ? over[lane + 2u*j*64u] : block);
++        float sum = ((b[0]+b[1])+b[2])+b[3];
++        if constexpr (kGroups == 96u) sum = (((b[4]+b[5])+b[6])+b[7]) + sum;
++        gp<float>(k.part)[(tile * fan + group % fan)*64u + lane] = sum;
++        if (!comes_last(k.sync + tile * kDownSlSyncStride, lane, fan)) return;
++        const Buf p = buf(k.part + uint64_t(tile) * fan * 256u, fan * 256u);
++        float x[fan];
++UNR     for (uint32_t j = 0; j < fan; ++j) x[j] = flt(ld4_new(p, v4 + j*256u, 0u));
++        if constexpr (fan == 8u)
++            gp<float>(k.out)[tile*64u + lane] = ((x[7]+x[6])+(x[5]+x[4])) + ((x[3]+x[2])+(x[1]+x[0]));
++        else gp<float>(k.out)[tile*64u + lane] = (x[3]+x[2])+(x[1]+x[0]);
++    } else if constexpr (kGroups == 768u) {
+         if (wave == 1u) over[lane] = block;
+         lds_barrier();
+         if (wave != 0u) return;

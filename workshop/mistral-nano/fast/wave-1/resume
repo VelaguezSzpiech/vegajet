@@ -1,0 +1,10 @@
+set -eu
+src=$P
+out=$B/candidate-q8
+export TMPDIR="$out" VJ_ALLOW_GPU=0 M5N_PACKED=1 M5N_FUSED_ROWS=1 M5N_MATCH_N32BANK=1 M5N_STACKED_SELECT=1 M5N_PACKED_SCORE=1 M5N_FULL_CHUNK=1 M5N_INT8_ROWS=0
+rocm=/srv/dev/opt/therock-7.12
+long_flag="-DM5N_LONG_SWARM -DM5N_TEN -DM5N_WIDE30 -DM5N_RADIX -DM5N_PACKED -DM5N_LOAD_SSE2 -DM5N_FAST_ARENA -DM5N_WAVE_SPLIT"
+. <(sed -n '/^    # Match the expert nibble permutation/,$p' "$P/tools/m5n/build_engine.sh" | sed '1i if true; then')
+cd "$out"
+sha256sum vj_m5n_engine long20_*.co >SHA256SUMS
+sha256sum -c --quiet SHA256SUMS

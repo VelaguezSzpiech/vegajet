@@ -1,0 +1,15 @@
+set -eu
+D=/srv/dev/opt/therock-7.12
+P=/srv/dev/projects/m5n-fast
+B=/srv/dev-bulk/builds/m5n/fast
+export P B PATH="$D/lib/llvm/bin:$PATH" VJ_ALLOW_GPU=0 TMPDIR="$PWD/tmp"
+printf 'once_strip4=640\n' >tmp/abi
+for i in "${@:-4 8 12}";do
+ for m in $i;do
+  bash "$B/verified-build" "tile m$m" "$D/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$P" -I"$P/ops/kernels/m5n" -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DM5N_LONG_SWARM -DONCE_M=$m -x hip tile.hip -o tmp/$m.bundle
+  bash "$B/verified-build" "tile extract m$m" clang-offload-bundler --type=o --unbundle --input=tmp/$m.bundle --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output=tmp/$m.co
+  llvm-objdump -d --mcpu=gfx906 tmp/$m.co >tmp/$m.isa
+  python3 -B "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src tile.hip --kernarg-map tmp/abi --require-abi-set tmp/$m.co
+  /opt/rocm/llvm/bin/llvm-readelf -SW tmp/$m.co |grep "\.text "
+ done
+done

@@ -1,0 +1,1 @@
+{"kernels": [{"name": "vj_m5n_quant", "max_vgpr": 64, "max_text_bytes": 16384, "block_size": 64, "max_scratch_bytes": 0, "max_vgpr_spill_count": 0, "max_sgpr_spill_count": 0}]}

@@ -1,0 +1,2 @@
+pairbase max_logit 0 mae 0.0 max_prob 0 top1 640 KLD 0.0 peak 0.0 large 0 teacher PASS
+triplebase max_logit 0 mae 0.0 max_prob 0 top1 640 KLD 0.0 peak 0.0 large 0 teacher PASS

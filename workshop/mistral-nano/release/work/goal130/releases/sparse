@@ -1,0 +1,21 @@
+set -eu
+cd "$W/releases"
+export TMPDIR="$PWD" JOBS=2 M5N_PACKED=1 M5N_FUSED_ROWS=1 M5N_STACKED_SELECT=1 M5N_MATCH_N32BANK=1 M5N_PACKED_SCORE=1 M5N_FULL_CHUNK=1
+for name in n32sparse n32sparse-i8;do
+ bank=n32select;export M5N_INT8_ROWS=0
+ if [ "$name" = n32sparse-i8 ];then bank=n32turbo;export M5N_INT8_ROWS=1;fi
+ out="$B/../$name"
+ mkdir -m 700 "$out"
+ "$T/build_engine.sh" "$out" >"$name.log" 2>&1 || { tail -n8 "$name.log";exit 1; }
+ (
+  cd "$out"
+  grep -v 'vj_m5n_engine' "../$bank/SHA256SUMS" |sha256sum --quiet -c -
+  cmp long20_vj_m5n_stacked_select.co "$W/index/shared16.co"
+  cmp long20_vj_m5n_packed_score_coarse.co "$W/index2/s2k64.co"
+  cmp long20_vj_m5n_packed_score_fine.co "$W/index2/s1k128.co"
+  cmp long20_vj_m5n_full_chunk.co "$W/att/l2f2h3.co"
+  sha256sum vj_m5n_engine long20_*.co >SHA256SUMS
+  sha256sum --quiet -c SHA256SUMS
+  wc -l SHA256SUMS
+ )
+done

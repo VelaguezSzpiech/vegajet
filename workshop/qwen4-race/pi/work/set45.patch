@@ -1,0 +1,89 @@
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -26,5 +26,5 @@
+ struct KernelSet {
+     vjhsa::Kernel hc_down_tile1, hc_down_tile8, hc_down_tile4, gemv_m1_q8, gemv_m1_q8_4w, gemv_m4_q8_4w, gemv_m1_q4, gemv_m4_q8, gemv_m8_q8, gemv_m16_q8, out16_pair, gemv_m4_q4;
+-    vjhsa::Kernel out1_full, out1_tile, set1_tile, set16_pair, gemv_set_m1_q8, gemv_set_m1_q4, gemv_set_m4_q8, gemv_set_m8_q8, gemv_set_m16_q8, gemv_set_m4_q4;
++    vjhsa::Kernel out1_full, out1_tile, set1_tile, set1_eight, set16_pair, gemv_set_m1_q8, gemv_set_m1_q4, gemv_set_m4_q8, gemv_set_m8_q8, gemv_set_m16_q8, gemv_set_m4_q4;
+     vjhsa::Kernel hc_down_quad4, norm_q8, hc_down_epi, hc_up_streams, hc_up_mix_q8, hc_up_mix_q4, hc_up_mix_m4_q8, hc_up_mix_m4_q4, hc_up_mix_m8_q8, hc_up_mix_m8_q4, hc_combine;
+     vjhsa::Kernel ple_gate, ple_conv, mtp_add_streams, lm_head_q8, lm_head_q4, lm_head_m4_q8, lm_head_m4_q4, lm_head_m8_q8, lm_head_m8_q4, argmax_final, allreduce;
+@@ -72,4 +72,5 @@
+         out1_tile = L("vj_q4_gemv", "vj_q4_out1_tile");
+         set1_tile = L("vj_q4_gemv", "vj_q4_set1_tile");
++        set1_eight = L("vj_q4_gemv", "vj_q4_set1_eight");
+         gemv_set_m1_q8 = L("vj_q4_gemv", "vj_q4_gemv_set_m1_q8");
+         gemv_set_m1_q4 = L("vj_q4_gemv", "vj_q4_gemv_set_m1_q4");
+@@ -612,4 +613,9 @@
+         if (one_row(M, kMultiSet)) {
+             static const bool tile = std::getenv("VJ_Q4_SET1_TILE");  // off: 381 -> 470 us per token, and the exchange waits 250 us longer
++            static const bool eight = !std::getenv("VJ_Q4_OLD_SET_GROUPS");
++            if (eight && !tile && one_per_wave && cols == 2048u) {
++                R.q.dispatch(R.k.set1_eight, ka, barrier, (total_wg + 1u) / 2u, 1, 1, 512);
++                return;
++            }
+             const auto& q8 = tile && one_per_wave && cols == 2048u ? R.k.set1_tile : R.k.gemv_set_m1_q8;
+             R.q.dispatch(is_q4 ? R.k.gemv_set_m1_q4 : q8, ka, barrier, total_wg, 1, 1, 256);
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -147,4 +147,14 @@
+             }
+             assert(!std::memcmp(one.data(), set1.data(), one.size() * sizeof(float)));
++            if (k == 2048u) {
++                // Boundary in the middle of a group; also test an odd group count.
++                for (uint32_t count : {1u, 2u}) {
++                    set.n_segs = count;
++                    auto* out = set1.data() + (m-1u)*ys;
++                    std::fill_n(out, ys, .5f);
++                    emu::launch((set.seg[count-1].wg_end+1u)/2u, 1, 1, 512, [&] { vj_q4_set1_eight(set); });
++                    assert(!std::memcmp(one.data()+(m-1u)*ys, out, (count == 1 ? 11u : ys)*sizeof(float)));
++                }
++            }
+         }
+     }
+--- a/ops/kernels/q4/vj_q4_gemv.hip
++++ b/ops/kernels/q4/vj_q4_gemv.hip
+@@ -462,5 +462,5 @@
+ }  // namespace
+ 
+-template<bool Redirect = false>
++template<bool Redirect = false, bool Eight = false>
+ __device__ __forceinline__ void q8_direct(const void*, const void*, const int8_t*, const float*,
+                                            float*, uint32_t, uint32_t, uint32_t, uint32_t);
+@@ -811,10 +811,11 @@
+ // Decode: one output per wave. Issue the two weight and activation
+ // stripes together, without staging x through a workgroup barrier.
+-template<bool Redirect>
++template<bool Redirect, bool Eight>
+ __device__ __forceinline__ void q8_direct(const void* wq, const void* wd,
+         const int8_t* xq, const float* xd, float* y, uint32_t rows,
+         uint32_t cols, uint32_t flags, uint32_t wg) {
+     const uint32_t lane = threadIdx.x & 63u;
+-    const uint32_t r = 4u * wg + Q4_UNIFORM(threadIdx.x >> 6);
++    const uint32_t wave = Q4_UNIFORM(threadIdx.x >> 6);
++    const uint32_t r = 4u * wg + (Eight ? wave & 3u : wave);
+     if (r >= rows) return;
+     const Srd w = make_srd(wq, rows * cols), d = make_srd(wd, rows * (cols >> 4));
+@@ -908,4 +909,23 @@
+ 
+ // Merged sibling-projection entry points (read kernarg via constant AS4 pointer to avoid scratch copy!)
++// Two independent four-wave groups per dispatch group. A boundary can
++// fall between the halves, so choose the descriptor per wave. No LDS.
++#ifdef Q4_EMU
++inline void vj_q4_set1_eight(const GemvSetKA& args) {
++    const auto* a = &args;
++#else
++extern "C" __global__ __launch_bounds__(512) void vj_q4_set1_eight(const GemvSetKA) {
++    const auto* a = (const __attribute__((address_space(4))) GemvSetKA*)__builtin_amdgcn_kernarg_segment_ptr();
++#endif
++    const uint32_t bx = blockIdx.x * 2u + Q4_UNIFORM(threadIdx.x >> 8);
++    uint32_t s = 0u, first = 0u;
++    while (s + 1u < a->n_segs && bx >= a->seg[s].wg_end) first = a->seg[s++].wg_end;
++    const GemvSeg seg = a->seg[s];
++    if (bx >= seg.wg_end) return;
++    q8_direct<false, true>(VJ_GLOBAL_PTR(const void, seg.wq), VJ_GLOBAL_PTR(const void, seg.wd),
++              VJ_GLOBAL_PTR(const int8_t, a->xq), VJ_GLOBAL_PTR(const float, a->xd),
++              VJ_GLOBAL_PTR(float, seg.y), seg.rows, 2048u, seg.flags, bx - first);
++}
++
+ #ifdef Q4_EMU
+ inline void vj_q4_gemv_set_m1_q8(const GemvSetKA& args) {

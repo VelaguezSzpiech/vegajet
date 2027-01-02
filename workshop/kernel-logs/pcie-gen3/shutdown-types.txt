@@ -1,0 +1,48 @@
+===== boot -9
+2026-11-22T02:05:16+01:00 workstation pkexec[7416]: pam_unix(polkit-1:session): session opened for user root(uid=0) by user(uid=1000)
+2026-11-22T02:05:16+01:00 workstation pkexec[7416]: user: Executing command [USER=root] [TTY=unknown] [CWD=$HOME] [COMMAND=/usr/lib/update-notifier/package-system-locked]
+2026-11-22T12:29:15+01:00 workstation pkexec[93938]: pam_unix(polkit-1:session): session opened for user root(uid=0) by user(uid=1000)
+2026-11-22T12:29:15+01:00 workstation pkexec[93938]: user: Executing command [USER=root] [TTY=unknown] [CWD=$HOME] [COMMAND=/usr/lib/update-notifier/package-system-locked]
+2026-11-22T19:33:44+01:00 workstation systemd-logind[1540]: The system will reboot now!
+2026-11-22T19:33:44+01:00 workstation systemd-logind[1540]: System is rebooting.
+2026-11-22T19:33:51+01:00 workstation systemd[1]: Requested transaction contradicts existing jobs: Transaction for bluetooth.service/start is destructive (reboot.target has 'start' job queued, but 'stop' is included in transaction).
+2026-11-22T19:33:51+01:00 workstation dbus-daemon[1475]: [system] Activation via systemd failed for unit 'dbus-org.bluez.service': Transaction for bluetooth.service/start is destructive (reboot.target has 'start' job queued, but 'stop' is included in transaction).
+===== boot -8
+2026-11-22T19:36:16+01:00 workstation pkexec[7974]: pam_unix(polkit-1:session): session opened for user root(uid=0) by user(uid=1000)
+2026-11-22T19:36:16+01:00 workstation pkexec[7974]: user: Executing command [USER=root] [TTY=unknown] [CWD=$HOME] [COMMAND=/usr/lib/update-notifier/package-system-locked]
+===== boot -7
+2026-11-22T20:16:18+01:00 workstation pkexec[7571]: pam_unix(polkit-1:session): session opened for user root(uid=0) by user(uid=1000)
+2026-11-22T20:16:18+01:00 workstation pkexec[7571]: user: Executing command [USER=root] [TTY=unknown] [CWD=$HOME] [COMMAND=/usr/lib/update-notifier/package-system-locked]
+===== boot -6
+2026-11-22T20:53:15+01:00 workstation pkexec[7125]: pam_unix(polkit-1:session): session opened for user root(uid=0) by user(uid=1000)
+2026-11-22T20:53:15+01:00 workstation pkexec[7125]: user: Executing command [USER=root] [TTY=unknown] [CWD=$HOME] [COMMAND=/usr/lib/update-notifier/package-system-locked]
+===== boot -5
+2026-11-22T21:05:19+01:00 workstation pkexec[7532]: pam_unix(polkit-1:session): session opened for user root(uid=0) by user(uid=1000)
+2026-11-22T21:05:19+01:00 workstation pkexec[7532]: user: Executing command [USER=root] [TTY=unknown] [CWD=$HOME] [COMMAND=/usr/lib/update-notifier/package-system-locked]
+2026-11-22T21:12:43+01:00 workstation systemd-logind[1593]: The system will reboot now!
+2026-11-22T21:12:43+01:00 workstation systemd-logind[1593]: System is rebooting.
+2026-11-22T21:12:46+01:00 workstation systemd[1]: Reached target reboot.target - System Reboot.
+2026-11-22T21:12:46+01:00 workstation systemd-shutdown[1]: Syncing filesystems and block devices.
+2026-11-22T21:12:46+01:00 workstation systemd-shutdown[1]: Sending SIGTERM to remaining processes...
+===== boot -4
+2026-11-22T21:14:53+01:00 workstation pkexec[7669]: pam_unix(polkit-1:session): session opened for user root(uid=0) by user(uid=1000)
+2026-11-22T21:14:53+01:00 workstation pkexec[7669]: user: Executing command [USER=root] [TTY=unknown] [CWD=$HOME] [COMMAND=/usr/lib/update-notifier/package-system-locked]
+===== boot -3
+===== boot -2
+2026-11-23T14:01:42+01:00 workstation pkexec[7193]: pam_unix(polkit-1:session): session opened for user root(uid=0) by user(uid=1000)
+2026-11-23T14:01:42+01:00 workstation pkexec[7193]: user: Executing command [USER=root] [TTY=unknown] [CWD=$HOME] [COMMAND=/usr/lib/update-notifier/package-system-locked]
+2026-11-23T14:19:41+01:00 workstation pkexec[11913]: pam_unix(polkit-1:session): session opened for user root(uid=0) by user(uid=1000)
+2026-11-23T14:19:41+01:00 workstation pkexec[11913]: user: Executing command [USER=root] [TTY=unknown] [CWD=$HOME] [COMMAND=/usr/lib/update-notifier/package-system-locked]
+2026-11-23T19:14:51+01:00 workstation systemd-logind[1592]: The system will reboot now!
+2026-11-23T19:14:51+01:00 workstation systemd-logind[1592]: System is rebooting.
+2026-11-23T19:14:59+01:00 workstation systemd[1]: Reached target reboot.target - System Reboot.
+2026-11-23T19:14:59+01:00 workstation systemd-shutdown[1]: Syncing filesystems and block devices.
+===== boot -1
+2026-11-23T19:22:38+01:00 workstation pkexec[7600]: pam_unix(polkit-1:session): session opened for user root(uid=0) by user(uid=1000)
+2026-11-23T19:22:38+01:00 workstation pkexec[7600]: user: Executing command [USER=root] [TTY=unknown] [CWD=$HOME] [COMMAND=/usr/lib/update-notifier/package-system-locked]
+2026-11-23T19:39:16+01:00 workstation pkexec[20939]: pam_unix(polkit-1:session): session opened for user root(uid=0) by user(uid=1000)
+2026-11-23T19:39:16+01:00 workstation pkexec[20939]: user: Executing command [USER=root] [TTY=unknown] [CWD=$HOME] [COMMAND=/usr/lib/update-notifier/package-system-locked]
+2026-11-23T19:39:19+01:00 workstation systemd-logind[1573]: The system will reboot now!
+2026-11-23T19:39:19+01:00 workstation systemd-logind[1573]: System is rebooting.
+2026-11-23T19:39:24+01:00 workstation systemd[1]: Reached target reboot.target - System Reboot.
+2026-11-23T19:39:24+01:00 workstation systemd-shutdown[1]: Syncing filesystems and block devices.

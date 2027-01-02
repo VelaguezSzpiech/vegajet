@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -eu
+export P=/srv/dev/projects/m5n-fast
+export B=/srv/dev-bulk/builds/m5n/fast
+cd "$B/agents/bcep"
+t=/srv/dev/opt/therock-7.12
+export TMPDIR="$PWD/tmp" VJ_ALLOW_GPU=0
+bash "$B/verified-build" bcep-probe \
+  "$t/bin/hipcc" --offload-arch=gfx906 -O3 -std=c++20 -Wall -Wextra \
+  -I"$P" -I"$P/ops/kernels/m5n" \
+  probe.cpp -o probe

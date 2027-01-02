@@ -1,0 +1,341 @@
+From b07d5d0435f6023617f65f5296c1abccdaf11129 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Thu, 24 Dec 2026 22:42:16 +0100
+Subject: [PATCH] VJ_FLOW_OPT bit 13: collapse the four streams on card 0 (off
+ by default)
+
+New kernel vj_ds41_iq1m_collapse_m6 (one launch, four 16-byte loads, one
+16-byte store). The end of the step then waits once instead of three times,
+and the DSpark taps copy one row instead of four. Expression and order are the
+host's, built without fused multiply-add.
+
+CPU: test_iq_collapse_m6 (coverage, bounds, bit-equal for 1..6 rows).
+Not measured on the cards yet (runs op16b, op1200b).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cmake/hsaco_manifest.cmake               |  1 +
+ core/ds41_iq1m_flow_m6.hpp               |  1 +
+ core/ds41_iq1m_kfd_backend.cpp           |  3 ++
+ core/ds41_iq1m_kfd_backend.hpp           |  2 +
+ core/ds41_iq1m_prefill_engine.hpp        | 11 ++++--
+ core/ds41_iq1m_prefill_flow_m6.hpp       | 47 ++++++++++++++++++++++--
+ ops/kernels/hsaco_gates.txt              |  1 +
+ ops/kernels/vj_ds41_iq1m_collapse_m6.hip | 32 ++++++++++++++++
+ ops/kernels/vj_ds41_iq1m_collapse_m6.hpp | 27 ++++++++++++++
+ tests/test_iq_collapse_m6.cpp            | 34 +++++++++++++++++
+ 10 files changed, 153 insertions(+), 6 deletions(-)
+ create mode 100644 ops/kernels/vj_ds41_iq1m_collapse_m6.hip
+ create mode 100644 ops/kernels/vj_ds41_iq1m_collapse_m6.hpp
+ create mode 100644 tests/test_iq_collapse_m6.cpp
+
+diff --git a/cmake/hsaco_manifest.cmake b/cmake/hsaco_manifest.cmake
+index 66315fd4..da7ed0a1 100644
+--- a/cmake/hsaco_manifest.cmake
++++ b/cmake/hsaco_manifest.cmake
+@@ -754,6 +754,7 @@ vj_hsaco_register(NAME vj_ds41_iq1m_post_hc_m6 SRC ops/kernels/vj_ds41_iq1m_post
+ vj_hsaco_register(NAME vj_ds41_iq1m_idx_q_prep_m6 SRC ops/kernels/vj_ds41_iq1m_idx_q_prep_m6.hip LANE ds41_step0 FLAGS -ffp-contract=off)
+ vj_hsaco_register(NAME vj_ds41_iq1m_argmax_m6 SRC ops/kernels/vj_ds41_iq1m_argmax_m6.hip LANE ds41_step0)
+ vj_hsaco_register(NAME vj_ds41_iq1m_engram_m6 SRC ops/kernels/vj_ds41_iq1m_engram_m6.hip LANE ds41_step0)
++vj_hsaco_register(NAME vj_ds41_iq1m_collapse_m6 SRC ops/kernels/vj_ds41_iq1m_collapse_m6.hip LANE ds41_step0 FLAGS -ffp-contract=off)
+ vj_hsaco_register(NAME vj_ds41_iq1m_compress_m6 SRC ops/kernels/vj_ds41_iq1m_compress_m6.hip LANE ds41_step0 FLAGS -ffp-contract=off)
+ vj_hsaco_register(NAME vj_ds41_iq1m_p2p_sync_m6 SRC ops/kernels/vj_ds41_iq1m_p2p_sync_m6.hip LANE ds41_step0)
+ vj_hsaco_register(NAME vj_ds41_dspark_head SRC ops/kernels/vj_ds41_dspark_head.hip LANE ds41_step0)
+diff --git a/core/ds41_iq1m_flow_m6.hpp b/core/ds41_iq1m_flow_m6.hpp
+index 0143f861..bcabf049 100644
+--- a/core/ds41_iq1m_flow_m6.hpp
++++ b/core/ds41_iq1m_flow_m6.hpp
+@@ -9,6 +9,7 @@
+ #include "ops/kernels/vj_ds41_iq1m_argmax_m6.hpp"
+ #include "ops/kernels/vj_ds41_iq1m_compress_m6.hpp"
+ #include "ops/kernels/vj_ds41_iq1m_dense_abi.hpp"
++#include "ops/kernels/vj_ds41_iq1m_collapse_m6.hpp"
+ #include "ops/kernels/vj_ds41_iq1m_engram_m6.hpp"
+ #include "ops/kernels/vj_ds41_iq1m_hc_m6.hpp"
+ #include "ops/kernels/vj_ds41_iq1m_idx_q_prep_m6.hpp"
+diff --git a/core/ds41_iq1m_kfd_backend.cpp b/core/ds41_iq1m_kfd_backend.cpp
+index 86e5d7fa..0c0d13fa 100644
+--- a/core/ds41_iq1m_kfd_backend.cpp
++++ b/core/ds41_iq1m_kfd_backend.cpp
+@@ -1817,6 +1817,8 @@ bool KfdTp3Backend::enable_flow_m6(const std::string& dir, std::string* err) {
+             flow6_engram_m6_ = true;
+         }
+     }
++    // Optional: only VJ_FLOW_OPT bit 13 uses it.
++    (void)load_opt(0, dir + "/vj_ds41_iq1m_collapse_m6.hsaco");
+     flow6_compress_m6_ = false;
+     {
+         if (load_opt(0, dir + "/vj_ds41_iq1m_compress_m6.hsaco") &&
+@@ -2076,6 +2078,7 @@ bool KfdTp3Backend::enable_flow_m6(const std::string& dir, std::string* err) {
+         kc.gtt_pub_m6 = kernel(r, "vj_ds41_iq1m_gtt_pub_m6");
+         kc.argmax_m6 = kernel(r, "vj_ds41_iq1m_argmax_m6");
+         kc.engram_m6 = kernel(r, "vj_ds41_iq1m_engram_m6");
++        kc.collapse_m6 = (r == 0u) ? kernel(r, "vj_ds41_iq1m_collapse_m6") : nullptr;
+         kc.q8_0_m6 = kernel(r, "vj_ds41_iq1m_dense_q8_0_m6_f32");
+         kc.q8_0_m1 = kernel(r, "vj_ds41_iq1m_dense_q8_0_f32");
+         kc.q8_0_row1 = kernel(r, "vj_ds41_iq1m_dense_q8_0_row1_f32");
+diff --git a/core/ds41_iq1m_kfd_backend.hpp b/core/ds41_iq1m_kfd_backend.hpp
+index b4fcd43f..707a66b3 100644
+--- a/core/ds41_iq1m_kfd_backend.hpp
++++ b/core/ds41_iq1m_kfd_backend.hpp
+@@ -300,6 +300,7 @@ private:
+         const kfd::LoadedKernel* gtt_pub_m6 = nullptr;
+         const kfd::LoadedKernel* argmax_m6 = nullptr;
+         const kfd::LoadedKernel* engram_m6 = nullptr;
++        const kfd::LoadedKernel* collapse_m6 = nullptr;
+         const kfd::LoadedKernel* q8_0_m6 = nullptr;
+         const kfd::LoadedKernel* q8_0_m1 = nullptr;
+         const kfd::LoadedKernel* q8_0_row1 = nullptr;
+@@ -440,6 +441,7 @@ private:
+     static constexpr uint32_t kFlowOptEngramAhead = 4u; // Engram projections (token data only) first in each queue, injection in the chain
+     static constexpr uint32_t kFlowOptTapAhead = 8u;    // DSpark taps copied by the queue, averaged later on the host
+     static constexpr uint32_t kFlowOptParCopies = 0x1000u;  // task descriptors and new_win copy beside their neighbours
++    static constexpr uint32_t kFlowOptCollapse = 0x2000u; // four streams -> one row on card 0 (taps, end of step)
+     uint32_t flow6_arm_ = 0u, flow6_arm_opt_ = 0u;
+     struct FlowM6AqlEntry {
+         bool valid = false;
+diff --git a/core/ds41_iq1m_prefill_engine.hpp b/core/ds41_iq1m_prefill_engine.hpp
+index 8badf0ec..78c2f78a 100644
+--- a/core/ds41_iq1m_prefill_engine.hpp
++++ b/core/ds41_iq1m_prefill_engine.hpp
+@@ -216,6 +216,7 @@ struct PrefillEngine {
+         using FV=PrefillKfd::FlowVerify;
+         const bool no_engram=std::getenv("VJ_IQ_SKIP_ENGRAM")!=nullptr;
+         const bool engram_ahead=FV::opt(b,4u) && !no_engram;
++        const bool finish_ahead=FV::collapse_on(b);
+         const bool tap_ahead=FV::opt(b,8u) && ckpt && ckpt->capture_dspark_taps;
+         auto load_engram=[&](unsigned l,std::vector<float>& feat,std::vector<float>& row,uint32_t& dim) {
+             for (unsigned i=0;i<n;i++) {
+@@ -635,7 +636,7 @@ struct PrefillEngine {
+                     return fail("FlowVerify router");
+                 }
+                 tick(&Times::router);
+-                bool pipe_next = false;
++                bool pipe_next = finish_ahead && interlayer_pipe && l == 39u;
+                 if (interlayer_pipe && l + 1u < 40u) {
+                     const unsigned nl = l + 1u;
+                     const auto& nh = e.layer_h_[nl];
+@@ -769,7 +770,11 @@ struct PrefillEngine {
+ 
+         // 4. Finish resident FlowM6 transaction (download streams + final pre-mix coeffs ONCE).
+         float final_pre[PrefillKfd::FlowVerify::kMaxRows*4]{};
+-        if (!b.flow_m6_finish(streams.data(),final_pre)) return fail("FlowVerify flow_m6_finish");
++        const bool finished_ahead=finish_ahead && FV::pipelined(b);
++        if (finished_ahead) {
++            if (!FV::finish_in_chain(b,n,ws.x.data())) return fail("FlowVerify finish in chain");
++            if (!drain_pending_nw()) return fail("FlowVerify drain_pending_nw (end)");
++        } else if (!b.flow_m6_finish(streams.data(),final_pre)) return fail("FlowVerify flow_m6_finish");
+ 
+         // Collapse 4 streams -> final hidden rows [n][H] & optional DFly2 final_norm capture.
+         auto& x_all=ws.x;
+@@ -777,7 +782,7 @@ struct PrefillEngine {
+             const float* p=final_pre+size_t(i)*4u;
+             const float* hs=streams.data()+size_t(i)*4u*H;
+             float* dst=x_all.data()+size_t(i)*H;
+-            for (unsigned j=0;j<H;j++)
++            if (!finished_ahead) for (unsigned j=0;j<H;j++)
+                 dst[j]=p[0]*hs[j]+p[1]*hs[H+j]+p[2]*hs[2u*H+j]+p[3]*hs[3u*H+j];
+             if (ckpt && ckpt->capture_final_norm)
+                 capture_final_norm_impl(e,dst,eps,ckpt->final_norm[i].data(),0);
+diff --git a/core/ds41_iq1m_prefill_flow_m6.hpp b/core/ds41_iq1m_prefill_flow_m6.hpp
+index 201e7fe3..1a6ab861 100644
+--- a/core/ds41_iq1m_prefill_flow_m6.hpp
++++ b/core/ds41_iq1m_prefill_flow_m6.hpp
+@@ -352,6 +352,9 @@ struct PrefillKfd::FlowVerify {
+         static_assert(4u * uint64_t(vjiqengram6::kRankPartialBytes) <= kMailBytes);
+         static_assert(2u * uint64_t(vjiqengram6::kRankPartialBytes) <= kPart0Bytes);
+         static_assert(uint64_t(kMaxRows) * vjiqengram6::kEkvRows * 4u <= vjiqengram6::kRankPartialBytes);
++        static constexpr uint64_t area_off(uint32_t area) { return kTapOff + area * kTapBytes; }
++        static constexpr uint64_t kFinalBytes = uint64_t(kMaxRows) * kHidden * 4u;
++        static_assert(kTapOff + 3u * kTapBytes + kFinalBytes <= kHostBytes);
+         static constexpr uint64_t mail_off(uint32_t slot, uint32_t peer) {
+             return (uint64_t(slot) * 2u + peer - 1u) * vjiqengram6::kRankPartialBytes;
+         }
+@@ -488,13 +491,47 @@ struct PrefillKfd::FlowVerify {
+         return true;
+         } else { return false; }
+     }
++    // One launch: four streams of every row -> one row in the host page at tap area `area` (3 = final hidden row).
++    template <class Backend>
++    static bool enqueue_collapse(Backend& b, uint32_t area, uint64_t coeffs, uint32_t stride, uint32_t m) {
++        const auto* k = b.flow6_k_[0].collapse_m6;
++        if (!k || area > 3u || !m || m > kMaxRows) return false;
++        vjiqcollapse6::Args a{b.flow6_layout_.streams, coeffs, b.flow6_ahead_host_.va + Ahead::area_off(area), m, stride};
++        return b.dev_.enqueue_kernel(0, *k, vjiqcollapse6::kWgsPerRow * 256u, m, 1u, 256u, 1u, 1u, &a, sizeof(a), true);
++    }
++    // End of the step without host waits in between: peers' FFN partials, post, collapse, one wait. Replaces flow_m6_finish.
++    template <class Backend>
++    static bool finish_in_chain(Backend& b, uint32_t m, float* hidden_out) {
++        if constexpr (has_ahead<Backend>::value) {
++        if (!hidden_out || !ahead_buffers(b) || !chain_prefix(b, m) ||
++            !enqueue_collapse(b, 3u, b.flow6_layout_.coeffs[1], vjhcm6::kCoeffStride, m))
++            return prefix_fail(b);
++        bool ok = true;
++        for (uint32_t r = 0; r < 3u; ++r) ok = ok && b.scratch_[r].fence.download() && b.scratch_[r].fence.submit(b.dev_, r);
++        if (!ok) return prefix_fail(b);
++        for (uint32_t r = 0; r < 3u; ++r) ok = b.scratch_[r].fence.read(b.dev_, r) && ok;
++        b.flow6_queue_pipelined_ = false; b.flow6_pending_ffn_done_epoch_ = 0u;
++        if (!ok) { b.flow6_.poisoned = true; return false; }
++        __atomic_thread_fence(__ATOMIC_ACQUIRE);
++        std::memcpy(hidden_out, static_cast<const uint8_t*>(b.flow6_ahead_host_.host_ptr) + Ahead::area_off(3u),
++                    size_t(m) * kHidden * sizeof(float));
++        b.flow6_.reset(); b.flow6_layer_idx_ = 0u;
++        return true;
++        } else { return false; }
++    }
++    template <class Backend>
++    static bool collapse_on(const Backend& b) {
++        if constexpr (has_ahead<Backend>::value) return opt(b, 0x2000u) && b.flow6_k_[0].collapse_m6 != nullptr;
++        else return false;
++    }
+     // Tap = layer - 37. The copy is complete once host_ready of the same layer has been seen.
+     template <class Backend>
+     static bool tap_in_chain(Backend& b, uint32_t tap, uint32_t m) {
+         if constexpr (has_ahead<Backend>::value) {
+-        if (tap > 2u || !ahead_buffers(b) || !chain_prefix(b, m) ||
+-            !b.enqueue_memcpy_async(0, b.flow6_ahead_host_.va + Ahead::kTapOff + tap * Ahead::kTapBytes,
+-                                    b.flow6_layout_.streams, size_t(m) * vjiqpost6::kStreamRowBytes))
++        const bool small = collapse_on(b);
++        if (tap > 2u || !ahead_buffers(b) || !chain_prefix(b, m) || (small && !enqueue_collapse(b, tap, 0ull, 0u, m)) ||
++            !(small || b.enqueue_memcpy_async(0, b.flow6_ahead_host_.va + Ahead::kTapOff + tap * Ahead::kTapBytes,
++                                    b.flow6_layout_.streams, size_t(m) * vjiqpost6::kStreamRowBytes)))
+             return prefix_fail(b);
+         commit_prefix(b);
+         return true;
+@@ -506,6 +543,10 @@ struct PrefillKfd::FlowVerify {
+         __atomic_thread_fence(__ATOMIC_ACQUIRE);
+         const auto* src = reinterpret_cast<const float*>(static_cast<const uint8_t*>(b.flow6_ahead_host_.host_ptr) +
+                                                          Ahead::kTapOff + tap * Ahead::kTapBytes);
++        if (collapse_on(b)) {
++            for (uint32_t i = 0; i < m; ++i) std::memcpy(out_rows[i], src + size_t(i) * kHidden, kHidden * sizeof(float));
++            return;
++        }
+         for (uint32_t i = 0; i < m; ++i) {
+             const float* hc = src + size_t(i) * 4u * kHidden;
+             float* dst = out_rows[i];
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index 5a260dc8..156485f7 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -768,6 +768,7 @@ vj_ds41_iq1m_idx_q_prep_m6 stream
+ vj_ds41_iq1m_idx_q_prep_pack_m6 stream
+ vj_ds41_iq1m_argmax_m6 stream
+ vj_ds41_iq1m_engram_m6 stream
++vj_ds41_iq1m_collapse_m6 stream
+ vj_ds41_iq1m_compress_kv_m6 stream
+ vj_ds41_iq1m_compress_ikey_m6 stream
+ vj_ds41_iq1m_p2p_pub_m6 stream
+diff --git a/ops/kernels/vj_ds41_iq1m_collapse_m6.hip b/ops/kernels/vj_ds41_iq1m_collapse_m6.hip
+new file mode 100644
+index 00000000..931e4da6
+--- /dev/null
++++ b/ops/kernels/vj_ds41_iq1m_collapse_m6.hip
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Grid: x = 5 * 256, y = m_tokens, block 256. 16-byte loads (L2) and stores (host page). Build with -ffp-contract=off:
++// the host expression is compiled without fused multiply-add, the results must agree bit for bit.
++#include <hip/hip_runtime.h>
++#include "ops/kernels/vj_ds41_iq1m_collapse_m6.hpp"
++#include "ops/kernels/vj_ds41_fused_math.hpp"
++using F4 = float __attribute__((ext_vector_type(4)));
++
++extern "C" __global__ __launch_bounds__(256, 6)
++void vj_ds41_iq1m_collapse_m6(const vjiqcollapse6::Args a) {
++    using namespace vjiqcollapse6;
++    const uint32_t row = __builtin_amdgcn_readfirstlane(blockIdx.y);
++    const uint32_t wg = __builtin_amdgcn_readfirstlane(blockIdx.x);
++    if (row >= a.m_tokens || a.m_tokens > kMaxTokens || wg >= kWgsPerRow || !a.streams || !a.dst) return;
++    const uint32_t f = first_float(wg, threadIdx.x);
++    const uint32_t sbase = row * (4u * kDim), dbase = row * kDim;
++    VJGC<F4> s = reinterpret_cast<VJGC<F4>>(vjgc<float>(a.streams) + sbase) + (f >> 2);
++    const F4 h0 = s[0], h1 = s[kDim >> 2], h2 = s[2u * (kDim >> 2)], h3 = s[3u * (kDim >> 2)];
++    F4 r;
++    if (a.coeffs) {
++        VJGC<float> p = vjgc<float>(a.coeffs) + row * a.coeff_stride;
++        const float p0 = p[0], p1 = p[1], p2 = p[2], p3 = p[3];
++        r.x = weighted(h0.x, h1.x, h2.x, h3.x, p0, p1, p2, p3);
++        r.y = weighted(h0.y, h1.y, h2.y, h3.y, p0, p1, p2, p3);
++        r.z = weighted(h0.z, h1.z, h2.z, h3.z, p0, p1, p2, p3);
++        r.w = weighted(h0.w, h1.w, h2.w, h3.w, p0, p1, p2, p3);
++    } else {
++        r.x = mean(h0.x, h1.x, h2.x, h3.x); r.y = mean(h0.y, h1.y, h2.y, h3.y);
++        r.z = mean(h0.z, h1.z, h2.z, h3.z); r.w = mean(h0.w, h1.w, h2.w, h3.w);
++    }
++    reinterpret_cast<VJG<F4>>(vjg<float>(a.dst) + dbase)[f >> 2] = r;
++}
+diff --git a/ops/kernels/vj_ds41_iq1m_collapse_m6.hpp b/ops/kernels/vj_ds41_iq1m_collapse_m6.hpp
+new file mode 100644
+index 00000000..1e51d1b3
+--- /dev/null
++++ b/ops/kernels/vj_ds41_iq1m_collapse_m6.hpp
+@@ -0,0 +1,27 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// 4 HC streams -> 1 row on rank 0, for m = 1..6 rows. Same expression and order as the host code it replaces.
++#pragma once
++#include <stdint.h>
++namespace vjiqcollapse6 {
++constexpr uint32_t kDim = 5120u, kMaxTokens = 6u;
++constexpr uint32_t kWgsPerRow = 5u;       // 5 x 256 lanes x 4 floats = 5120
++struct Args {
++    uint64_t streams;        // [m][4][5120] floats, 16-byte aligned
++    uint64_t coeffs;         // [m][stride] floats, first 4 used; 0 = plain mean (DSpark tap)
++    uint64_t dst;            // [m][5120] floats, 16-byte aligned
++    uint32_t m_tokens;
++    uint32_t coeff_stride;   // floats
++};
++static_assert(sizeof(Args) == 32);
++#if defined(__HIP__)
++#define VJCOLL_FN __device__ __forceinline__
++#else
++#define VJCOLL_FN inline
++#endif
++VJCOLL_FN float weighted(float a, float b, float c, float d, float pa, float pb, float pc, float pd) {
++    return pa * a + pb * b + pc * c + pd * d;
++}
++VJCOLL_FN float mean(float a, float b, float c, float d) { return (a + b + c + d) * 0.25f; }
++// Float index of a lane inside its row; the kernel and the CPU address proof share it.
++VJCOLL_FN uint32_t first_float(uint32_t wg_in_row, uint32_t tid) { return ((wg_in_row << 8) + tid) << 2; }
++} // namespace vjiqcollapse6
+diff --git a/tests/test_iq_collapse_m6.cpp b/tests/test_iq_collapse_m6.cpp
+new file mode 100644
+index 00000000..143138c5
+--- /dev/null
++++ b/tests/test_iq_collapse_m6.cpp
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Collapse kernel, CPU side: every float of every row is written once and inside its buffer; expression equals the engine's.
++#include "ops/kernels/vj_ds41_iq1m_collapse_m6.hpp"
++#include <cassert>
++#include <cstdio>
++#include <cstring>
++#include <random>
++#include <vector>
++int main() {
++    using namespace vjiqcollapse6;
++    std::mt19937 g(7); std::normal_distribution<float> n;
++    for (uint32_t m = 1; m <= kMaxTokens; ++m) {
++        std::vector<float> s(size_t(m) * 4u * kDim), p(size_t(m) * 24u), y(size_t(m) * kDim), ref(y.size());
++        std::vector<uint8_t> hit(y.size());
++        for (auto& v : s) v = n(g);
++        for (auto& v : p) v = n(g);
++        for (uint32_t row = 0; row < m; ++row) for (uint32_t wg = 0; wg < kWgsPerRow; ++wg) for (uint32_t t = 0; t < 256u; ++t)
++            for (uint32_t k = 0; k < 4u; ++k) {
++                const uint32_t f = first_float(wg, t) + k;
++                const size_t si = size_t(row) * 4u * kDim + f, di = size_t(row) * kDim + f;
++                assert(f < kDim && si + 3u * kDim < s.size() && di < y.size() && !hit[di]); hit[di] = 1;
++                const float* c = p.data() + row * 24u;
++                y[di] = weighted(s[si], s[si + kDim], s[si + 2u * kDim], s[si + 3u * kDim], c[0], c[1], c[2], c[3]);
++            }
++        for (uint32_t i = 0; i < m; ++i) {
++            const float* hs = s.data() + size_t(i) * 4u * kDim; const float* c = p.data() + i * 24u;
++            for (uint32_t j = 0; j < kDim; ++j)
++                ref[size_t(i) * kDim + j] = c[0]*hs[j]+c[1]*hs[kDim+j]+c[2]*hs[2u*kDim+j]+c[3]*hs[3u*kDim+j];
++        }
++        for (auto h : hit) assert(h);
++        assert(std::memcmp(y.data(), ref.data(), y.size() * 4u) == 0);
++    }
++    std::puts("PASS collapse_m6: coverage, bounds, bit-equal to the host expression (m = 1..6)");
++}
+-- 
+2.43.0
+

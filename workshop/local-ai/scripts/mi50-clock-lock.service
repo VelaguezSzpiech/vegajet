@@ -1,0 +1,13 @@
+[Unit]
+Description=Pin MI50 (1002:66a1) DPM performance level to high
+Documentation=file://$HOME/local-ai/scripts/mi50-clock-lock.sh
+After=multi-user.target mi50-power-cap.service
+# Keep the cap service first so the 150 W limit is installed before clocks rise.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mi50-clock-lock.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

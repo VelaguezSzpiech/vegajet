@@ -1,0 +1,32 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "M5N_GROUP": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/fdduo/v000.hsaco",
+      "compile_ms": 2040.1,
+      "vgpr": 32,
+      "lds": 12800,
+      "text": 11044,
+      "x4_per_wait": 0.0
+    }
+  ],
+  "survivors": [
+    {
+      "id": "v000",
+      "macros": {
+        "M5N_GROUP": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/fdduo/v000.hsaco",
+      "compile_ms": 2040.1,
+      "vgpr": 32,
+      "lds": 12800,
+      "text": 11044,
+      "x4_per_wait": 0.0
+    }
+  ]
+}

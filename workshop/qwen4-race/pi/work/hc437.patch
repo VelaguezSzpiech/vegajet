@@ -1,0 +1,32 @@
+--- a/ops/kernels/q4/vj_q4_hc_ple.hip
++++ b/ops/kernels/q4/vj_q4_hc_ple.hip
+@@ -295,6 +295,7 @@
+ }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_raw_first(const HcUpMixKA a) { hc_up_streams<1, true>(a); }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_up_streams(const HcUpMixKA a) { hc_up_streams<1>(a); }
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_raw_first_m4(const HcUpMixKA a) { hc_up_streams<4, true>(a); }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_up_mix_m4_q8(const HcUpMixKA a) { hc_up_streams<4>(a); }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_up_mix_m8_q8(const HcUpMixKA a) { hc_up_streams<8>(a); }
+ 
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -219,7 +219,7 @@
+         // Sample distant tiles for long chunks, including the injection writer.
+         for (int tile : {0, 31, 63}) {
+             emu::g_only = tile;
+-            if (m <= 4) emu::launch(64, 1, 1, 1024, [&] { vj_q4_hc_up_mix_m4_q8(ka); });
++            if (m <= 4) emu::launch(64, 1, 1, 1024, [&] { vj_q4_hc_raw_first_m4(ka); });
+             else emu::launch(64, (m+7)/8, 1, 1024, [&] { vj_q4_hc_up_mix_m8_q8(ka); });
+             for (uint32_t i = 0; i < m; ++i) {
+                 HcUpMixKA one{ka.wq, ka.wd, addr(raw.data()+i*stride), ka.inject ? addr(ri.data()+i*kHc) : 0,
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -73,7 +73,7 @@
+         hc_up_streams = L("vj_q4_hc_ple", std::getenv("VJ_Q4_OLD_HC1") ? "vj_q4_hc_up_streams" : "vj_q4_hc_raw_first");
+         hc_up_mix_q8 = L("vj_q4_hc_ple", "vj_q4_hc_up_mix_q8");
+         hc_up_mix_q4 = L("vj_q4_hc_ple", "vj_q4_hc_up_mix_q4");
+-        hc_up_mix_m4_q8 = L("vj_q4_hc_ple", "vj_q4_hc_up_mix_m4_q8");
++        hc_up_mix_m4_q8 = L("vj_q4_hc_ple", std::getenv("VJ_Q4_OLD_HC4") ? "vj_q4_hc_up_mix_m4_q8" : "vj_q4_hc_raw_first_m4");
+         hc_up_mix_m4_q4 = L("vj_q4_hc_ple", "vj_q4_hc_up_mix_m4_q4");
+         hc_up_mix_m8_q8 = L("vj_q4_hc_ple", "vj_q4_hc_up_mix_m8_q8");
+         hc_up_mix_m8_q4 = L("vj_q4_hc_ple", "vj_q4_hc_up_mix_m8_q4");

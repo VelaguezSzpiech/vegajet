@@ -1,0 +1,4 @@
+set -eu
+gpuq verify
+source model
+exec ./lanes "${model[0]}"

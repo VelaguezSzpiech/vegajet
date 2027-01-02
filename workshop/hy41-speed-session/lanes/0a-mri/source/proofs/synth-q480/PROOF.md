@@ -1,0 +1,1 @@
+Only Q at 480 groups in place of 120. Same nb8 object and arithmetic; no K/V changes. Step8 K/V and slice failed full-logit parity, so neither is active in this comparison. The estimated 200.48 us is rank0 Q time only, not a measured gain until both context lengths pass. Keep exact same-input Q replay on trace steps.

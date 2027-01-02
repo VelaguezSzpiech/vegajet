@@ -1,0 +1,33 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "/srv/dev-bulk/builds/m5n/fast/agents/s4score/s4score_bench",
+  "--mode",
+  "sim",
+  "--pos",
+  "249984",
+  "--shapes",
+  "10x3,5x6",
+  "--phase",
+  "fine",
+  "--nmax",
+  "128",
+  "--no-proof"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "vj_m5n_block_score@60": {
+   "runs": 2,
+   "us": 7.267
+  },
+  "vj_m5n_packed_score@60": {
+   "runs": 2,
+   "us": 4.166
+  }
+ }
+}

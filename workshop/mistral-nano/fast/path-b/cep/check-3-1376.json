@@ -1,0 +1,29 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "/srv/dev-bulk/builds/m5n/fast/path-b/cep/probe",
+  "/srv/dev-bulk/builds/m5n/fast/path-b/cep/co/ep.co",
+  "3",
+  "1376"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "collapse@18": {
+   "runs": 1,
+   "us": 2.966
+  },
+  "ep@18": {
+   "runs": 1,
+   "us": 3.022
+  },
+  "collapse_ep@18": {
+   "runs": 1,
+   "us": 3.277
+  }
+ }
+}

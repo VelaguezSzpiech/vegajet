@@ -1,0 +1,916 @@
+Preset CMake variables:
+
+  CMAKE_BUILD_TYPE="Release"
+  CMAKE_EXPORT_COMPILE_COMMANDS="ON"
+  VEGAJET_CPU_ONLY="OFF"
+  VEGAJET_GFX_ARCH="gfx906"
+
+-- The CXX compiler identification is GNU 13.3.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE  
+-- Found OpenMP_CXX: -fopenmp (found version "4.5") 
+-- Found OpenMP: TRUE (found version "4.5")  
+-- Found Python3: $HOME/.local/bin/python3.11 (found version "3.11.18") found components: Interpreter 
+-- The C compiler identification is GNU 13.3.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Configuring done (1.9s)
+-- Generating done (0.3s)
+-- Build files have been written to: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906
+[0/2] Re-checking globbed directories...
+[1/786] Building CXX object CMakeFiles/test_flash_decode_splitkv.dir/tests/test_flash_decode_splitkv.cpp.o
+[2/786] Building CXX object CMakeFiles/test_flash_decode_splitkv_launch.dir/tests/test_flash_decode_splitkv_launch.cpp.o
+[3/786] Building CXX object CMakeFiles/test_wire_normal.dir/tests/test_wire_normal.cpp.o
+[4/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/tests/test_contract_headers.cpp.o
+[5/786] Building CXX object CMakeFiles/test_gdn_treewy_verify.dir/tests/test_gdn_treewy_verify.cpp.o
+[6/786] Building CXX object CMakeFiles/test_moe_lru_refill_dot8.dir/tests/test_moe_lru_refill_dot8.cpp.o
+[7/786] Building CXX object CMakeFiles/test_ar_tp3_alltoall.dir/tests/test_ar_tp3_alltoall.cpp.o
+[8/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_c_api.h.cpp.o
+[9/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_kfd.h.cpp.o
+[10/786] Linking CXX executable test_flash_decode_splitkv_launch
+[11/786] Linking CXX executable test_moe_lru_refill_dot8
+[12/786] Linking CXX executable test_flash_decode_splitkv
+[13/786] Linking CXX executable test_wire_normal
+[14/786] Linking CXX executable test_gdn_treewy_verify
+[15/786] Linking CXX executable test_ar_tp3_alltoall
+[16/786] Building CXX object CMakeFiles/vj_gpu_family.dir/core/gpu_family.cpp.o
+[17/786] Building CXX object CMakeFiles/vj_gpu_family.dir/core/hardware_report.cpp.o
+[18/786] Building CXX object CMakeFiles/vj_gpu_family.dir/core/qualify.cpp.o
+[19/786] Building CXX object CMakeFiles/vj_gpu_family.dir/core/gpu_select.cpp.o
+[20/786] Building CXX object CMakeFiles/vj_gpu_family.dir/core/gguf_reader.cpp.o
+[21/786] Building CXX object CMakeFiles/vj_gpu_family.dir/core/hsaco_bundle.cpp.o
+[22/786] Building CXX object CMakeFiles/test_gpu_family.dir/tests/test_gpu_family.cpp.o
+[23/786] Building CXX object CMakeFiles/test_qualify.dir/tests/test_qualify.cpp.o
+[24/786] Building CXX object CMakeFiles/vj_ir.dir/ir/graph.cpp.o
+[25/786] Building CXX object CMakeFiles/vj_ir.dir/ir/cpu.cpp.o
+[26/786] Building CXX object CMakeFiles/vj_ir.dir/ir/replay.cpp.o
+[27/786] Building CXX object CMakeFiles/vj_ir.dir/ir/autocut.cpp.o
+[28/786] Linking CXX static library libvj_gpu_family.a
+[29/786] Building CXX object CMakeFiles/vj_ir.dir/ir/promoter.cpp.o
+[30/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_error.hpp.cpp.o
+[31/786] Building CXX object CMakeFiles/vj_ir_graph_test.dir/ir/tests/test_graph.cpp.o
+[32/786] Building CXX object CMakeFiles/vj_ir_cpu_test.dir/ir/tests/test_cpu.cpp.o
+[33/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_offload.hpp.cpp.o
+[34/786] Building CXX object CMakeFiles/vj_ir_replay.dir/ir/replay_main.cpp.o
+[35/786] Building CXX object CMakeFiles/vj_ir_replay_test.dir/ir/tests/test_replay.cpp.o
+[36/786] Linking CXX executable test_gpu_family
+[37/786] Building CXX object CMakeFiles/vj_ir_gguf.dir/ir/lower/gguf_adapter.cpp.o
+[38/786] Building CXX object CMakeFiles/vj_ir_rope_scaling_test.dir/ir/tests/test_rope_scaling.cpp.o
+[39/786] Building CXX object CMakeFiles/vj_ir_gguf.dir/core/gguf_reader.cpp.o
+[40/786] Building CXX object CMakeFiles/vj_ir_run.dir/tools/vj_ir_run.cpp.o
+[41/786] Building CXX object CMakeFiles/vj_ir_lower.dir/ir/lower/model.cpp.o
+[42/786] Building CXX object CMakeFiles/vj_ir_lower.dir/ir/lower/quant.cpp.o
+[43/786] Building CXX object CMakeFiles/vj_ir_lower.dir/core/quant_unpackers.cpp.o
+[44/786] Building CXX object CMakeFiles/vj_ir_lower_families_test.dir/ir/tests/test_lower_families.cpp.o
+[45/786] Building CXX object CMakeFiles/vj_ir_lower.dir/core/quant_repacker.cpp.o
+[46/786] Building CXX object CMakeFiles/vj_ir_lower_quant_test.dir/ir/tests/test_lower_quant.cpp.o
+[47/786] Building CXX object CMakeFiles/vj_ir_ornith.dir/ir/ornith_capture.cpp.o
+[48/786] Building CXX object CMakeFiles/vj_ir_ornith_planes_test.dir/ir/tests/test_ornith_planes.cpp.o
+[49/786] Building CXX object CMakeFiles/vj_ir_ornith.dir/core/q4_dot8_repack.cpp.o
+[50/786] Linking CXX executable test_qualify
+[51/786] Building CXX object CMakeFiles/vj_planner.dir/planner/catalog.cpp.o
+[52/786] Building CXX object CMakeFiles/vj_planner.dir/core/sharder.cpp.o
+[53/786] Building CXX object CMakeFiles/vj_planner.dir/planner/measured_quality.cpp.o
+[54/786] Building CXX object CMakeFiles/vj_planner.dir/planner/planner.cpp.o
+[55/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_feature_registry.hpp.cpp.o
+[56/786] Building CXX object CMakeFiles/vj_planner_test.dir/tests/planner_test.cpp.o
+[57/786] Building CXX object CMakeFiles/vj_planner_probe.dir/tests/planner_probe.cpp.o
+[58/786] Building CXX object CMakeFiles/ornith_split_test.dir/tests/ornith_split_test.cpp.o
+[59/786] Building CXX object CMakeFiles/test_sdma_packets.dir/tests/test_sdma_packets.cpp.o
+[60/786] Building CXX object CMakeFiles/vj_suffix.dir/core/suffix_governor.cpp.o
+[61/786] Building CXX object CMakeFiles/vj_suffix.dir/core/suffix_pool.cpp.o
+[62/786] Building CXX object CMakeFiles/vj_suffix.dir/core/spec_suffix_wire.cpp.o
+[63/786] Building CXX object CMakeFiles/test_suffix_governor.dir/tests/test_suffix_governor.cpp.o
+[64/786] Building CXX object CMakeFiles/test_suffix_pool.dir/tests/test_suffix_pool.cpp.o
+[65/786] Building CXX object CMakeFiles/vj_suffix_bench.dir/tools/suffix_decoding_bench.cpp.o
+[66/786] Building CXX object CMakeFiles/test_kfd_vj107.dir/tests/test_kfd_vj107.cpp.o
+[67/786] Building CXX object CMakeFiles/test_kfd_vj107.dir/core/kfd_runtime.cpp.o
+[68/786] Building CXX object CMakeFiles/vj_placement.dir/core/autopack/placement.cpp.o
+[69/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_autopack.hpp.cpp.o
+[70/786] Building CXX object CMakeFiles/vj_placement.dir/core/kv_cache.cpp.o
+[71/786] Building CXX object CMakeFiles/vj_pack_materialize.dir/core/autopack/materialize.cpp.o
+[72/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_transport.hpp.cpp.o
+[73/786] Building CXX object CMakeFiles/vj_pack_materialize.dir/core/quant_unpackers.cpp.o
+[74/786] Building CXX object CMakeFiles/vj_pack_materialize.dir/core/quant_repacker.cpp.o
+[75/786] Building CXX object CMakeFiles/vj_pack_verify.dir/tools/pack_verify.cpp.o
+[76/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_ir.hpp.cpp.o
+[77/786] Building CXX object CMakeFiles/vj_ir_parity.dir/ir/parity.cpp.o
+[78/786] Linking CXX static library libvj_planner.a
+[79/786] Building CXX object CMakeFiles/vj_autocut_test.dir/tests/test_autocut.cpp.o
+[80/786] Building CXX object CMakeFiles/vj_userptr_staging.dir/core/transport/userptr_staging.cpp.o
+[81/786] Building CXX object CMakeFiles/vj_ir_autocut_test.dir/ir/tests/test_autocut.cpp.o
+[82/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_planner.hpp.cpp.o
+[83/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_upload_device.hpp.cpp.o
+[84/786] Linking CXX static library libvj_suffix.a
+[85/786] Building CXX object CMakeFiles/test_userptr_staging.dir/tests/test_userptr_staging.cpp.o
+[86/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_vjpack_load.hpp.cpp.o
+[87/786] Linking CXX executable test_sdma_packets
+[88/786] Linking CXX static library libvj_ir_parity.a
+[89/786] Building CXX object CMakeFiles/vj_xgmi.dir/core/transport/xgmi_topology.cpp.o
+[90/786] Linking CXX static library libvj_userptr_staging.a
+[91/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_hot_refill.hpp.cpp.o
+[92/786] Building CXX object CMakeFiles/test_xgmi.dir/tests/test_xgmi.cpp.o
+[93/786] Building CXX object CMakeFiles/vj_xgmi.dir/core/transport/xgmi_peer.cpp.o
+[94/786] Building CXX object CMakeFiles/vj_xgmi_links.dir/tests/xgmi_links.cpp.o
+[95/786] Linking CXX executable test_kfd_vj107
+[96/786] Building CXX object CMakeFiles/vj_slimspec.dir/core/draft_sidecar.cpp.o
+[97/786] Building CXX object CMakeFiles/vj_slimspec.dir/core/draft_schedule.cpp.o
+[98/786] Building CXX object CMakeFiles/vj_slimspec.dir/core/slim_head.cpp.o
+[99/786] Building CXX object CMakeFiles/vj_slimspec.dir/core/slim_spec_config.cpp.o
+[100/786] Building CXX object CMakeFiles/vj_slimspec.dir/core/slim_drafter.cpp.o
+[101/786] Building CXX object CMakeFiles/test_slim_head.dir/tests/test_slim_head.cpp.o
+[102/786] Building CXX object CMakeFiles/test_draft_schedule.dir/tests/test_draft_schedule.cpp.o
+[103/786] Building CXX object CMakeFiles/test_acceptmoe_budget.dir/tests/test_acceptmoe_budget.cpp.o
+[104/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_autocut.hpp.cpp.o
+[105/786] Building CXX object CMakeFiles/vj305_moe_persistent.dir/core/moe_persistent_plan.cpp.o
+[106/786] Building CXX object CMakeFiles/vj306_cpu.dir/core/hot_promoter.cpp.o
+[107/786] Linking CXX executable ornith_split_test
+[108/786] Building CXX object CMakeFiles/test_moe_persistent_plan.dir/tests/test_moe_persistent_plan.cpp.o
+[109/786] Building CXX object CMakeFiles/vj306_cpu.dir/core/promoter_stage.cpp.o
+[110/786] Building CXX object CMakeFiles/vj306_cpu.dir/core/moe_lru_sealed.cpp.o
+[111/786] Building CXX object CMakeFiles/test_autocut_promoter.dir/tests/test_autocut_promoter.cpp.o
+[112/786] Building CXX object CMakeFiles/vj_promoter_trace.dir/tools/vj_promoter_trace.cpp.o
+[113/786] Linking CXX executable vj_planner_probe
+[114/786] Building CXX object CMakeFiles/vj_pp.dir/core/transport/tcp_transport.cpp.o
+[115/786] Building CXX object CMakeFiles/vj_pp.dir/core/pp/stage_graph.cpp.o
+[116/786] Building CXX object CMakeFiles/vj_pp.dir/core/pp/pipeline.cpp.o
+[117/786] Linking CXX executable vj_autocut_test
+[118/786] Building CXX object CMakeFiles/vj_pp.dir/core/pp/ir_stage.cpp.o
+[119/786] Building CXX object CMakeFiles/vj_pp.dir/core/sharder.cpp.o
+[120/786] Building CXX object CMakeFiles/vj_pp_transport_test.dir/tests/test_pp_transport.cpp.o
+[121/786] Building CXX object CMakeFiles/vj_pp_pipeline_test.dir/tests/test_pp_pipeline.cpp.o
+[122/786] Building CXX object CMakeFiles/vj_pp_stage_test.dir/tests/test_pp_stage.cpp.o
+[123/786] Linking CXX executable vj_planner_test
+[124/786] Linking CXX static library libvj_xgmi.a
+[125/786] Building CXX object CMakeFiles/vj_pp_stage.dir/cli/pp_stage.cpp.o
+[126/786] Linking CXX executable vj_suffix_bench
+[127/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_vjpack_upload.hpp.cpp.o
+[128/786] Linking CXX executable test_suffix_governor
+[129/786] Linking CXX executable test_suffix_pool
+[130/786] Linking CXX executable test_userptr_staging
+[131/786] Linking CXX static library libvj305_moe_persistent.a
+[132/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_runtime_adapter.hpp.cpp.o
+[133/786] Building CXX object CMakeFiles/vj_contract_headers_test.dir/contract_vjpack_write.hpp.cpp.o
+[134/786] Linking CXX executable vj_xgmi_links
+[135/786] Building CXX object CMakeFiles/vj400_cpu.dir/core/weight_loader.cpp.o
+[136/786] Building CXX object CMakeFiles/vj400_cpu.dir/core/upload_device_sdma.cpp.o
+[137/786] Building CXX object CMakeFiles/test_vj400_loader.dir/tests/test_vj400_loader.cpp.o
+[138/786] Building CXX object CMakeFiles/test_vj400_capacity.dir/tests/test_vj400_capacity.cpp.o
+[139/786] Building CXX object CMakeFiles/test_vj400_upload.dir/tests/test_vj400_upload.cpp.o
+[140/786] Linking CXX executable test_xgmi
+[141/786] Building CXX object CMakeFiles/test_vj400_upload_sdma.dir/tests/test_vj400_upload_sdma.cpp.o
+[142/786] Building CXX object CMakeFiles/test_vj400_ddr.dir/tests/test_vj400_ddr.cpp.o
+[143/786] Building CXX object CMakeFiles/vj400_cpu.dir/core/load_upload.cpp.o
+[144/786] Building CXX object CMakeFiles/vj_loader_bench.dir/tools/vj_loader_bench.cpp.o
+[145/786] Building CXX object CMakeFiles/vj400_cpu.dir/core/row_source.cpp.o
+[146/786] Building CXX object CMakeFiles/vj401_roce.dir/core/transport/roce_transport.cpp.o
+[147/786] Building CXX object CMakeFiles/vj400_cpu.dir/core/gpu_select.cpp.o
+[148/786] Building CXX object CMakeFiles/vj401_roce.dir/core/transport/verbs.cpp.o
+[149/786] Building CXX object CMakeFiles/vj401_roce.dir/core/error_catalog.cpp.o
+[150/786] Building CXX object CMakeFiles/vj400_cpu.dir/core/capacity_plan.cpp.o
+[151/786] Building CXX object CMakeFiles/test_transport_roce.dir/tests/test_transport_roce.cpp.o
+[152/786] Building CXX object CMakeFiles/vj_roce_ar_bench.dir/tools/vj_roce_ar_bench.cpp.o
+[153/786] Linking CXX executable test_moe_persistent_plan
+[154/786] Building CXX object CMakeFiles/vj400_cpu.dir/core/offload/ddr_backend.cpp.o
+[155/786] Building CXX object CMakeFiles/vj400_cpu.dir/core/async_table_prefetch.cpp.o
+[156/786] Building CXX object CMakeFiles/vj400_cpu.dir/core/kfd_runtime.cpp.o
+[157/786] Building CXX object CMakeFiles/vj400_cpu.dir/core/grid_planner.cpp.o
+[158/786] Linking CXX executable vj_contract_headers_test
+[159/786] Building CXX object CMakeFiles/vj400_cpu.dir/core/host_preflight.cpp.o
+[160/786] Building CXX object CMakeFiles/vj400_cpu.dir/core/offload/host.cpp.o
+[161/786] Building C object CMakeFiles/vj_kfd_devices.dir/sdk/examples/kfd_devices.c.o
+[162/786] Building CXX object CMakeFiles/test_kfd_capi_mock.dir/tests/test_kfd_capi_mock.cpp.o
+[163/786] Building CXX object CMakeFiles/test_kfd_capi_mock.dir/core/kfd_capi.cpp.o
+[164/786] Building CXX object CMakeFiles/test_kfd_capi_mock.dir/core/gpu_select.cpp.o
+[165/786] Building C object CMakeFiles/test_kfd_cabi.dir/tests/test_kfd_cabi.c.o
+[166/786] Building CXX object CMakeFiles/test_kfd_device_header.dir/tests/test_kfd_device_header.cpp.o
+[167/786] Linking CXX executable test_kfd_device_header
+[168/786] Building CXX object CMakeFiles/vjpack.dir/core/autopack/cache.cpp.o
+[169/786] Building CXX object CMakeFiles/vjpack.dir/core/hsaco_bundle.cpp.o
+[170/786] Building CXX object CMakeFiles/vjpack.dir/core/gguf_reader.cpp.o
+[171/786] Linking CXX executable test_kfd_capi_mock
+[172/786] Building CXX object CMakeFiles/test_vjpack.dir/tests/test_vjpack.cpp.o
+[173/786] Linking CXX static library libvjpack.a
+[174/786] Linking CXX static library libvj_placement.a
+[175/786] Building CXX object CMakeFiles/vj_vk_kernels.dir/core/vk_ops.cpp.o
+[176/786] Linking CXX static library libvj_pack_materialize.a
+[177/786] Linking CXX executable test_vjpack
+[178/786] Building CXX object CMakeFiles/test_vk_device_select.dir/tests/test_vk_device_select.cpp.o
+[179/786] Building CXX object CMakeFiles/test_vk_device_select.dir/backends/vulkan/vk_device_select.cpp.o
+[180/786] Linking CXX executable vj_pack_verify
+[181/786] Building CXX object CMakeFiles/test_pack_materialize.dir/tests/test_pack_materialize.cpp.o
+[182/786] Linking CXX executable test_vk_device_select
+[183/786] Linking CXX executable test_pack_materialize
+[184/786] Building CXX object client-win/CMakeFiles/vegajet_remote.dir/client_main.cpp.o
+[185/786] Building CXX object client-win/CMakeFiles/vegajet_remote.dir/http.cpp.o
+[186/786] Building CXX object client-win/CMakeFiles/vegajet_remote.dir/net_posix.cpp.o
+[187/786] Linking CXX executable client-win/vegajet
+[188/786] Building CXX object CMakeFiles/vj400_upload_bench.dir/tools/vj400_upload_bench.cpp.o
+[189/786] Building CXX object CMakeFiles/vegajet_kfd.dir/core/kfd_capi.cpp.o
+[190/786] Building CXX object CMakeFiles/vj400_cpu.dir/core/hsaco_gate.cpp.o
+[191/786] Building CXX object CMakeFiles/vegajet_kfd_stub.dir/core/kfd_capi.cpp.o
+[192/786] Linking CXX static library libvj400_cpu.a
+[193/786] Linking CXX static library libvj306_cpu.a
+[194/786] Linking CXX executable test_vj400_upload
+[195/786] Linking CXX static library libvj_ir.a
+[196/786] Linking CXX executable test_vj400_upload_sdma
+[197/786] Linking CXX executable test_vj400_loader
+[198/786] Linking CXX executable test_vj400_capacity
+[199/786] Linking CXX static library libvj_ir_lower.a
+[200/786] Linking CXX executable test_autocut_promoter
+[201/786] Generating offload_worker.ptx
+nvcc warning : Support for offline compilation for architectures prior to '<compute/sm/lto>_75' will be removed in a future release (Use -Wno-deprecated-gpu-targets to suppress warning).
+[202/786] Linking CXX executable vj_ir_graph_test
+[203/786] Linking CXX executable vj_ir_cpu_test
+[204/786] Linking CXX executable vj_ir_replay_test
+[205/786] Linking CXX static library libvj_ir_gguf.a
+[206/786] Linking CXX static library libvj_ir_ornith.a
+[207/786] Linking CXX executable vj_ir_lower_families_test
+[208/786] Linking CXX executable vj_ir_rope_scaling_test
+[209/786] Linking CXX executable vj_ir_lower_quant_test
+[210/786] Linking CXX static library libvj_slimspec.a
+[211/786] Linking CXX executable vj_ir_autocut_test
+[212/786] Linking CXX executable vj_ir_run
+[213/786] Linking CXX executable vj_ir_ornith_planes_test
+[214/786] Linking CXX executable vj_ir_replay
+[215/786] Linking CXX executable vj_promoter_trace
+[216/786] Linking CXX executable test_slim_head
+[217/786] Linking CXX executable test_draft_schedule
+[218/786] Linking CXX static library libvj_pp.a
+[219/786] Building CXX object CMakeFiles/vegajet_kfd.dir/core/hsaco_gate.cpp.o
+[220/786] Linking CXX executable test_acceptmoe_budget
+[221/786] Building CXX object CMakeFiles/vegajet_kfd_stub.dir/core/grid_planner.cpp.o
+[222/786] Linking CXX executable test_vj400_ddr
+[223/786] Linking CXX executable vj_loader_bench
+[224/786] Linking CXX executable vj_pp_transport_test
+[225/786] Linking CXX executable vj400_upload_bench
+[226/786] Linking CXX static library libvj401_roce.a
+[227/786] Linking CXX executable vj_pp_pipeline_test
+[228/786] Linking CXX executable vj_pp_stage_test
+[229/786] Linking CXX executable vj_pp_stage
+[230/786] Building CXX object CMakeFiles/vegajet_kfd_stub.dir/core/hsaco_gate.cpp.o
+[231/786] Linking CXX executable test_transport_roce
+[232/786] Linking CXX executable vj_roce_ar_bench
+[233/786] Building CXX object CMakeFiles/vegajet_kfd.dir/core/grid_planner.cpp.o
+[234/786] Embedding ui/ assets into ui_assets.hpp
+-- ui_embed: wrote /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/generated/ui_assets.hpp
+[235/786] Building CXX object CMakeFiles/vegajet_core.dir/core/gguf_arch_detect.cpp.o
+[236/786] Building CXX object CMakeFiles/vegajet_core.dir/core/q4_dot8_repack.cpp.o
+[237/786] Building CXX object CMakeFiles/vegajet_core.dir/core/spec_policy.cpp.o
+[238/786] Building CXX object CMakeFiles/vegajet_core.dir/core/moe_route_group.cpp.o
+[239/786] Building CXX object CMakeFiles/vegajet_core.dir/core/hsaco_bundle.cpp.o
+[240/786] Building CXX object CMakeFiles/vegajet_core.dir/core/hw_preflight.cpp.o
+[241/786] Building CXX object CMakeFiles/vegajet_core.dir/core/host_preflight.cpp.o
+[242/786] Building CXX object CMakeFiles/vegajet_core.dir/core/fr_spec.cpp.o
+[243/786] Building CXX object CMakeFiles/vegajet_core.dir/core/gguf_reader.cpp.o
+[244/786] Building CXX object CMakeFiles/vegajet_core.dir/core/quant_unpackers.cpp.o
+[245/786] Building CXX object CMakeFiles/vegajet_core.dir/core/tokenizer.cpp.o
+[246/786] Building CXX object CMakeFiles/vegajet_core.dir/core/prefill_planner.cpp.o
+[247/786] Building CXX object CMakeFiles/vegajet_core.dir/core/quant_repacker.cpp.o
+[248/786] Building CXX object CMakeFiles/vegajet_core.dir/core/gdn_vshard.cpp.o
+[249/786] Building CXX object CMakeFiles/vegajet_core.dir/core/sharder.cpp.o
+[250/786] Building CXX object CMakeFiles/vegajet_core.dir/core/ssm_state.cpp.o
+[251/786] Building CXX object CMakeFiles/vegajet_core.dir/core/topology_planner.cpp.o
+[252/786] Building CXX object CMakeFiles/vegajet_kfd_stub.dir/core/gpu_select.cpp.o
+[253/786] Building CXX object CMakeFiles/vegajet_core.dir/core/kv_cache.cpp.o
+[254/786] Building CXX object CMakeFiles/vegajet_core.dir/core/dflash_host.cpp.o
+[255/786] Building CXX object CMakeFiles/vegajet_core.dir/core/hw_profile.cpp.o
+[256/786] Building CXX object CMakeFiles/vegajet_core.dir/core/spec_engine.cpp.o
+[257/786] Building CXX object CMakeFiles/vegajet_kfd.dir/core/gpu_select.cpp.o
+[258/786] Building CXX object CMakeFiles/vegajet_core.dir/core/gdn_treewy_engine.cpp.o
+[259/786] Building CXX object CMakeFiles/vegajet_core.dir/core/grid_planner.cpp.o
+[260/786] Building CXX object CMakeFiles/vegajet_core.dir/core/launch_planner.cpp.o
+[261/786] Building CXX object CMakeFiles/vegajet_core.dir/core/sampler.cpp.o
+[262/786] Building CXX object CMakeFiles/vegajet_core.dir/core/bpe_tokenizer.cpp.o
+[263/786] Building CXX object CMakeFiles/vegajet_core.dir/core/hsaco_isa_scan.cpp.o
+[264/786] Building CXX object CMakeFiles/vegajet_core.dir/core/suffix_trie.cpp.o
+[265/786] Building CXX object CMakeFiles/vegajet_core.dir/core/moe_lru_cache.cpp.o
+[266/786] Building CXX object CMakeFiles/vegajet_core.dir/core/paged_kv.cpp.o
+[267/786] Building CXX object CMakeFiles/vegajet_core.dir/core/moe_offload.cpp.o
+[268/786] Building CXX object CMakeFiles/vegajet_core.dir/core/spec_cascade.cpp.o
+[269/786] Building CXX object CMakeFiles/vegajet_core.dir/core/vram_planner.cpp.o
+[270/786] Building CXX object CMakeFiles/vegajet_core.dir/core/ple_pregather.cpp.o
+[271/786] Building CXX object CMakeFiles/vegajet_core.dir/core/route_union.cpp.o
+[272/786] Building CXX object CMakeFiles/vegajet_core.dir/core/kv_quant_oracle.cpp.o
+[273/786] Building CXX object CMakeFiles/vegajet_core.dir/core/evict_depth.cpp.o
+[274/786] Building CXX object CMakeFiles/vegajet_core.dir/core/evict_controller.cpp.o
+[275/786] Building CXX object CMakeFiles/vegajet_core.dir/core/tp3_plan.cpp.o
+[276/786] Building CXX object CMakeFiles/vegajet_core.dir/core/warm_bench.cpp.o
+[277/786] Building CXX object CMakeFiles/vegajet_core.dir/core/doctor_rules.cpp.o
+[278/786] Building CXX object CMakeFiles/vegajet_core.dir/core/async_table_prefetch.cpp.o
+[279/786] Building CXX object CMakeFiles/vegajet_core.dir/core/tool_call_parser.cpp.o
+[280/786] Building CXX object CMakeFiles/vegajet_core.dir/core/gpu_select.cpp.o
+[281/786] Building CXX object CMakeFiles/vegajet_kfd_stub.dir/core/kfd_runtime.cpp.o
+[282/786] Building CXX object CMakeFiles/vegajet_core.dir/ops/op_desc.cpp.o
+[283/786] Building CXX object CMakeFiles/vegajet_core.dir/core/request_scheduler.cpp.o
+[284/786] Building CXX object CMakeFiles/vegajet_core.dir/core/quant_registry.cpp.o
+[285/786] Building CXX object CMakeFiles/vegajet_core.dir/ops/layer_plan.cpp.o
+[286/786] Building CXX object CMakeFiles/vegajet_core.dir/core/rig_planner.cpp.o
+[287/786] Building CXX object CMakeFiles/vegajet_core.dir/core/pretok_families.cpp.o
+[288/786] Building CXX object CMakeFiles/vegajet_core.dir/core/prefix_cache.cpp.o
+[289/786] Building CXX object CMakeFiles/vegajet_core.dir/core/sampler_stack.cpp.o
+[290/786] Building CXX object CMakeFiles/vegajet_core.dir/core/cont_batch.cpp.o
+[291/786] Building CXX object CMakeFiles/vegajet_core.dir/core/chat_template.cpp.o
+[292/786] Building CXX object CMakeFiles/vegajet_core.dir/core/moe_lru_sealed.cpp.o
+[293/786] Building CXX object CMakeFiles/vegajet_core.dir/core/moe_slot_budget.cpp.o
+[294/786] Building CXX object CMakeFiles/vegajet_core.dir/core/moe_slot_launch.cpp.o
+[295/786] Building CXX object CMakeFiles/vegajet_core.dir/core/spec_replay.cpp.o
+[296/786] Building CXX object CMakeFiles/vegajet_core.dir/core/mtp_draft.cpp.o
+[297/786] Building CXX object CMakeFiles/vegajet_core.dir/core/tool_parser.cpp.o
+[298/786] Building CXX object CMakeFiles/vegajet_core.dir/core/prefill_sched.cpp.o
+[299/786] Building CXX object CMakeFiles/vegajet_core.dir/core/portability.cpp.o
+[300/786] Building CXX object CMakeFiles/vegajet_core.dir/core/swarm_router.cpp.o
+[301/786] Building CXX object CMakeFiles/vegajet_core.dir/core/anthropic_shim.cpp.o
+[302/786] Building CXX object CMakeFiles/vegajet_core.dir/core/grammar.cpp.o
+[303/786] Building CXX object CMakeFiles/vegajet_core.dir/core/metrics.cpp.o
+[304/786] Building CXX object CMakeFiles/vegajet_core.dir/core/bench_json.cpp.o
+[305/786] Building CXX object CMakeFiles/vegajet_core.dir/core/offload/engram.cpp.o
+[306/786] Building CXX object CMakeFiles/vegajet_core.dir/core/offload/policies.cpp.o
+[307/786] Building CXX object CMakeFiles/vegajet_core.dir/core/offload/executor.cpp.o
+[308/786] Building CXX object CMakeFiles/vegajet_core.dir/core/offload/host.cpp.o
+[309/786] Building CXX object CMakeFiles/vegajet_core.dir/core/runtime_adapter.cpp.o
+[310/786] Building CXX object CMakeFiles/vegajet_core.dir/core/autopack/cache.cpp.o
+[311/786] Building CXX object CMakeFiles/vegajet_core.dir/core/offload/cold_executor.cpp.o
+[312/786] Building CXX object CMakeFiles/vegajet_core.dir/core/autopack/placement.cpp.o
+[313/786] Building CXX object CMakeFiles/vegajet_core.dir/core/hot_promoter.cpp.o
+[314/786] Building CXX object CMakeFiles/vegajet_core.dir/backends/vulkan/vk_device_select.cpp.o
+[315/786] Building CXX object CMakeFiles/vegajet_core.dir/core/promoter_stage.cpp.o
+[316/786] Building CXX object CMakeFiles/vegajet_kfd.dir/core/host_preflight.cpp.o
+[317/786] Building CXX object CMakeFiles/vegajet_core.dir/core/capacity_plan.cpp.o
+[318/786] Building CXX object CMakeFiles/vegajet_core.dir/core/row_source.cpp.o
+[319/786] Building CXX object CMakeFiles/vegajet_kfd_stub.dir/core/host_preflight.cpp.o
+[320/786] Building CXX object CMakeFiles/vegajet_core.dir/core/load_upload.cpp.o
+[321/786] Building CXX object CMakeFiles/vegajet_core.dir/core/weight_loader.cpp.o
+[322/786] Building CXX object CMakeFiles/vegajet_core.dir/core/transport/verbs.cpp.o
+[323/786] Building CXX object CMakeFiles/vegajet_core.dir/core/offload/ddr_backend.cpp.o
+[324/786] Building CXX object CMakeFiles/vegajet_core.dir/core/transport/tcp_transport.cpp.o
+[325/786] Building CXX object CMakeFiles/vegajet_core.dir/core/transport/roce_transport.cpp.o
+[326/786] Building CXX object CMakeFiles/vegajet_core.dir/core/log.cpp.o
+[327/786] Building CXX object CMakeFiles/vegajet_core.dir/core/cors.cpp.o
+[328/786] Building CXX object CMakeFiles/vegajet_core.dir/core/config.cpp.o
+[329/786] Building CXX object CMakeFiles/vegajet_core.dir/core/kv_ship.cpp.o
+[330/786] Building CXX object CMakeFiles/vegajet_core.dir/core/vjpack_write.cpp.o
+[331/786] Building CXX object CMakeFiles/vegajet_core.dir/core/vjpack_load.cpp.o
+[332/786] Building CXX object CMakeFiles/vegajet_core.dir/core/autopack/planes.cpp.o
+[333/786] Building CXX object CMakeFiles/vegajet_core.dir/core/hsaco_gate.cpp.o
+[334/786] Building CXX object CMakeFiles/vegajet_core.dir/core/error_catalog.cpp.o
+[335/786] Building CXX object CMakeFiles/vegajet_core.dir/core/vjpack_upload.cpp.o
+[336/786] Building CXX object CMakeFiles/vegajet_core.dir/core/offload/cpu_ring_backend.cpp.o
+[337/786] Building CXX object CMakeFiles/vegajet_core.dir/core/doctor_fix.cpp.o
+[338/786] Building CXX object CMakeFiles/vegajet_core.dir/core/auto_defaults.cpp.o
+[339/786] Building CXX object CMakeFiles/vj_hsaco_gate.dir/tools/hsaco_gate_main.cpp.o
+[340/786] Building CXX object CMakeFiles/vegajet_core.dir/core/hot_refill.cpp.o
+[341/786] Building CXX object CMakeFiles/vj_isa_scan.dir/tools/vj_isa_scan_main.cpp.o
+[342/786] Building CXX object CMakeFiles/vegajet_core.dir/core/offload/cuda.cpp.o
+[343/786] Building CXX object CMakeFiles/vegajet_models.dir/models/registry.cpp.o
+[344/786] Building CXX object CMakeFiles/vegajet_models.dir/models/qwen4exp/qwen4exp_model.cpp.o
+[345/786] Building CXX object CMakeFiles/vegajet_models.dir/models/builtin_models.cpp.o
+[346/786] Building CXX object CMakeFiles/vj_mock_serve.dir/tools/vj_mock_serve_main.cpp.o
+[347/786] Building CXX object CMakeFiles/vegajet_core.dir/core/wire_normal_adapter.cpp.o
+[348/786] Building CXX object CMakeFiles/vegajet_models.dir/models/ornith/ornith_runner.cpp.o
+[349/786] Building CXX object CMakeFiles/vegajet_models.dir/models/ornith/ornith_loader.cpp.o
+[350/786] Building CXX object CMakeFiles/vegajet_models.dir/agent/MODEL_TEMPLATE/declarative_model.cpp.o
+[351/786] Building CXX object CMakeFiles/vegajet_models.dir/models/model_blueprints.cpp.o
+[352/786] Building CXX object CMakeFiles/vegajet_cli.dir/cli/http_mini.cpp.o
+[353/786] Building CXX object CMakeFiles/vegajet_models.dir/models/qwen4exp/qwen4exp_ref.cpp.o
+[354/786] Building CXX object CMakeFiles/vegajet_cli.dir/cli/chat_repl.cpp.o
+[355/786] Building CXX object CMakeFiles/test_ornith_mega.dir/tests/test_ornith_mega.cpp.o
+[356/786] Building CXX object CMakeFiles/vegajet_cli.dir/cli/tui_top.cpp.o
+[357/786] Building CXX object CMakeFiles/vegajet_cli.dir/cli/serve_cmd.cpp.o
+[358/786] Building CXX object CMakeFiles/vegajet_cli.dir/cli/ui_api.cpp.o
+[359/786] Building CXX object CMakeFiles/test_tokenizer.dir/tests/test_tokenizer.cpp.o
+[360/786] Building CXX object CMakeFiles/test_parser_gguf_overflow.dir/tests/test_parser_gguf_overflow.cpp.o
+[361/786] Building CXX object CMakeFiles/test_ornith_mega_math.dir/tests/test_ornith_mega_math.cpp.o
+[362/786] Building CXX object CMakeFiles/test_parser_gguf_tensor_count.dir/tests/test_parser_gguf_tensor_count.cpp.o
+[363/786] Building CXX object CMakeFiles/test_parser_gguf_ne.dir/tests/test_parser_gguf_ne.cpp.o
+[364/786] Building CXX object CMakeFiles/test_gguf_reader.dir/tests/test_gguf_reader.cpp.o
+[365/786] Building CXX object CMakeFiles/test_parser_tok_count.dir/tests/test_parser_tok_count.cpp.o
+[366/786] Building CXX object CMakeFiles/test_parser_tok_nested.dir/tests/test_parser_tok_nested.cpp.o
+[367/786] Building CXX object CMakeFiles/test_parser_ornith_nextn.dir/tests/test_parser_ornith_nextn.cpp.o
+[368/786] Building CXX object CMakeFiles/test_parser_ornith_div0.dir/tests/test_parser_ornith_div0.cpp.o
+[369/786] Building CXX object CMakeFiles/test_parser_tpl_depth.dir/tests/test_parser_tpl_depth.cpp.o
+[370/786] Building CXX object CMakeFiles/test_parser_tpl_loops.dir/tests/test_parser_tpl_loops.cpp.o
+[371/786] Building CXX object CMakeFiles/test_quant_repacker.dir/tests/test_quant_repacker.cpp.o
+[372/786] Building CXX object CMakeFiles/test_quant_unpackers.dir/tests/test_quant_unpackers.cpp.o
+[373/786] Building CXX object CMakeFiles/test_quant_registry_plan.dir/tests/test_quant_registry_plan.cpp.o
+[374/786] Building CXX object CMakeFiles/test_sharder.dir/tests/test_sharder.cpp.o
+[375/786] Building CXX object CMakeFiles/test_ornith_loader.dir/tests/test_ornith_loader.cpp.o
+[376/786] Building CXX object CMakeFiles/test_top8_wg0.dir/tests/test_top8_wg0.cpp.o
+[377/786] Building CXX object CMakeFiles/test_raw_token_reference.dir/tests/test_raw_token_reference.cpp.o
+[378/786] Building CXX object CMakeFiles/test_topology_planner.dir/tests/test_topology_planner.cpp.o
+[379/786] Building CXX object CMakeFiles/test_gdn_vshard.dir/tests/test_gdn_vshard.cpp.o
+[380/786] Building CXX object CMakeFiles/test_grid_planner.dir/tests/test_grid_planner.cpp.o
+[381/786] Building CXX object CMakeFiles/test_hsaco_gate.dir/tests/test_hsaco_gate.cpp.o
+[382/786] Building CXX object CMakeFiles/vegajet_core.dir/core/kfd_execute.cpp.o
+[383/786] Building CXX object CMakeFiles/test_gdn_wire_pack.dir/tests/test_gdn_wire_pack.cpp.o
+[384/786] Building CXX object CMakeFiles/test_tokenizer_samplers.dir/tests/test_tokenizer_samplers.cpp.o
+[385/786] Building CXX object CMakeFiles/test_gdn_treewy_launch.dir/tests/test_gdn_treewy_launch.cpp.o
+[386/786] Building CXX object CMakeFiles/test_spec_engine.dir/tests/test_spec_engine.cpp.o
+[387/786] Building CXX object CMakeFiles/test_fr_spec.dir/tests/test_fr_spec.cpp.o
+[388/786] Building CXX object CMakeFiles/test_spec_flash_ref.dir/tests/test_spec_flash_ref.cpp.o
+[389/786] Building CXX object CMakeFiles/test_spec_governor.dir/tests/test_spec_governor.cpp.o
+[390/786] Building CXX object CMakeFiles/test_hsaco_bundle.dir/tests/test_hsaco_bundle.cpp.o
+[391/786] Building CXX object CMakeFiles/test_spec_policy.dir/tests/test_spec_policy.cpp.o
+[392/786] Building CXX object CMakeFiles/test_spec_gate.dir/tests/test_spec_gate.cpp.o
+[393/786] Building CXX object CMakeFiles/test_dflash_host.dir/tests/test_dflash_host.cpp.o
+[394/786] Building CXX object CMakeFiles/test_gdn_batch_order.dir/tests/test_gdn_batch_order.cpp.o
+[395/786] Building CXX object CMakeFiles/test_spec_gdn_ref.dir/tests/test_spec_gdn_ref.cpp.o
+[396/786] Building CXX object CMakeFiles/test_q4_dot8.dir/tests/test_q4_dot8.cpp.o
+[397/786] Building CXX object CMakeFiles/test_verify_path.dir/tests/test_verify_path.cpp.o
+[398/786] Building CXX object CMakeFiles/vegajet_core.dir/core/engine_factory.cpp.o
+[399/786] Building CXX object CMakeFiles/test_aql_ring_deadlock.dir/tests/test_aql_ring_deadlock.cpp.o
+[400/786] Building CXX object CMakeFiles/test_decode_vocab_mubuf_argmax.dir/tests/test_decode_vocab_mubuf_argmax.cpp.o
+[401/786] Building CXX object CMakeFiles/test_prefill_planner.dir/tests/test_prefill_planner.cpp.o
+[402/786] Building CXX object CMakeFiles/test_prefix_batching.dir/tests/test_prefix_batching.cpp.o
+[403/786] Building CXX object CMakeFiles/test_prefill_ref.dir/tests/test_prefill_ref.cpp.o
+[404/786] Building CXX object CMakeFiles/test_moe_route_group.dir/tests/test_moe_route_group.cpp.o
+[405/786] Building CXX object CMakeFiles/test_prefill_dot8_kld.dir/tests/test_prefill_dot8_kld.cpp.o
+[406/786] Building CXX object CMakeFiles/test_prefill_dot8_fwht_kld.dir/tests/test_prefill_dot8_fwht_kld.cpp.o
+[407/786] Building CXX object CMakeFiles/test_prefill_moe_iq_lds.dir/tests/test_prefill_moe_iq_lds.cpp.o
+[408/786] Building CXX object CMakeFiles/vegajet_models.dir/models/ornith/ornith_treewy.cpp.o
+[409/786] Building CXX object CMakeFiles/test_super_critical_down.dir/tests/test_super_critical_down.cpp.o
+[410/786] Building CXX object CMakeFiles/test_grid_planner_splitk.dir/tests/test_grid_planner_splitk.cpp.o
+[411/786] Building CXX object CMakeFiles/test_router_s240.dir/tests/test_router_s240.cpp.o
+[412/786] Building CXX object CMakeFiles/test_audit_invariants.dir/tests/test_audit_invariants.cpp.o
+[413/786] Building CXX object CMakeFiles/test_tcc_anti_camping.dir/tests/test_tcc_anti_camping.cpp.o
+[414/786] Building CXX object CMakeFiles/test_asymmetric_sharder.dir/tests/test_asymmetric_sharder.cpp.o
+[415/786] Building CXX object CMakeFiles/test_declarative_template.dir/tests/test_declarative_template.cpp.o
+[416/786] Building CXX object CMakeFiles/test_sampler.dir/tests/test_sampler.cpp.o
+[417/786] Building CXX object CMakeFiles/test_opgraph_multi_arch.dir/tests/test_opgraph_multi_arch.cpp.o
+[418/786] Building CXX object CMakeFiles/test_host_preflight.dir/tests/test_host_preflight.cpp.o
+[419/786] Building CXX object CMakeFiles/test_hsaco_isa_scan.dir/tests/test_hsaco_isa_scan.cpp.o
+[420/786] Building CXX object CMakeFiles/test_server_sse.dir/tests/test_server_sse.cpp.o
+[421/786] Building CXX object CMakeFiles/test_vram_planner.dir/tests/test_vram_planner.cpp.o
+[422/786] Building CXX object CMakeFiles/test_moe_slot_budget.dir/tests/test_moe_slot_budget.cpp.o
+[423/786] Building CXX object CMakeFiles/test_moe_lru_cache.dir/tests/test_moe_lru_cache.cpp.o
+[424/786] Building CXX object CMakeFiles/test_kfd_arena_tiers.dir/tests/test_kfd_arena_tiers.cpp.o
+[425/786] Building CXX object CMakeFiles/test_moe_offload.dir/tests/test_moe_offload.cpp.o
+[426/786] Building CXX object CMakeFiles/test_moe_slot_launch.dir/tests/test_moe_slot_launch.cpp.o
+[427/786] Building CXX object CMakeFiles/test_moe_lru_sealed_hit_parity.dir/tests/test_moe_lru_sealed_hit_parity.cpp.o
+[428/786] Building CXX object CMakeFiles/test_moe_lru_sealed.dir/tests/test_moe_lru_sealed.cpp.o
+[429/786] Building CXX object CMakeFiles/test_moe_slot_budget_production.dir/tests/test_moe_slot_budget_production.cpp.o
+[430/786] Building CXX object CMakeFiles/test_moe_slot_budget_draft.dir/tests/test_moe_slot_budget_draft.cpp.o
+[431/786] Building CXX object CMakeFiles/test_fr_spec_lossless.dir/tests/test_fr_spec_lossless.cpp.o
+[432/786] Building CXX object CMakeFiles/test_spec_cascade.dir/tests/test_spec_cascade.cpp.o
+[433/786] Building CXX object CMakeFiles/test_acceptmoe.dir/tests/test_acceptmoe.cpp.o
+[434/786] Building CXX object CMakeFiles/test_fwht_kld_oracle.dir/tests/test_fwht_kld_oracle.cpp.o
+[435/786] Building CXX object CMakeFiles/test_gdn_verify_oracle.dir/tests/test_gdn_verify_oracle.cpp.o
+[436/786] Building CXX object CMakeFiles/test_suffix_trie.dir/tests/test_suffix_trie.cpp.o
+[437/786] Building CXX object CMakeFiles/test_gdn_conv_splitv8_ref.dir/tests/test_gdn_conv_splitv8_ref.cpp.o
+[438/786] Building CXX object CMakeFiles/test_spec_replay.dir/tests/test_spec_replay.cpp.o
+[439/786] Building CXX object CMakeFiles/test_paged_kv.dir/tests/test_paged_kv.cpp.o
+[440/786] Building CXX object CMakeFiles/test_mtp_draft.dir/tests/test_mtp_draft.cpp.o
+[441/786] Building CXX object CMakeFiles/test_prefill_sched.dir/tests/test_prefill_sched.cpp.o
+[442/786] Building CXX object CMakeFiles/test_bpe_tokenizer.dir/tests/test_bpe_tokenizer.cpp.o
+[443/786] Building CXX object CMakeFiles/test_hw_preflight.dir/tests/test_hw_preflight.cpp.o
+[444/786] Building CXX object CMakeFiles/test_ple_pregather.dir/tests/test_ple_pregather.cpp.o
+[445/786] Building CXX object CMakeFiles/test_doctor_mock_sysfs.dir/tests/test_doctor_mock_sysfs.cpp.o
+[446/786] Building CXX object CMakeFiles/test_platform_doctor.dir/tests/test_platform_doctor.cpp.o
+[447/786] Building CXX object CMakeFiles/test_route_union.dir/tests/test_route_union.cpp.o
+[448/786] Building CXX object CMakeFiles/test_kv_quant_oracle.dir/tests/test_kv_quant_oracle.cpp.o
+[449/786] Building CXX object CMakeFiles/test_evict_controller.dir/tests/test_evict_controller.cpp.o
+[450/786] Building CXX object CMakeFiles/test_evict_depth.dir/tests/test_evict_depth.cpp.o
+[451/786] Building CXX object CMakeFiles/test_tp3_plan.dir/tests/test_tp3_plan.cpp.o
+[452/786] Building CXX object CMakeFiles/test_model_blueprints.dir/tests/test_model_blueprints.cpp.o
+[453/786] Building CXX object CMakeFiles/test_tool_call_parser.dir/tests/test_tool_call_parser.cpp.o
+[454/786] Building CXX object CMakeFiles/test_async_table_prefetch.dir/tests/test_async_table_prefetch.cpp.o
+[455/786] Building CXX object CMakeFiles/test_grammar_api_swarm.dir/tests/test_grammar_api_swarm.cpp.o
+[456/786] Building CXX object CMakeFiles/test_gpu_select.dir/tests/test_gpu_select.cpp.o
+[457/786] Building CXX object CMakeFiles/test_server_tools.dir/tests/test_server_tools.cpp.o
+[458/786] Building CXX object CMakeFiles/vj_mini_gguf.dir/tests/vj_mini_gguf_main.cpp.o
+[459/786] Building CXX object CMakeFiles/test_request_scheduler.dir/tests/test_request_scheduler.cpp.o
+[460/786] Building CXX object CMakeFiles/test_observability_chat.dir/tests/test_observability_chat.cpp.o
+[461/786] Building CXX object CMakeFiles/test_portability.dir/tests/test_portability.cpp.o
+[462/786] Building CXX object CMakeFiles/test_token_dump.dir/tests/test_token_dump.cpp.o
+[463/786] Building CXX object CMakeFiles/vegajet_universal.dir/universal_draft/core/emit_bytecode.cpp.o
+[464/786] Building CXX object CMakeFiles/test_power_telemetry.dir/tests/test_power_telemetry.cpp.o
+[465/786] Building CXX object CMakeFiles/vegajet_universal.dir/universal_draft/core/fusion_pass.cpp.o
+[466/786] Building CXX object CMakeFiles/test_bench_json.dir/tests/test_bench_json.cpp.o
+[467/786] Building CXX object CMakeFiles/vegajet_universal.dir/universal_draft/core/universal_ir.cpp.o
+[468/786] Building CXX object CMakeFiles/vegajet_universal.dir/universal_draft/core/onboard_shard.cpp.o
+[469/786] Building CXX object CMakeFiles/test_universal_compiler.dir/universal_draft/tests/test_universal_compiler.cpp.o
+[470/786] Building CXX object CMakeFiles/vegajet_universal.dir/universal_draft/core/universal_quant.cpp.o
+[471/786] Building CXX object CMakeFiles/vegajet_universal.dir/universal_draft/core/tiny_execution.cpp.o
+[472/786] Building CXX object CMakeFiles/vegajet_universal.dir/universal_draft/core/workspace_packer.cpp.o
+[473/786] Building CXX object CMakeFiles/vegajet_universal.dir/universal_draft/ops/vj_vm_cpu.cpp.o
+[474/786] Building CXX object CMakeFiles/test_universal_quant.dir/universal_draft/tests/test_universal_quant.cpp.o
+[475/786] Building CXX object CMakeFiles/vegajet_kfd.dir/core/kfd_runtime.cpp.o
+[476/786] Building CXX object CMakeFiles/test_universal_vm.dir/universal_draft/tests/test_universal_vm.cpp.o
+[477/786] Building CXX object CMakeFiles/vegajet_core.dir/core/doctor.cpp.o
+[478/786] Building CXX object CMakeFiles/test_sub4.dir/tests/test_sub4.cpp.o
+[479/786] Building CXX object CMakeFiles/test_plug_and_play_e2e.dir/universal_draft/tests/test_plug_and_play_e2e.cpp.o
+[480/786] Building CXX object CMakeFiles/test_offload_host.dir/tests/test_offload_host.cpp.o
+[481/786] Building CXX object CMakeFiles/test_kvq.dir/tests/test_kvq.cpp.o
+[482/786] Building CXX object CMakeFiles/test_offload_cuda_ring.dir/tests/test_offload_cuda_ring.cpp.o
+[483/786] Building CXX object CMakeFiles/test_offload_policies.dir/tests/test_offload_policies.cpp.o
+[484/786] Building CXX object CMakeFiles/test_offload_engram.dir/tests/test_offload_engram.cpp.o
+[485/786] Building CXX object CMakeFiles/vj_offload_bench.dir/tools/vj_offload_bench.cpp.o
+[486/786] Building CXX object CMakeFiles/vj_sub4_quality.dir/tools/vj_sub4_quality.cpp.o
+[487/786] Building CXX object CMakeFiles/test_batch_layout.dir/tests/test_batch_layout.cpp.o
+[488/786] Building CXX object CMakeFiles/test_sub4_integration.dir/tests/test_sub4_integration.cpp.o
+[489/786] Building CXX object CMakeFiles/test_ornith_down_offload.dir/tests/test_ornith_down_offload.cpp.o
+[490/786] Building CXX object CMakeFiles/test_offload_executor.dir/tests/test_offload_executor.cpp.o
+[491/786] Building CXX object CMakeFiles/test_slot_batch_engine.dir/tests/test_slot_batch_engine.cpp.o
+[492/786] Building CXX object CMakeFiles/vegajet_core.dir/core/feature_registry.cpp.o
+[493/786] Building CXX object CMakeFiles/test_cold_spill.dir/tests/test_cold_spill.cpp.o
+[494/786] Building CXX object CMakeFiles/test_cold_unpack.dir/tests/test_cold_unpack.cpp.o
+[495/786] Building CXX object CMakeFiles/vj_cold_bench.dir/tools/vj_cold_bench.cpp.o
+[496/786] Building CXX object CMakeFiles/test_feature_registry.dir/tests/test_feature_registry.cpp.o
+[497/786] Building CXX object CMakeFiles/test_runtime_adapter.dir/tests/test_runtime_adapter.cpp.o
+[498/786] Building CXX object CMakeFiles/test_planner_headroom.dir/tests/test_planner_headroom.cpp.o
+[499/786] Building CXX object CMakeFiles/test_warm_bench_protocol.dir/tests/test_warm_bench_protocol.cpp.o
+[500/786] Building CXX object CMakeFiles/test_server_logprobs.dir/tests/test_server_logprobs.cpp.o
+[501/786] Building CXX object CMakeFiles/test_infra_config.dir/tests/test_infra_config.cpp.o
+[502/786] Building CXX object CMakeFiles/test_sampler_logits_dump.dir/tests/test_sampler_logits_dump.cpp.o
+[503/786] Building CXX object CMakeFiles/vj_ir_gpu_bind.dir/ir/gpu/bind.cpp.o
+[504/786] Building CXX object CMakeFiles/test_qwen4exp_ref_ops.dir/tests/test_qwen4exp_ref_ops.cpp.o
+[505/786] Building CXX object CMakeFiles/vj_qwen4exp_ref.dir/models/qwen4exp/qwen4exp_ref_main.cpp.o
+[506/786] Building CXX object CMakeFiles/test_ir_gpu_bind_cpu.dir/tests/test_ir_gpu_bind_cpu.cpp.o
+[507/786] Building CXX object CMakeFiles/test_spec_suffix_wire.dir/tests/test_spec_suffix_wire.cpp.o
+[508/786] Building CXX object CMakeFiles/test_server_vj_api.dir/tests/test_server_vj_api.cpp.o
+[509/786] Building CXX object CMakeFiles/test_server_ui.dir/tests/test_server_ui.cpp.o
+[510/786] Building CXX object CMakeFiles/test_autopack_placement.dir/tests/test_autopack_placement.cpp.o
+[511/786] Building CXX object CMakeFiles/vegajet_core.dir/core/kfd_runtime.cpp.o
+[512/786] Building CXX object CMakeFiles/test_autopack_placement.dir/cli/reference_plan.cpp.o
+[513/786] Building CXX object CMakeFiles/test_plan_hybrid_kv.dir/tests/test_plan_hybrid_kv.cpp.o
+[514/786] Building CXX object CMakeFiles/vj_pack_write.dir/tools/vj_pack_write.cpp.o
+[515/786] Building CXX object CMakeFiles/test_universal_vm_gpu.dir/tests/test_universal_vm_gpu.cpp.o
+[516/786] Building CXX object CMakeFiles/test_vjpack_upload.dir/tests/test_vjpack_upload.cpp.o
+[517/786] Building CXX object CMakeFiles/test_vjpack_load.dir/tests/test_vjpack_load.cpp.o
+[518/786] Building CXX object CMakeFiles/test_vjpack_oracle_identity.dir/tests/test_vjpack_oracle_identity.cpp.o
+[519/786] Building CXX object CMakeFiles/test_vj205_parity.dir/ir/tests/test_vj205_parity.cpp.o
+[520/786] Building CXX object CMakeFiles/test_auto_defaults.dir/tests/test_auto_defaults.cpp.o
+[521/786] Building CXX object CMakeFiles/test_cpu_ring_backend.dir/tests/test_cpu_ring_backend.cpp.o
+[522/786] Building CXX object CMakeFiles/test_doctor_fix.dir/tests/test_doctor_fix.cpp.o
+[523/786] Building CXX object CMakeFiles/vj_kvq_bench.dir/tools/vj_kvq_bench.cpp.o
+[524/786] Building CXX object CMakeFiles/vj_cwsr_probe.dir/tools/vj_cwsr_probe.cpp.o
+[525/786] Building CXX object CMakeFiles/test_bench_compare.dir/tests/test_bench_compare.cpp.o
+[526/786] Building CXX object CMakeFiles/test_slim_drafter.dir/tests/test_slim_drafter.cpp.o
+[527/786] Building CXX object CMakeFiles/test_ornith_l4.dir/tests/test_ornith_l4.cpp.o
+[528/786] Building CXX object CMakeFiles/vj_test_sub4_quality.dir/tests/test_sub4_quality.cpp.o
+[529/786] Building CXX object CMakeFiles/vj_test_sub4_autopack.dir/tests/test_sub4_autopack.cpp.o
+[530/786] Building CXX object CMakeFiles/test_kv_ship.dir/tests/test_kv_ship.cpp.o
+[531/786] Building CXX object CMakeFiles/vj_test_sub4_autopack.dir/cli/reference_plan.cpp.o
+[532/786] Building CXX object CMakeFiles/test_hot_refill.dir/tests/test_hot_refill.cpp.o
+[533/786] Building CXX object CMakeFiles/vj_kvship.dir/core/kv_ship.cpp.o
+[534/786] Building CXX object CMakeFiles/test_scheduler_remote.dir/tests/test_scheduler_remote.cpp.o
+[535/786] Linking CXX shared library libvegajet_kfd_stub.so.1.0.0
+[536/786] Creating library symlink libvegajet_kfd_stub.so.1 libvegajet_kfd_stub.so
+[537/786] Linking CXX shared library libvegajet-kfd.so.1.0.0
+[538/786] Creating library symlink libvegajet-kfd.so.1 libvegajet-kfd.so
+[539/786] Linking C executable test_kfd_cabi
+[540/786] Linking C executable vj_kfd_devices
+[541/786] Building CXX object CMakeFiles/test_gdn_treewy_engine.dir/tests/test_gdn_treewy_engine.cpp.o
+[542/786] Building CXX object CMakeFiles/vegajet_core.dir/core/server.cpp.o
+[543/786] Building CXX object CMakeFiles/vj_ir_gpu_bind.dir/ir/gpu/exec.cpp.o
+[544/786] Linking CXX static library libvegajet_core.a
+[545/786] Linking CXX static library libvegajet_cli.a
+[546/786] Linking CXX static library libvegajet_universal.a
+[547/786] Linking CXX executable vj_isa_scan
+[548/786] Linking CXX executable vj_kvq_bench
+[549/786] Linking CXX executable vj_mini_gguf
+[550/786] Linking CXX executable test_offload_engram
+[551/786] Linking CXX executable test_offload_host
+[552/786] Linking CXX executable vj_mock_serve
+[553/786] Linking CXX executable vj_hsaco_gate
+[554/786] Linking CXX executable test_offload_policies
+[555/786] Linking CXX executable test_universal_compiler
+[556/786] Linking CXX executable test_universal_quant
+[557/786] Linking CXX executable test_plug_and_play_e2e
+[558/786] Linking CXX executable test_universal_vm_gpu
+[559/786] Linking CXX executable test_universal_vm
+[560/786] Linking CXX executable test_offload_cuda_ring
+[561/786] Linking CXX executable vj_offload_bench
+[562/786] Linking CXX executable test_cold_unpack
+[563/786] Linking CXX executable test_cold_spill
+[564/786] Linking CXX executable vj_sub4_quality
+[565/786] Linking CXX static library libvj_ir_gpu_bind.a
+[566/786] Linking CXX executable vj_cold_bench
+[567/786] Linking CXX executable vj_cwsr_probe
+[568/786] Linking CXX executable test_infra_config
+[569/786] Linking CXX executable test_sampler_logits_dump
+[570/786] Linking CXX executable test_spec_suffix_wire
+[571/786] Linking CXX executable test_server_ui
+[572/786] Linking CXX executable test_autopack_placement
+[573/786] Linking CXX executable test_server_vj_api
+[574/786] Linking CXX executable test_plan_hybrid_kv
+[575/786] Linking CXX executable test_ir_gpu_bind_cpu
+[576/786] Linking CXX executable test_vjpack_load
+[577/786] Linking CXX executable vj_pack_write
+[578/786] Linking CXX executable test_vjpack_upload
+[579/786] Linking CXX static library libvj_kvship.a
+[580/786] Linking CXX executable test_vj205_parity
+[581/786] Linking CXX executable vj_test_sub4_autopack
+[582/786] Linking CXX executable vj_test_sub4_quality
+[583/786] Linking CXX executable test_cpu_ring_backend
+[584/786] Linking CXX executable test_slim_drafter
+[585/786] Building CXX object CMakeFiles/vj208_offload_bench.dir/tools/vj208_offload_bench.cpp.o
+[586/786] Linking CXX executable vj208_offload_bench
+[587/786] Building CXX object CMakeFiles/test_serve_cli.dir/tests/test_serve_cli.cpp.o
+[588/786] Building CXX object CMakeFiles/vj211_rig.dir/tests/test_userptr_staging.cpp.o
+[589/786] Linking CXX executable vj211_rig
+[590/786] Building CXX object CMakeFiles/test_ir_gpu_bind.dir/tests/test_ir_gpu_bind.cpp.o
+[591/786] Linking CXX executable test_ir_gpu_bind
+[592/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_milo.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_milo.hsaco | 2 kernels, 0 waived, max vgpr_count=20, max code=768 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_milo.hsaco: OK kernels=2 instructions=251 text=1248 B lds_dword=0
+[593/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_kfd_base.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_kfd_base.hsaco | 5 kernels, 0 waived, max vgpr_count=15, max code=1212 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_kfd_base.hsaco: OK kernels=5 instructions=527 text=2912 B lds_dword=0
+[594/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_verify_moe.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_verify_moe.hsaco | 1 kernels, 0 waived, max vgpr_count=60, max code=3552 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_verify_moe.hsaco: OK kernels=1 instructions=655 text=3552 B lds_dword=0
+[595/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ssm_neumann_ops.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ssm_neumann_ops.hsaco | 2 kernels, 0 waived, max vgpr_count=39, max code=2656 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ssm_neumann_ops.hsaco: OK kernels=2 instructions=1067 text=5332 B lds_dword=0
+[596/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_kv_flash_ops.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_kv_flash_ops.hsaco | 2 kernels, 0 waived, max vgpr_count=30, max code=3252 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_kv_flash_ops.hsaco: OK kernels=2 instructions=789 text=4000 B lds_dword=0
+[597/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_l4.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_l4.hsaco | 4 kernels, 0 waived, max vgpr_count=18, max code=3304 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_l4.hsaco: OK kernels=4 instructions=995 text=5384 B lds_dword=0
+[598/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_kvq.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_kvq.hsaco | 2 kernels, 0 waived, max vgpr_count=39, max code=4896 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_kvq.hsaco: OK kernels=2 instructions=1938 text=9504 B lds_dword=0
+[599/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vegajet_megakernel_vm.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vegajet_megakernel_vm.hsaco | 1 kernels, 0 waived, max vgpr_count=53, max code=5604 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vegajet_megakernel_vm.hsaco: OK kernels=1 instructions=1110 text=5604 B lds_dword=0
+[600/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_sub4_dot8.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_sub4_dot8.hsaco | 8 kernels, 0 waived, max vgpr_count=36, max code=3084 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_sub4_dot8.hsaco: OK kernels=8 instructions=4142 text=23504 B lds_dword=0
+[601/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_quant_ops.hsaco
+WARNING: hsaco gate waiver: kernel 'vj_vocab_q8_dp4a_argmax_kernel': vgpr_count=63 > stream limit 48 (waived up to 63)
+WARNING: hsaco gate waiver: kernel 'vj_vocab_q8_dp4a_argmax_batch_kernel': vgpr_count=63 > stream limit 48 (waived up to 63)
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_quant_ops.hsaco | 19 kernels, 2 waived, max vgpr_count=64, max code=3276 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_quant_ops.hsaco: OK kernels=19 instructions=5087 text=29072 B lds_dword=0
+[602/786] Building CXX object CMakeFiles/vj107_aql_soak.dir/tests/vj107_aql_soak.cpp.o
+[603/786] Linking CXX executable vj107_aql_soak
+[604/786] Building CXX object CMakeFiles/test_vj205_dense_gpu.dir/ir/tests/vj205_gpu_driver.cpp.o
+[605/786] Building CXX object CMakeFiles/test_vj205_moe_gpu.dir/ir/tests/vj205_gpu_driver.cpp.o
+[606/786] Linking CXX executable test_vj205_dense_gpu
+[607/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_universal_vm.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_universal_vm.hsaco | 3 kernels, 0 waived, max vgpr_count=64, max code=10108 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_universal_vm.hsaco: OK kernels=3 instructions=4855 text=24956 B lds_dword=0
+[608/786] Linking CXX executable test_vj205_moe_gpu
+[609/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_router_s240.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_router_s240.hsaco | 2 kernels, 0 waived, max vgpr_count=40, max code=2780 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_router_s240.hsaco: OK kernels=2 instructions=653 text=3468 B lds_dword=0
+[610/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_acceptmoe_plain.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_acceptmoe_plain.hsaco | 1 kernels, 0 waived, max vgpr_count=47, max code=2056 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_acceptmoe_plain.hsaco: OK kernels=1 instructions=398 text=2056 B lds_dword=0
+[611/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_ar.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_ar.hsaco | 8 kernels, 0 waived, max vgpr_count=62, max code=13324 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_ar.hsaco: OK kernels=8 instructions=8903 text=45784 B lds_dword=0
+[612/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_moe.hsaco
+WARNING: hsaco gate waiver: kernel 'ornith_moe_gu_iq2s_merged_kernel': vgpr_count=55 > stream limit 48 (waived up to 55)
+WARNING: hsaco gate waiver: kernel 'ornith_moe_gu_q4a8_kernel': vgpr_count=58 > stream limit 48 (waived up to 58)
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_moe.hsaco | 12 kernels, 2 waived, max vgpr_count=64, max code=5824 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_moe.hsaco: OK kernels=12 instructions=4828 text=26740 B lds_dword=0
+[613/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_gdn_sv8.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_gdn_sv8.hsaco | 2 kernels, 0 waived, max vgpr_count=35, max code=3572 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_gdn_sv8.hsaco: OK kernels=2 instructions=917 text=4704 B lds_dword=0
+[614/786] Building CXX object CMakeFiles/vj_sub4_bench.dir/tools/vj_sub4_bench.cpp.o
+[615/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_spec_flash.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_spec_flash.hsaco | 4 kernels, 0 waived, max vgpr_count=47, max code=2624 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_spec_flash.hsaco: OK kernels=4 instructions=1615 text=8844 B lds_dword=0
+[616/786] Linking CXX executable vj_sub4_bench
+[617/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_vocab.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_vocab.hsaco | 7 kernels, 0 waived, max vgpr_count=51, max code=3024 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_vocab.hsaco: OK kernels=7 instructions=2209 text=11824 B lds_dword=0
+[618/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_gemm.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_gemm.hsaco | 9 kernels, 0 waived, max vgpr_count=64, max code=8180 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_gemm.hsaco: OK kernels=9 instructions=6253 text=34292 B lds_dword=0
+[619/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_attn.hsaco
+WARNING: hsaco gate waiver: kernel 'ornith_gdn_wy_prefill_quant_kernel': vgpr_count=65 > tiled limit 64 (waived up to 65)
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_attn.hsaco | 8 kernels, 1 waived, max vgpr_count=65, max code=8508 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_attn.hsaco: OK kernels=8 instructions=7091 text=36668 B lds_dword=0
+[620/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_spec_gdn.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_spec_gdn.hsaco | 2 kernels, 0 waived, max vgpr_count=48, max code=3160 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_spec_gdn.hsaco: OK kernels=2 instructions=858 text=4580 B lds_dword=0
+[621/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_gdn_treewy.hsaco
+/srv/dev/projects/vegajet-qwen4exp/ops/kernels/vj_gdn_treewy_verify.hiph:58:6: warning: failed to meet occupancy target given by 'amdgpu-waves-per-eu' in 'vj_gdn_treewy_verify_kernel': desired occupancy was 4, final occupancy is 1 [-Wpass-failed]
+   58 | void vj_gdn_treewy_verify_kernel(
+      |      ^
+1 warning generated when compiling for gfx906.
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_gdn_treewy.hsaco | 2 kernels, 0 waived, max vgpr_count=26, max code=3788 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_gdn_treewy.hsaco: OK kernels=2 instructions=843 text=4428 B lds_dword=0
+[622/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_gdn_wire_pack.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_gdn_wire_pack.hsaco | 1 kernels, 0 waived, max vgpr_count=14, max code=644 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_gdn_wire_pack.hsaco: OK kernels=1 instructions=130 text=644 B lds_dword=0
+[623/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_moe_m1.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_moe_m1.hsaco | 14 kernels, 0 waived, max vgpr_count=64, max code=12384 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_moe_m1.hsaco: OK kernels=14 instructions=11901 text=68536 B lds_dword=0
+[624/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_moe_lru_refill_dot8.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_moe_lru_refill_dot8.hsaco | 3 kernels, 0 waived, max vgpr_count=33, max code=1792 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_moe_lru_refill_dot8.hsaco: OK kernels=3 instructions=906 text=4628 B lds_dword=0
+[625/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_prefill_dot8_fwht.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_prefill_dot8_fwht.hsaco | 1 kernels, 0 waived, max vgpr_count=22, max code=1608 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_prefill_dot8_fwht.hsaco: OK kernels=1 instructions=306 text=1608 B lds_dword=0
+[626/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_prefill_fa2.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_prefill_fa2.hsaco | 3 kernels, 0 waived, max vgpr_count=63, max code=8028 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_prefill_fa2.hsaco: OK kernels=3 instructions=4001 text=22284 B lds_dword=0
+[627/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_moe_dot8.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_moe_dot8.hsaco | 8 kernels, 0 waived, max vgpr_count=48, max code=6656 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_moe_dot8.hsaco: OK kernels=8 instructions=5947 text=36864 B lds_dword=0
+[628/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_prefill_gemm.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_prefill_gemm.hsaco | 7 kernels, 0 waived, max vgpr_count=63, max code=7268 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_prefill_gemm.hsaco: OK kernels=7 instructions=5208 text=27996 B lds_dword=0
+[629/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_prefill_dot8.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_prefill_dot8.hsaco | 5 kernels, 0 waived, max vgpr_count=64, max code=11192 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_prefill_dot8.hsaco: OK kernels=5 instructions=4250 text=22540 B lds_dword=0
+[630/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_moe_down_grouped.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_moe_down_grouped.hsaco | 5 kernels, 0 waived, max vgpr_count=59, max code=6536 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_moe_down_grouped.hsaco: OK kernels=5 instructions=3614 text=21048 B lds_dword=0
+[631/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_prefill_gdn.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_prefill_gdn.hsaco | 6 kernels, 0 waived, max vgpr_count=57, max code=6700 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_prefill_gdn.hsaco: OK kernels=6 instructions=4553 text=23340 B lds_dword=0
+[632/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_dflash2.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_dflash2.hsaco | 8 kernels, 0 waived, max vgpr_count=63, max code=4188 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_dflash2.hsaco: OK kernels=8 instructions=2245 text=12892 B lds_dword=0
+[633/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_gqa_kvq.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_gqa_kvq.hsaco | 1 kernels, 0 waived, max vgpr_count=57, max code=23872 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_gqa_kvq.hsaco: OK kernels=1 instructions=4567 text=23872 B lds_dword=0
+[634/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_prefill_moe_iq_lds.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_prefill_moe_iq_lds.hsaco | 4 kernels, 0 waived, max vgpr_count=63, max code=10384 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_prefill_moe_iq_lds.hsaco: OK kernels=4 instructions=5839 text=32352 B lds_dword=0
+[635/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_flash_decode_splitkv.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_flash_decode_splitkv.hsaco | 3 kernels, 0 waived, max vgpr_count=39, max code=3572 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_flash_decode_splitkv.hsaco: OK kernels=3 instructions=1615 text=7892 B lds_dword=0
+[636/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_wire_normal.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_wire_normal.hsaco | 5 kernels, 0 waived, max vgpr_count=17, max code=1880 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_wire_normal.hsaco: OK kernels=5 instructions=909 text=5096 B lds_dword=0
+[637/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_w75_vocab_q4a8.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_w75_vocab_q4a8.hsaco | 3 kernels, 0 waived, max vgpr_count=57, max code=12184 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_w75_vocab_q4a8.hsaco: OK kernels=3 instructions=2918 text=15000 B lds_dword=0
+[638/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_moe_weight_major.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_moe_weight_major.hsaco | 1 kernels, 0 waived, max vgpr_count=36, max code=4784 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_moe_weight_major.hsaco: OK kernels=1 instructions=1016 text=4784 B lds_dword=0
+[639/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_sub4_dot8_gemv.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_sub4_dot8_gemv.hsaco | 2 kernels, 0 waived, max vgpr_count=21, max code=1052 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_sub4_dot8_gemv.hsaco: OK kernels=2 instructions=378 text=2244 B lds_dword=0
+[640/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_mega.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_mega.hsaco | 2 kernels, 0 waived, max vgpr_count=64, max code=23096 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_mega.hsaco: OK kernels=9 instructions=8817 text=47904 B lds_dword=0
+mega text gate: ornith_m1_gdn_moe_loop_q3_kernel: kernel=23096 B helpers=1460 B total=24556 B
+mega text gate: ornith_m1_gqa_moe_q3_kernel: kernel=23072 B helpers=1460 B total=24532 B
+[641/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_super.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_super.hsaco | 6 kernels, 0 waived, max vgpr_count=64, max code=22220 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_super.hsaco: OK kernels=6 instructions=14810 text=80564 B lds_dword=0
+[642/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_super_l.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_super_l.hsaco | 4 kernels, 0 waived, max vgpr_count=63, max code=23420 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_super_l.hsaco: OK kernels=4 instructions=15275 text=83188 B lds_dword=0
+[643/786] Building gated (0 B spill, VGPR, code size, ISA scan) gfx906 code object vj_ornith_super_x.hsaco
+hsaco gate PASS: /srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_super_x.hsaco | 4 kernels, 0 waived, max vgpr_count=63, max code=24392 B, 0 B spill
+/srv/dev/projects/vegajet-qwen4exp/build/gpu-gfx906/hsaco/vj_ornith_super_x.hsaco: OK kernels=4 instructions=17398 text=92840 B lds_dword=0
+[644/786] Building CXX object CMakeFiles/vegajet.dir/cli/plan_rig.cpp.o
+[645/786] Building CXX object CMakeFiles/vegajet.dir/cli/inspect.cpp.o
+[646/786] Building CXX object CMakeFiles/vegajet.dir/cli/hardware_report.cpp.o
+[647/786] Building CXX object CMakeFiles/vegajet.dir/cli/reference_plan.cpp.o
+[648/786] Building CXX object CMakeFiles/vegajet.dir/cli/soak.cpp.o
+[649/786] Building CXX object CMakeFiles/vegajet.dir/cli/main.cpp.o
+[650/786] Building CXX object CMakeFiles/vegajet_layer_test.dir/tests/vegajet_layer_test.cpp.o
+[651/786] Building CXX object CMakeFiles/vegajet.dir/cli/bench.cpp.o
+[652/786] Building CXX object CMakeFiles/vegajet_models.dir/models/ornith/ornith_gpu.cpp.o
+[653/786] Linking CXX static library libvegajet_models.a
+[654/786] Linking CXX executable test_ornith_mega
+[655/786] Linking CXX executable test_tokenizer
+[656/786] Linking CXX executable test_parser_gguf_overflow
+[657/786] Linking CXX executable test_gguf_reader
+[658/786] Linking CXX executable test_parser_tok_count
+[659/786] Linking CXX executable test_parser_gguf_ne
+[660/786] Linking CXX executable test_ornith_mega_math
+[661/786] Linking CXX executable test_parser_ornith_nextn
+[662/786] Linking CXX executable test_quant_registry_plan
+[663/786] Linking CXX executable test_parser_tpl_loops
+[664/786] Linking CXX executable test_parser_ornith_div0
+[665/786] Linking CXX executable test_parser_tok_nested
+[666/786] Linking CXX executable test_parser_gguf_tensor_count
+[667/786] Linking CXX executable test_quant_repacker
+[668/786] Linking CXX executable test_parser_tpl_depth
+[669/786] Linking CXX executable test_kfd_arena_tiers
+[670/786] Linking CXX executable test_aql_ring_deadlock
+[671/786] Linking CXX executable test_gdn_vshard
+[672/786] Linking CXX executable test_topology_planner
+[673/786] Linking CXX executable vegajet
+[674/786] Linking CXX executable test_sharder
+[675/786] Linking CXX executable test_grid_planner
+[676/786] Linking CXX executable test_raw_token_reference
+[677/786] Linking CXX executable test_quant_unpackers
+[678/786] Linking CXX executable test_ornith_loader
+[679/786] Linking CXX executable test_gdn_treewy_launch
+[680/786] Linking CXX executable test_top8_wg0
+[681/786] Linking CXX executable test_hsaco_gate
+[682/786] Linking CXX executable test_gdn_wire_pack
+[683/786] Linking CXX executable test_gdn_treewy_engine
+[684/786] Linking CXX executable test_tokenizer_samplers
+[685/786] Linking CXX executable test_spec_gate
+[686/786] Linking CXX executable test_spec_engine
+[687/786] Linking CXX executable test_spec_governor
+[688/786] Linking CXX executable test_fr_spec
+[689/786] Linking CXX executable test_spec_gdn_ref
+[690/786] Linking CXX executable test_spec_policy
+[691/786] Linking CXX executable test_prefix_batching
+[692/786] Linking CXX executable test_hsaco_bundle
+[693/786] Linking CXX executable test_spec_flash_ref
+[694/786] Linking CXX executable test_dflash_host
+[695/786] Linking CXX executable test_verify_path
+[696/786] Linking CXX executable test_gdn_batch_order
+[697/786] Linking CXX executable test_q4_dot8
+[698/786] Linking CXX executable test_moe_route_group
+[699/786] Linking CXX executable test_prefill_planner
+[700/786] Linking CXX executable test_prefill_ref
+[701/786] Linking CXX executable test_prefill_dot8_kld
+[702/786] Linking CXX executable test_super_critical_down
+[703/786] Linking CXX executable test_decode_vocab_mubuf_argmax
+[704/786] Linking CXX executable test_prefill_dot8_fwht_kld
+[705/786] Linking CXX executable test_router_s240
+[706/786] Linking CXX executable test_grid_planner_splitk
+[707/786] Linking CXX executable test_asymmetric_sharder
+[708/786] Linking CXX executable test_audit_invariants
+[709/786] Linking CXX executable test_prefill_moe_iq_lds
+[710/786] Linking CXX executable test_sampler
+[711/786] Linking CXX executable test_opgraph_multi_arch
+[712/786] Linking CXX executable test_tcc_anti_camping
+[713/786] Linking CXX executable test_host_preflight
+[714/786] Linking CXX executable test_hsaco_isa_scan
+[715/786] Linking CXX executable test_server_sse
+[716/786] Linking CXX executable test_declarative_template
+[717/786] Linking CXX executable test_moe_lru_cache
+[718/786] Linking CXX executable test_vram_planner
+[719/786] Linking CXX executable test_moe_slot_budget
+[720/786] Linking CXX executable test_moe_offload
+[721/786] Linking CXX executable test_moe_lru_sealed
+[722/786] Linking CXX executable test_moe_slot_launch
+[723/786] Linking CXX executable test_spec_cascade
+[724/786] Linking CXX executable test_moe_slot_budget_production
+[725/786] Linking CXX executable test_suffix_trie
+[726/786] Linking CXX executable test_moe_slot_budget_draft
+[727/786] Linking CXX executable test_moe_lru_sealed_hit_parity
+[728/786] Linking CXX executable test_fr_spec_lossless
+[729/786] Linking CXX executable test_fwht_kld_oracle
+[730/786] Linking CXX executable test_acceptmoe
+[731/786] Linking CXX executable test_gdn_conv_splitv8_ref
+[732/786] Linking CXX executable test_gdn_verify_oracle
+[733/786] Linking CXX executable test_bpe_tokenizer
+[734/786] Linking CXX executable test_paged_kv
+[735/786] Linking CXX executable test_spec_replay
+[736/786] Linking CXX executable test_prefill_sched
+[737/786] Linking CXX executable test_mtp_draft
+[738/786] Linking CXX executable test_doctor_mock_sysfs
+[739/786] Linking CXX executable test_hw_preflight
+[740/786] Linking CXX executable test_ple_pregather
+[741/786] Linking CXX executable test_evict_controller
+[742/786] Linking CXX executable test_platform_doctor
+[743/786] Linking CXX executable test_kv_quant_oracle
+[744/786] Linking CXX executable test_evict_depth
+[745/786] Linking CXX executable test_route_union
+[746/786] Linking CXX executable test_tp3_plan
+[747/786] Linking CXX executable test_tool_call_parser
+[748/786] Linking CXX executable test_async_table_prefetch
+[749/786] Linking CXX executable test_grammar_api_swarm
+[750/786] Linking CXX executable test_model_blueprints
+[751/786] Linking CXX executable test_server_tools
+[752/786] Linking CXX executable test_request_scheduler
+[753/786] Linking CXX executable test_observability_chat
+[754/786] Linking CXX executable test_portability
+[755/786] Linking CXX executable test_warm_bench_protocol
+[756/786] Linking CXX executable test_gpu_select
+[757/786] Linking CXX executable vegajet_layer_test
+[758/786] Linking CXX executable test_token_dump
+[759/786] Linking CXX executable test_power_telemetry
+[760/786] Linking CXX executable test_bench_json
+[761/786] Linking CXX executable test_serve_cli
+[762/786] Linking CXX executable test_sub4
+[763/786] Linking CXX executable test_kvq
+[764/786] Linking CXX executable test_sub4_integration
+[765/786] Linking CXX executable test_slot_batch_engine
+[766/786] Linking CXX executable test_ornith_l4
+[767/786] Building CXX object CMakeFiles/test_sub4_pack.dir/tests/test_sub4_pack.cpp.o
+[768/786] Linking CXX executable test_batch_layout
+[769/786] Linking CXX executable test_server_logprobs
+[770/786] Linking CXX executable test_offload_executor
+[771/786] Building CXX object CMakeFiles/test_vjpack_cli.dir/tests/test_vjpack_cli.cpp.o
+[772/786] Linking CXX executable test_feature_registry
+[773/786] Linking CXX executable test_planner_headroom
+[774/786] Linking CXX executable test_ornith_down_offload
+[775/786] Linking CXX executable test_qwen4exp_ref_ops
+[776/786] Linking CXX executable vj_qwen4exp_ref
+[777/786] Linking CXX executable test_runtime_adapter
+[778/786] Linking CXX executable test_vjpack_oracle_identity
+[779/786] Linking CXX executable test_auto_defaults
+[780/786] Linking CXX executable test_doctor_fix
+[781/786] Linking CXX executable test_kv_ship
+[782/786] Linking CXX executable test_hot_refill
+[783/786] Linking CXX executable test_bench_compare
+[784/786] Linking CXX executable test_scheduler_remote
+[785/786] Linking CXX executable test_sub4_pack
+[786/786] Linking CXX executable test_vjpack_cli

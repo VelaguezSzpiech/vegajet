@@ -1,0 +1,10 @@
+{
+  "id": "neon220_neg_ctrl_disp",
+  "kernel_symbol": "vj_m5n_stage_ar_moe_down_v3",
+  "code_constraints": {
+    "max_vgpr_count": 40,
+    "block_size": 256,
+    "dispatches": 28,
+    "grid": 241
+  }
+}

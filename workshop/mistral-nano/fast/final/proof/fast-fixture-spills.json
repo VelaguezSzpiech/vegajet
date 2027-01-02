@@ -1,0 +1,38 @@
+{
+  "lease": "1f462f22be41493d8a8a839abfdcaaea",
+  "directory": "/srv/ai/work/nano-fast/sessions-fast-original",
+  "files": [
+    {
+      "filename": "nano-0.prefix",
+      "mtime": 1798516125.0909636,
+      "inode": 3320947,
+      "bytes": 11810560472,
+      "rows": 1047904,
+      "token_sha256": "ac7ee8eed27c073279a66faff445dbaf05416aa5fdff2d851e416fcf5f316731"
+    },
+    {
+      "filename": "nano-1.prefix",
+      "mtime": 1798516130.6709106,
+      "inode": 3320948,
+      "bytes": 2845490904,
+      "rows": 250016,
+      "token_sha256": "a8a50ed7e8da580f5ce5048a9fbc93f9978fd54173d86fef899255dc585315af"
+    },
+    {
+      "filename": "nano-2.prefix",
+      "mtime": 1798516202.5022273,
+      "inode": 3320949,
+      "bytes": 2846210008,
+      "rows": 250080,
+      "token_sha256": "a3daa3e929289f1785d31942b1445288c7f64f74c8c94a4f432453a000530e44"
+    },
+    {
+      "filename": "nano-3.prefix",
+      "mtime": 1798516207.4431803,
+      "inode": 3320950,
+      "bytes": 2849086424,
+      "rows": 250336,
+      "token_sha256": "67de73e2e0dcb3dc2dd831d0a29986a2ab3cd9aba64e887fa5152b9c9cf1cc9b"
+    }
+  ]
+}

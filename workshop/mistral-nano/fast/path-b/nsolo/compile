@@ -1,0 +1,12 @@
+set -eu
+cd "$B/path-b/nsolo"
+D=/srv/dev/opt/therock-7.12
+export PATH="$D/lib/llvm/bin:$PATH" VJ_ALLOW_GPU=0 TMPDIR="$PWD/tmp"
+printf 'solo4=640\n' >tmp/abi
+bash "$B/verified-build" 'solo4 standalone' "$D/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$P" -I"$P/ops/kernels/m5n" -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -x hip solo.hip -o tmp/solo.bundle
+bash "$B/verified-build" 'solo4 extract' clang-offload-bundler --type=o --unbundle --input=tmp/solo.bundle --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output=co/solo.co
+llvm-objdump -d --mcpu=gfx906 co/solo.co >co/solo.isa
+python3 -B "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src solo.hip --kernarg-map tmp/abi --require-abi-set co/solo.co
+/opt/rocm/llvm/bin/llvm-readelf -SW co/solo.co|grep '\.text '
+cd "$B/path-b/gate"; python3 -IB "$R/work/irgate.py" "$B/path-b/nsolo/co"
+cd "$B/path-b/nsolo"; python3 -IB ../m1/hotloop co/solo

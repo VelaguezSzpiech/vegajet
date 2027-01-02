@@ -1,0 +1,156 @@
+{
+ "id": "pq-even-v10",
+ "changes": [
+  {
+   "op": "q_a",
+   "format": "Q8_0",
+   "before_us": 96.6,
+   "after_us": 91.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor / 0.60; the largest product reaches 0.66 of the peak in pq/work/v10_5632.log (simulator 3d90b9a1ce3b), 1.24 lines of x per cycle"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "attn_gate",
+   "format": "Q8_0",
+   "before_us": 531.4,
+   "after_us": 497.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor / 0.60; the largest product reaches 0.66 of the peak in pq/work/v10_5632.log (simulator 3d90b9a1ce3b), 1.24 lines of x per cycle"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "q_b",
+   "format": "Q8_0",
+   "before_us": 232.2,
+   "after_us": 185.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor / 0.60; the largest product reaches 0.66 of the peak in pq/work/v10_5632.log (simulator 3d90b9a1ce3b), 1.24 lines of x per cycle"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "attn_out",
+   "format": "Q8_0",
+   "before_us": 594.8,
+   "after_us": 553.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor / 0.60; the largest product reaches 0.66 of the peak in pq/work/v10_5632.log (simulator 3d90b9a1ce3b), 1.24 lines of x per cycle"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "router",
+   "format": "F32",
+   "before_us": 352.0,
+   "after_us": 60.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor 30, one row per lane, at most 0.64 of the peak"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "routed_down",
+   "format": "Q8_0",
+   "before_us": 165.0,
+   "after_us": 150.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor / 0.60; the largest product reaches 0.66 of the peak in pq/work/v10_5632.log (simulator 3d90b9a1ce3b), 1.24 lines of x per cycle"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "routed_up",
+   "format": "Q8_0",
+   "before_us": 224.5,
+   "after_us": 150.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor / 0.60; the largest product reaches 0.66 of the peak in pq/work/v10_5632.log (simulator 3d90b9a1ce3b), 1.24 lines of x per cycle"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "gate",
+   "format": "IQ4_XS",
+   "before_us": 703.0,
+   "after_us": 486.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "scalar loads at 2.4 lines per cycle allow 0.64 of the peak, 0.50 assumed"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "up",
+   "format": "IQ4_XS",
+   "before_us": 703.0,
+   "after_us": 486.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "scalar loads at 2.4 lines per cycle allow 0.64 of the peak, 0.50 assumed"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "down",
+   "format": "IQ4_XS",
+   "before_us": 802.0,
+   "after_us": 486.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "scalar loads at 2.4 lines per cycle allow 0.64 of the peak, 0.50 assumed"
+   },
+   "launches_saved": 0
+  }
+ ],
+ "refuted_if": "on card 0 at 128 rows the lists of window layer 2 and FFN layer 30 together take more than 5000 us (old 3163 + 3248 = 6411 in the run of 12-25 05:27, and old beside new in this run), or any list is outside 2e-6 against double, or RAS counters change"
+}

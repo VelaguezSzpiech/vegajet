@@ -1,0 +1,126 @@
+--- a/ops/kernels/q4/vj_q4_gemv.hip
++++ b/ops/kernels/q4/vj_q4_gemv.hip
+@@ -3,6 +3,7 @@
+ // - M=1 templates: register-lean (<= 40 VGPR -> 6 waves/SIMD), 1 output row per wave64 (per UPDATE 1).
+ // - Batched M=2..8 (and tiled M up to 32 via blockIdx.y): weights streamed ONCE across up to 8 rows in LDS!
+ // - Multi-segment merged launch (vj_q4_gemv_set_*) packs sibling projections into ONE dispatch.
++#include <type_traits>
+ #include "ops/kernels/q4/q4_dev.hiph"
+ 
+ using namespace vegajet::q4;
+@@ -722,6 +723,58 @@
+     }
+ }
+ 
++// Three activation rows fit below the 32 KiB LDS occupancy boundary.
++// A second stage of two or three rows reuses the same weight registers.
++template<uint32_t M>
++__device__ __forceinline__ void down_triples(const GemvKA& a) {
++    static_assert(M == 3 || M == 5 || M == 6);
++    __shared__ uint4 q[3][512];
++    __shared__ float d[3][256], partial[M][16];
++    const uint32_t t = threadIdx.x, wave = Q4_UNIFORM(t>>6), lane = t&63u;
++    const uint32_t row = blockIdx.x*4+(wave>>2), c = (wave&3)*128+lane;
++    const Srd sq = make_srd(VJ_GLOBAL_PTR(const void,a.wq), a.rows*8192);
++    const Srd sd = make_srd(VJ_GLOBAL_PTR(const void,a.wd), a.rows*512);
++    const Srd sx = make_srd(VJ_GLOBAL_PTR(const void,a.xq), M*8192);
++    const Srd ss = make_srd(VJ_GLOBAL_PTR(const void,a.xd), M*1024);
++    const uint32_t r = row < a.rows ? row : 0;
++    const uint4 w0 = buf_ld<uint4,3>(sq,c*16,r*8192);
++    const uint4 w1 = buf_ld<uint4,3>(sq,c*16+1024,r*8192);
++    const uint16_t s0 = buf_ld<uint16_t,3>(sd,c&~1u,r*512);
++    const uint16_t s1 = buf_ld<uint16_t,3>(sd,(c&~1u)+64,r*512);
++    auto stage = [&](auto base, auto count) {
++        constexpr unsigned B = decltype(base)::value, N = decltype(count)::value;
++        const uint32_t half = t>>9, col = t&511;
++        const uint4 x = buf_ld<uint4>(sx,t*16,B*8192);
++        uint4 z{};
++        if constexpr (N == 3) if (t < 512) z = buf_ld<uint4>(sx,t*16,(B+2)*8192);
++        if (t < N*256) d[t>>8][t&255] = buf_ld<float>(ss,t*4,B*1024);
++        q[half][col] = x;
++        if constexpr (N == 3) if (t < 512) q[2][col] = z;
++        __syncthreads();
++        float dot[4]{};
++#pragma unroll
++        for (uint32_t u = 0; u < N; ++u) {
++            float v = fmaf(f16_bits_to_f32(s0)*d[u][c>>1],float(dot16_q8_i32(w0,q[u][c])),0.f);
++            dot[u] = fmaf(f16_bits_to_f32(s1)*d[u][(c>>1)+32],float(dot16_q8_i32(w1,q[u][c+64])),v);
++        }
++        vjred::sum<N == 3 ? 4 : 2>(dot,64,lane);
++        if (lane < N) partial[B+lane][wave] = dot[0];
++        __syncthreads();
++    };
++    stage(std::integral_constant<unsigned,0>{},std::integral_constant<unsigned,3>{});
++    if constexpr (M > 3) stage(std::integral_constant<unsigned,3>{},std::integral_constant<unsigned,M-3>{});
++    const uint32_t u = t>>2, j = (t&3)*4, out = blockIdx.x*4+(t&3);
++    if (u < M && out < a.rows) {
++        const float v = apply_epilogue(partial[u][j]+partial[u][j+1]+partial[u][j+2]+partial[u][j+3],a.flags);
++        float* dst = VJ_GLOBAL_PTR(float,a.y)+u*a.y_stride+out;
++        if (a.flags & kGemvAdd) *dst += v;
++        else *dst = v;
++    }
++}
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_down_three(const GemvKA a) { down_triples<3>(a); }
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_down_five(const GemvKA a) { down_triples<5>(a); }
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_down_six(const GemvKA a) { down_triples<6>(a); }
++
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_down_full8(const GemvKA a) {
+     hc_down_tile<8, 2, false, true>(a);
+ }
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -1566,6 +1566,15 @@
+                 [&] { if (tile) vj_q4_hc_down_tile4(k); else vj_q4_gemv_m4_q8_4w(k); });
+     if (std::memcmp(one.data(), many.data(), one.size() * 4u)) { std::printf("mix down: several rows differ from one row\n"); std::exit(1); }
+     if (C != 8192u) return;
++    if (M == 3 || M == 5 || M == 6) {
++        std::fill(many.begin(), many.end(), NAN);
++        emu::launch((R+3)/4, 1, 1, 1024, [&] {
++            if (M == 3) vj_q4_down_three(k);
++            else if (M == 5) vj_q4_down_five(k);
++            else vj_q4_down_six(k);
++        });
++        assert(!std::memcmp(one.data(), many.data(), many.size()*sizeof(float)));
++    }
+     if (M == 3 || M == 4) {
+         const auto old_check = many;
+         std::fill(many.begin(), many.end(), NAN);
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -26,6 +26,7 @@
+ struct KernelSet {
+     vjhsa::Kernel hc_down_tile1, hc_down_tile8, down_full8, hc_down_ahead8, hc_down_tile4, gemv_m1_q8, gemv_m1_q8_4w, gemv_m4_q8_4w, gemv_m1_q4, gemv_m4_q8, gemv_m8_q8, gemv_m16_q8, out8_pair, out16_pair, out_tail, gemv_m4_q4;
+     vjhsa::Kernel out1_full, out1_tile, set1_tile, set1_eight, set8_pair, set16_pair, set_tail, gemv_set_m1_q8, gemv_set_m1_q4, gemv_set_m4_q8, gemv_set_m8_q8, gemv_set_m16_q8, gemv_set_m4_q4;
++    vjhsa::Kernel down_three, down_five, down_six;
+     vjhsa::Kernel hc_check[5];
+     vjhsa::Kernel hc_lanes_batch, hc_full8, hc_down_quad4, draft_norm, norm_q8, hc_down_epi, hc_stripe1, hc_up_streams, hc_up_mix_q8, hc_up_mix_q4, hc_up_mix_m4_q8, hc_up_mix_m4_q4, hc_up_mix_m8_q8, hc_up_mix_m8_q4, hc_combine;
+     vjhsa::Kernel ple_gate, ple_conv, mtp_add_streams, lm_head_q8, lm_head_q4, lm_head_m4_q8, lm_head_m4_q4, lm_head_m8_q8, lm_head_m8_q4, argmax_final, allreduce;
+@@ -65,6 +66,9 @@
+         hc_down_ahead8 = L("vj_q4_gemv", "vj_q4_hc_down_ahead8");
+         hc_down_tile8 = L("vj_q4_gemv", std::getenv("VJ_Q4_DOWN_QUAD8") ? "vj_q4_hc_down_quad8" : "vj_q4_hc_down_tile8");
+         hc_down_tile4 = L("vj_q4_gemv", "vj_q4_hc_down_tile4");
++        down_three = L("vj_q4_gemv", "vj_q4_down_three");
++        down_five = L("vj_q4_gemv", "vj_q4_down_five");
++        down_six = L("vj_q4_gemv", "vj_q4_down_six");
+         hc_down_quad4 = L("vj_q4_gemv", "vj_q4_hc_down_quad4");
+         gemv_m1_q8_4w = L("vj_q4_gemv", "vj_q4_gemv_m1_q8_4w");
+         gemv_m1_q4 = L("vj_q4_gemv", "vj_q4_gemv_m1_q4");
+@@ -603,6 +607,7 @@
+ 
+     void dispatch_gemv(RankState& R, const DevMat& W, uint64_t x_f32, uint64_t xq, uint64_t xd, uint64_t xs,
+                        uint64_t y, uint32_t M, uint32_t x_stride, uint32_t y_stride, bool barrier, uint32_t flags = 0) {
++        static const bool triples = !std::getenv("VJ_Q4_OLD_DOWN_TRIPLES");
+         static const bool ahead8 = std::getenv("VJ_Q4_DOWN_AHEAD8") != nullptr;  // 0.5 % slower in a check of 8
+         static const bool pair8 = !std::getenv("VJ_Q4_OLD_OUT_PAIR8");
+         const bool use_m16 = (W.fmt == kWFmtQ8 && M >= 9u && M > tile4().gemv);
+@@ -631,6 +636,10 @@
+                     const auto& q8 = tile && direct ? R.k.out1_tile : full && direct ? R.k.out1_full : R.k.gemv_m1_q8;
+                     R.q.dispatch(W.fmt == kWFmtQ4 ? R.k.gemv_m1_q4 : q8, ka, barrier, gx, 1, 1, 256);
+                 }
++            } else if (triples && W.fmt == kWFmtQ8 && W.cols == 8192u && W.rows <= 512u &&
++                       ka.x_stride == 8192u && (M == 3 || M == 5 || M == 6)) {
++                const auto& down = M == 3 ? R.k.down_three : M == 5 ? R.k.down_five : R.k.down_six;
++                R.q.dispatch(down, ka, barrier, (W.rows+3u)/4u, 1, 1, 1024);
+             } else if (W.fmt == kWFmtQ8 && W.cols == 8192u && W.rows <= 512u && M >= 5u && M <= 8u && ahead8) {
+                 R.q.dispatch(R.k.hc_down_ahead8, ka, barrier, (W.rows+3u)/4u, 1, 1, 1024);
+             } else if (W.fmt == kWFmtQ8 && W.cols == 8192u && W.rows <= 512u && M >= 8u) {

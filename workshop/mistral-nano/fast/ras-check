@@ -1,0 +1,10 @@
+import time
+from pathlib import Path
+print(time.time(),flush=True)
+for bus in ('0c','45','48'):
+ root=Path('/sys/bus/pci/devices')/('0000:'+bus+':00.0')/'ras'
+ files=sorted(root.glob('*_err_count'));assert files
+ for p in files:
+  raw=p.read_text(); parts=dict((str(k).strip(),int(v.strip()))for k,v in (line.split(':',1) for line in raw.splitlines() if ':' in line))
+  print(bus,p.name,parts,flush=True)
+  assert len(parts) and not (parts.get('ue',0) or parts.get('de',0)), (bus,p,parts)

@@ -1,0 +1,9 @@
+import re,statistics as s,collections,json,sys
+v=collections.defaultdict(list)
+for l in open(sys.argv[1]+'.log'):
+ if l.startswith('PASS '):
+  _,key,m,n,k,b,ij,co,*z=l.split()
+  if k=='k2048': v[key].append([int(m[1:])]+[float(x.split('=')[1]) for x in z][:3])
+for key,a in v.items():print(key,len(a),*[round(s.mean(x[2] for x in a if x[0]==m),1) for m in sorted(set(x[0] for x in a))])
+j=[json.loads(l) for l in open(sys.argv[1]+'.jsonl')]
+print(len(j),max(max(y[1]) for y in j),[max(v[2]['0c'][i] for v in j) for i in [0,1]])

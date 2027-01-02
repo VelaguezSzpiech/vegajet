@@ -1,0 +1,27 @@
+part,what,launches,card0_us,card1_us,card2_us,slowest_card_us,net_of_stamps_us,floor_us,before_us,us_a_launch,card_skew_us
+inputs,inputs,1,4.6,5.5,4.6,5.5,3.6,,5.7,5.49,0.9
+begin,start,1,4.0,4.0,4.1,4.1,2.2,,4.5,4.07,0.1
+close,exchange before Engram,4,52.2,54.4,53.6,55.7,48.0,,89.6,13.92,4.5
+engram_rows,Engram table rows,4,26.0,26.4,25.9,26.4,18.8,,42.2,6.61,0.6
+engram_kv,Engram weights,4,139.8,139.8,139.9,140.2,132.6,,140.5,35.06,0.7
+engram,Engram mixing,4,62.5,62.1,62.8,62.8,55.1,,82.7,15.7,0.7
+q_a+kv_a,"attention input, first half (window layers)",30,371.0,375.0,362.1,376.3,318.7,186.4,410.9,12.54,15.1
+q_a+kv_a+index_k,the same with the search index (12 sparse layers),12,149.6,150.7,149.7,152.3,129.2,74.6,166.3,12.69,4.3
+q_b+k_b+norm,"attention input, second half",42,579.6,568.8,568.3,580.7,500.1,352,573.4,13.83,16.6
+attend+gate,attention itself (window),30,886.4,851.2,853.5,886.4,828.9,640,866.8,29.55,36.6
+attend+gate+index_store,attention itself (sparse layers),12,257.1,257.4,245.5,257.7,234.7,120,235.3,21.47,12.2
+values,attention values,42,301.5,298.2,298.6,303.8,223.2,128,329.9,7.23,8.5
+out,attention output matrix,42,993.6,955.1,945.4,993.8,913.2,768,980.3,23.66,51.0
+site_attn,mixing + exchange before attention / after ffn,42,503.2,521.4,495.2,525.1,444.5,17,593.3,12.5,32.0
+dense_gate,layer 0 gate,1,21.4,22.5,21.8,22.5,20.6,,22.6,22.52,1.1
+dense_up,layer 0 up,1,21.9,21.7,22.5,22.5,20.6,,22.5,22.54,0.9
+act,layer 0 activation,1,3.1,3.0,3.0,3.1,1.2,,3.6,3.07,0.1
+dense_down,layer 0 down,1,22.4,22.0,21.9,22.4,20.5,,22.2,22.4,0.5
+ffn_first,router and shared expert,41,851.2,841.8,860.1,860.9,782.3,289,961.3,21.0,20.2
+expert_gate/up,"16 experts, gate and up",41,896.4,899.8,897.0,902.6,823.9,489.7,910.7,22.01,9.9
+expert_down,"16 experts, down",41,714.8,707.1,713.7,717.0,638.3,286.5,711.1,17.49,11.7
+ffn_out,ffn output,41,533.8,529.5,540.6,542.0,463.4,318,547.9,13.22,14.7
+site_ffn,mixing + exchange before the ffn half,42,480.4,555.7,580.8,591.8,511.2,19,659.5,14.09,117.8
+site_head,exchange before the output,1,25.2,26.7,25.8,26.7,24.8,,25.4,26.69,1.4
+head,output matrix,2,158.7,158.0,158.2,158.7,154.8,,158.6,79.33,0.6
+argmax,pick the token,1,11.5,11.7,11.8,11.8,9.8,,15.5,11.75,0.2

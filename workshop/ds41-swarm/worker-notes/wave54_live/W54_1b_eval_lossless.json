@@ -1,0 +1,13 @@
+{
+  "completion_tokens": 62,
+  "decode_ms": 951.513995,
+  "max_tmem_c": 50,
+  "ok": true,
+  "output_bytes": 288,
+  "output_sha256": "d837e98963b1e041cef2f7ddc4265a98c0407f49a9e719c2372e848bff55a82d",
+  "prefill_ms": 546.919832,
+  "prompt_tokens": 19,
+  "swapped": [],
+  "tok_s": 65.15931487,
+  "wall_ms": 1498.775514
+}

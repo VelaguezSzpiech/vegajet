@@ -13,16 +13,16 @@ __device__ __forceinline__ void put_cell(uint64_t p, uint32_t at, uint64_t cell)
 #endif
 }
 
-// Grid (M, 1). A row that this card has scanned goes to the peers, any other row is waited for. A cell holds two block numbers of 15 bits
+// Grid (M, 1). A row that this card has scanned goes to the peers, any other row is waited for. A cell holds two block numbers of 16 bits
 // and the tag above them, so a cell is either complete or old.
 extern "C" __global__ __launch_bounds__(256) void vj_q4_scan_share(const ScanShareKA a) {
-    static_assert(kQsaMaxBlocks <= 32768u && kIdxBudget == 2048u);
+    static_assert(kQsaMaxBlocks <= 65536u && kIdxBudget == 2048u);
     const uint32_t m = blockIdx.x, t = threadIdx.x;
     if (m >= a.M || ((VJ_GLOBAL_PTR(const uint32_t, a.positions)[m] + 1u) >> 2) <= a.blocks || t * 2u >= a.blocks) return;  // short chats read everything
     const uint32_t at = m * kScanCells + t;
     uint32_t* top = VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m * a.blocks + t * 2u;
     if (m >= a.first && m < a.first + a.count) {
-        const uint64_t cell = uint64_t(a.tag) << 32 | top[1] << 15 | top[0];
+        const uint64_t cell = uint64_t(a.tag) << 32 | top[1] << 16 | top[0];
         put_cell(a.tx[0], at, cell);
         put_cell(a.tx[1], at, cell);
         return;
@@ -46,6 +46,6 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4_scan_share(const ScanSha
         }
     }
 #endif
-    top[0] = c.x & 32767u;
-    top[1] = c.x >> 15;
+    top[0] = c.x & 65535u;
+    top[1] = c.x >> 16;
 }

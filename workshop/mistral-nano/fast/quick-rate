@@ -1,0 +1,11 @@
+from pathlib import Path
+import os,json,sys
+sys.path.insert(0,str(Path(os.environ["P"])/'tools/m5n'))
+from fast_report import *
+root=Path(os.environ['B'])
+x=parse(root/(sys.argv[1]+'.log'))
+for a in x:
+ if a['op']=='decode' and 'total' in a and a['variant'].split('/')[0] in ('trial','confirm','compare'):
+    try:r=stats(a)
+    except Exception as e: print(e);continue
+    print(a['stop'],a['c'],a['name'],a['variant'],*[round(median(y[k] for y in r),3) for k in ('tokens_s','tokens_round','verify_ms','draft_ms','host_ms')],len(a['splits']),sum(z['k_hist'][-1] for z in a['results'].values()))
