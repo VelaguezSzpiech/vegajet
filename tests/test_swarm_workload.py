@@ -77,7 +77,19 @@ class Tests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        env=patch.dict(os.environ,SWARM_STATE_DIR=self.tmp.name,SWARM_USE_ROUTER='0')
+        # Exercise the published workshop skill on CI without the operator's
+        # home, installed commands, real GPU, model, or live backend.
+        home = Path(self.tmp.name)/"home"
+        self.bin = home/".local/bin"
+        self.bin.mkdir(parents=True)
+        self.loop = self.bin/"nano-loop"
+        self.loop.symlink_to(ROOT/"workshop/skills/nano-loop/scripts/nano_loop.py")
+        for model in ("swarm", "hy41", "qwen4", "ds41"):
+            (self.bin/(model+"-delegate")).symlink_to(ROOT/"tools/swarm"/(model+"_delegate.py"))
+        (self.bin/"nano-delegate").symlink_to(ROOT/"tools/m5n/nano_delegate.py")
+        env=patch.dict(os.environ, HOME=str(home), NANO_BIN=str(self.bin),
+                       NANO_LOOP_PAUSE="0.1", PYTHONDONTWRITEBYTECODE="1",
+                       SWARM_STATE_DIR=self.tmp.name, SWARM_USE_ROUTER="0")
         env.start()
         self.addCleanup(env.stop)
         sensor=patch.object(w,'sensors',return_value={})
@@ -190,8 +202,8 @@ class Tests(unittest.TestCase):
                 server.shutdown()
                 t.join()
 
-    @unittest.skipUnless((Path.home()/'.local/bin/nano-loop').exists(),'local nano-loop not installed')
     def test_installed_loop(self):
+        self.assertTrue(self.loop.is_file(), "include workshop/skills/nano-loop in this checkout")
         d=Path(self.tmp.name)
         (d/'task').write_text('Respond OK')
         (d/'items').write_text('a\nb\nrejectme\nc\n')
@@ -202,7 +214,7 @@ class Tests(unittest.TestCase):
             t=threading.Thread(target=server.serve_forever,args=(.01,),daemon=True)
             t.start()
             try:
-                cmd=[str(Path.home()/'.local/bin/nano-loop'),'map',str(d/'run'),'--backend','hy41',
+                cmd=[str(self.loop),'map',str(d/'run'),'--backend','hy41',
                      '--lanes','3','--task',str(d/'task'),'--items',str(d/'items'),'--effort','auto']
                 env=dict(os.environ,HY41_PORT=str(server.server_port))
                 r=subprocess.run(cmd,capture_output=True,text=True,env=env,timeout=30)
@@ -232,8 +244,8 @@ class Tests(unittest.TestCase):
         for bad in ('[{"id":1,"id":2,"answer":"yes"}]','[]','[{"id":1,"answer":"yes"}]'):
             self.assertIsNone(w.grouped_answers(bad,[2]))
 
-    @unittest.skipUnless((Path.home()/'.local/bin/nano-loop').exists(),'local nano-loop not installed')
     def test_checked_groups(self):
+        self.assertTrue(self.loop.is_file(), "include workshop/skills/nano-loop in this checkout")
         d=Path(self.tmp.name)
         (d/'task').write_text('Copy each input')
         (d/'items').write_text(''.join(f'{i}\n' for i in range(55)))
@@ -244,7 +256,7 @@ class Tests(unittest.TestCase):
             t=threading.Thread(target=server.serve_forever,args=(.01,),daemon=True)
             t.start()
             try:
-                cmd=[str(Path.home()/'.local/bin/nano-loop'),'map',str(d/'run'),'--backend','hy41',
+                cmd=[str(self.loop),'map',str(d/'run'),'--backend','hy41',
                      '--lanes','3','--task',str(d/'task'),'--items',str(d/'items'),'--effort','auto',
                      '--expected',str(d/'items'),'--batch-size','5']
                 r=subprocess.run(cmd,capture_output=True,text=True,env=dict(os.environ,HY41_PORT=str(server.server_port)),timeout=60)
@@ -257,11 +269,11 @@ class Tests(unittest.TestCase):
                 server.shutdown()
                 t.join()
 
-    @unittest.skipUnless((Path.home()/'.local/bin/nano-loop').exists(),'local nano-loop not installed')
     def test_worker_choice(self):
+        self.assertTrue(self.loop.is_file(), "include workshop/skills/nano-loop in this checkout")
         import runpy
         from types import SimpleNamespace
-        ns=runpy.run_path(str(Path.home()/'.local/bin/nano-loop'))
+        ns=runpy.run_path(str(self.loop))
         loop=object.__new__(ns['Loop'])
         loop.a=SimpleNamespace(lanes=1,focus=None)
         loop.spec=dict(criteria=None,material=[])
