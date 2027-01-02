@@ -1,1 +1,0 @@
-Keep. Two bounded structural attempts per wall. 0.137181ms/token gained. 640/640 Q8 bit exact, compatible INT8, 24 lane recall checks and 45900/45900. 8K and context targets missed. End Track 1. Next explicit relaxed Turbo-Max gate.

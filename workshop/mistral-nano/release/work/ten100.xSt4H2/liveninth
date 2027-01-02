@@ -1,3 +1,0 @@
-set -eu
-gpuq explain --cards 0,1,2
-gpuq run --cards 0,1,2 --power-cap 175 --max-sec 299 --wait 30 --purpose nano-ten --desc "Measure split projections and speculative decoding on ten private Nano contexts with quality checks." -- bash checkninth "$1.jsonl" fast > "$1.log" 2>&1

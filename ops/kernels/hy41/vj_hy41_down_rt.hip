@@ -4,9 +4,9 @@
 // one after the other (task u + waves * n), the next task's first weights and activations are asked for before the last sums of this one.
 // Activations: scalar, x and boost of the k-row gate/up kernel as they are. The wave that completes a tile adds it up; nobody waits for another group.
 // The tables of weights, the products and the order of the sums are those of vj_hy41_down_sl.hip.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #include "core/ggml_iq_tables.hpp"
-#include "ops/kernels/vj_hy41_down_rt_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_down_rt_abi.hpp"
 #ifndef VJ_HY_FMT                                                           // 23 IQ4_XS, 21 IQ3_S, 18 IQ3_XXS
 #define VJ_HY_FMT 23
 #endif

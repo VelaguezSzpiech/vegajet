@@ -4,4 +4,4 @@
 // group 0 waits for cells of the other cards only (sent by the launch before), the groups of the product wait for nothing.
 // Compile with -ffp-contract=off.
 #define VJ_PICK_GLU 1
-#include "ops/kernels/vj_hy41_split_pick2.hip"
+#include "ops/kernels/hy41/vj_hy41_split_pick2.hip"

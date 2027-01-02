@@ -3,8 +3,8 @@
 // Groups that wait for another one: the 8 of every row in vj_hy41_site_engram_rows_x, 32 of two waves for four rows; vj_hy41_site4_rows64_relay has 48 of four.
 // Compile with -ffp-contract=off. Not for the emulator.
 #define VJ_HY_EN3_ROWS
-#include "ops/kernels/vj_hy41_engram3.hip"
-#include "ops/kernels/vj_hy41_rows_q8s.hiph"
+#include "ops/kernels/hy41/vj_hy41_engram3.hip"
+#include "ops/kernels/hy41/vj_hy41_rows_q8s.hiph"
 // This card's partial of one row, 512 of its columns, to both peers: the lines of vj_hy41_site_engram_x at the places of vj_hy41_site4_rows64.
 static __device__ __forceinline__ void en3_send(const RowsQ8sSendKA& a, uint32_t g) {
     const uint32_t row = g >> 1, lane = threadIdx.x & 63u, wave = HY_SAME(threadIdx.x >> 6), unit = (g & 1u) * kEn3SendWaves + wave, first = unit * 64u;

@@ -1,3 +1,0 @@
-set -eu
-gpuq verify
-exec ./small ../wavesplit/group_*x3072_*bin

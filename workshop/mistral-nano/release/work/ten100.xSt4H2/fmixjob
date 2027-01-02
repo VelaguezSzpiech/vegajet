@@ -1,4 +1,0 @@
-set -eu
-gpuq verify
-source model
-exec ./fmix "${model[0]}"

@@ -1,4 +1,0 @@
-#!/bin/bash
-D=/srv/dev/projects/qwen4-race/swarm; O=/srv/dev-bulk/builds/qwen4-swarm/attn; M=/srv/ai/models/qwen/Qwen4-35B-A3B-UD-Q4_K_XL-ablit
-export VJ_Q4_CACHE_PACKED=1 VJ_Q4_KV_SPLIT=1 VJ_Q4_HOST_THREADS=3 VJ_Q4_SHARED_ATTN=8 VJ_Q4_WIDE_SELECT=1 VJ_Q4_DENSE_ROWS=1 VJ_Q4_HC_ROWS=1 VJ_Q4_AR_PACKED=1 VJ_Q4_HEAD16=1
-$D/../lanes/bin/gpuq run --exclusive --wait 7200 --max-sec 720 --stop-on-disconnect --purpose qwen4-dump --desc "Saves real queries, keys and values at 118,000 tokens to test the owner's attention formula offline" -- $O/vj_q4_dump --kdir $O/k7 --gguf $M/Qwen4-35B-A3B-UD-Q4_K_XL-ablit-00001-of-00002.gguf --ple-gguf $M/Qwen4-35B-A3B-engram-Q8_0.gguf_file --text $D/ctx118/0.txt --tokens 117000 --templog $D/log/dump.temps --out /srv/dev-bulk/builds/qwen4-swarm/kvdump > $D/log/dump.log 2>&1; echo "rc $?"; tail -4 $D/log/dump.log | cut -c1-250; ls -la /srv/dev-bulk/builds/qwen4-swarm/kvdump | head -8; du -sh /srv/dev-bulk/builds/qwen4-swarm/kvdump

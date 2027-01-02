@@ -1,2 +1,0 @@
-s16_1200b	12-25 00:13	Cancelled before grant: reproduced stale gate on CPU, missing state_router in obj/hsaco_gate.o. Regenerating CMake gate and relinking w3 before preflight.
-px1	12-25 00:17	Queue cancelled ec740b0b before grant, no measurement or device access; legacy wrapper recorded rc=1. CPU preflight passes. Deferred under UPDATE 97, no retry.

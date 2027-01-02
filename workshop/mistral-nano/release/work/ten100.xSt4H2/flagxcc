@@ -1,8 +1,0 @@
-[autotune] Compiled 4 variants in 1.93s -> 4 gate survivors
-
-=== TOP SURVIVORS ===
-# 1 v001 VGPR=47 LDS=  132 x4/w=0.00 us=None gbs=None sp=None par=None | {'VJ_GEMV_ROWS': 2, 'WAVE': 0, 'BITS': 32}
-# 2 v003 VGPR=47 LDS=  192 x4/w=0.00 us=None gbs=None sp=None par=None | {'VJ_GEMV_ROWS': 2, 'WAVE': 1, 'BITS': 32}
-# 3 v000 VGPR=47 LDS=  132 x4/w=0.00 us=None gbs=None sp=None par=None | {'VJ_GEMV_ROWS': 2, 'WAVE': 0, 'BITS': 16}
-# 4 v002 VGPR=47 LDS=  192 x4/w=0.00 us=None gbs=None sp=None par=None | {'VJ_GEMV_ROWS': 2, 'WAVE': 1, 'BITS': 16}
-[autotune] Best saved to /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/flagx1/best.hsaco

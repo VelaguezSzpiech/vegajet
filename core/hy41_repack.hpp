@@ -5,7 +5,7 @@
 #pragma once
 #include "core/hy41_loader.hpp"
 #include "core/hy41_weight_order.hpp"
-#include "ops/kernels/vj_hy41_repack_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_repack_abi.hpp"
 #include <vector>
 namespace vegajet::hy41 {
 struct RepackLaunch { const char* kernel; uint32_t groups, block, bytes; uint16_t layer; const char* what; alignas(8) uint8_t ka[48]; };      // each one behind a barrier

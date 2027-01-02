@@ -1,8 +1,0 @@
-part,"normal math, 1,200","precise 8-bit, 1,200","normal math, 4,032","precise 8-bit, 4,032"
-experts,874.4,559.6,2262.4,1416.4
-attention,587.9,376.2,1728.7,1109.2
-prepare,211.3,202.6,573.5,534.7
-router,113.7,114.4,316.6,317.5
-search index,34.1,33.1,130.4,118.3
-output matrix,1.9,1.9,1.9,1.9
-"whole prompt, ms",1823.4,1287.7,5035.2,3519.7

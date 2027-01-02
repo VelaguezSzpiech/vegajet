@@ -3,8 +3,8 @@
 // Same arguments and grid (x = rows, y = groups of the one-row launch) as the kernels they stand for (vj_hy41_rk_*, vj_hy41_rm_val, vj_hy41_rm_in4): group (row, g)
 // does what group g of the one-row launch of that row does. No group waits for another one of this card. Compile with -ffp-contract=off.
 #define VJ_HY_NO_ENTRY
-#include "ops/kernels/vj_hy41_simd.hiph"
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
 #include "core/hy41_rk.hpp"
 #include "core/hy41_rm.hpp"
 struct RktIdx { uint32_t x, y; };
@@ -14,8 +14,8 @@ static __device__ __forceinline__ RktIdx rkt_group() { return {blockIdx.y, 0u}; 
 #define VJ_TRIPS_ROWS
 #define TRIPS_SAME(v) vegajet::hy41::q8s::first_lane(v)      // a scalar decides whether the group leaves
 #define TRIPS_K(threads, vgpr) static __device__ __forceinline__ void
-#include "ops/kernels/vj_hy41_trips.hip"
-#include "ops/kernels/vj_hy41_engram_gate1.hip"
+#include "ops/kernels/hy41/vj_hy41_trips.hip"
+#include "ops/kernels/hy41/vj_hy41_engram_gate1.hip"
 #undef blockIdx
 #define RKT(name, threads, vgpr, KA, body) extern "C" __global__ __launch_bounds__(threads, 1) __attribute__((amdgpu_num_vgpr(vgpr))) void name(KA args) { \
     const KA k = args; body(rk_row(k, rkt_who())); }

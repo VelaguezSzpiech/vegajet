@@ -1,2 +1,0 @@
-# Larger read-ahead for the AI model drive: DeepSeek loads read about 1.5x faster (2026-12-24). Undo: delete this file, or echo 128 into queue/read_ahead_kb.
-ACTION=="add|change", KERNEL=="nvme*n1", ENV{DEVTYPE}=="disk", ENV{ID_SERIAL}=="INTENSO_SSD_<machine-id>_1", ATTR{queue/read_ahead_kb}="4096"

@@ -4,8 +4,8 @@
 // VJ_HY_FMT 23, 21, 22 (with VJ_HY_IQ2_DICT), 18, 16; VJ_HY_NAME.
 #define VJ_HY_EXP_ROLE gu_role
 #define VJ_HY_DOWN 0
-#include "ops/kernels/vj_hy41_exp_row1.hip"
-#include "ops/kernels/vj_hy41_gu_rows_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_exp_row1.hip"
+#include "ops/kernels/hy41/vj_hy41_gu_rows_abi.hpp"
 #define UN _Pragma("unroll")
 #define FENCE __builtin_amdgcn_sched_barrier(0);
 #ifndef VJ_GR_VGPR

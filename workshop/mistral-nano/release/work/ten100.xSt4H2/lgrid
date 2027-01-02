@@ -1,4 +1,0 @@
-set -eu
-export TMPDIR="$PWD"
-echo "routed=$((64+$1*8))" >"abi$1"
-python3 -B /srv/dev-bulk/vj-ds41-swarm/fast_lab/autotune_hsaco.py --offline-only --max-vgpr 48 --hipcc-flag=-DUP=$1 --src "$PWD/linear.hip" --grid '{"TMAX":[8,4],"BLOCK":[256,512],"EXP_PREFETCH":[2],"AUX":[0,3]}' --work-dir "$PWD/$2" --jobs 3 --kernarg-map "$PWD/abi$1" --hipcc-flag=-I"$(realpath ../../src)" --hipcc-flag=-DM5N_LONG_SWARM --hipcc-flag=-DM5N_PACKED

@@ -1,7 +1,0 @@
-set -eu
-cd "$B/path-b"
-for m in 4 8;do
- bash submit "$((m/4-1))" "np-$m" tile "$m" n4 4 1 "$PWD/tile/n4/co$m/long20_pref$m.co" once_strip4 256 8192 1 >"results/np-$m.out" & pids+=("$!")
-done
-n=0;for id in "${pids[@]}";do wait "$id"||n=1;done;test $n == 0
-python3 -IB screenhealth.py np-4 np-8;grep -h 'guards exact' results/np-*.log; python3 -IB "$B/ras-check" >results/np.ras

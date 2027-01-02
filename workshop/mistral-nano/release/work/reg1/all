@@ -1,2 +1,0 @@
-for m in 8 10 16 20 30; do for u in 0 1;do echo $m $u;done;done | xargs -P4 -n2 bash -c 'bash build "$1" "$2" > g$1-$2 2>&1' _
-grep '^direct ' g*-*|grep -E 'PASS|vgpr|spill'

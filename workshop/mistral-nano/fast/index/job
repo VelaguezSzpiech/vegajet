@@ -1,8 +1,0 @@
-#!/bin/bash
-set -euo pipefail
-cd "$(dirname "$0")"
-umask 077
-gpuq verify
-for n in ${!M5N_@}; do unset "$n"; done
-sha256sum --quiet -c "$1.sha256"
-exec python3 -IB watch.py "$1.jsonl" ./bench --screen ../scores.bin dynamic/v*.hsaco

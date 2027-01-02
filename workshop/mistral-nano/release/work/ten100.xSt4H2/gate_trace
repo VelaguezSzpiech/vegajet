@@ -1,7 +1,0 @@
-import os,sys,subprocess
-from pathlib import Path
-assert os.path.getsize('stock.f32')==671093760
-for x in sys.argv[1:]:
- f=Path(x+'.f32')
- if f.exists() and f.stat().st_size==671093760:
-    subprocess.run(['python3','-B','../../src/tools/m5n/teacher_gate.py','stock.f32',str(f)],check=False)
