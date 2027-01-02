@@ -134,7 +134,23 @@ bool from_safetensors(const SafetensorsSet& s, ops::ModelDesc& out, std::string*
 
     // Per-block evidence, and the tables a block or the head ships with.
     std::vector<int64_t> ratios;
-    const bool has_ratios = s.config_int_array("compress_ratios", ratios);
+    auto read_array = [&](std::initializer_list<const char*> keys, std::vector<int64_t>& values, bool& present) {
+        present = false;
+        for (const char* key : keys) {
+            if (!s.config_value(key)) continue;
+            present = true;
+            if (s.config_int_array(key, values)) return true;
+            if (err) *err = std::string(key) + " must be an array of integer values";
+            return false;
+        }
+        return true;
+    };
+    bool has_ratios = false;
+    if (!read_array({"compress_ratios"}, ratios, has_ratios)) return false;
+    if (std::any_of(ratios.begin(), ratios.end(), [](int64_t r) { return r < 0 || uint64_t(r) > UINT32_MAX; })) {
+        if (err) *err = "compress_ratios entry outside uint32 range";
+        return false;
+    }
     std::map<uint32_t, std::vector<std::string>> blocks;
     for (const auto& t : s.tensors()) {
         uint32_t idx = 0;
@@ -174,8 +190,9 @@ bool from_safetensors(const SafetensorsSet& s, ops::ModelDesc& out, std::string*
     // compressed layer reads the nearest earlier one. Absent lists leave the vectors empty (no sharing).
     {
         std::vector<int64_t> kv_src, idx_src;
-        const bool has_kv = s.config_int_array("kv_source_layer_ids", kv_src) || s.config_int_array("kv_source_layers", kv_src);
-        const bool has_idx = s.config_int_array("index_source_layer_ids", idx_src) || s.config_int_array("index_source_layers", idx_src);
+        bool has_kv = false, has_idx = false;
+        if (!read_array({"kv_source_layer_ids", "kv_source_layers"}, kv_src, has_kv) ||
+            !read_array({"index_source_layer_ids", "index_source_layers"}, idx_src, has_idx)) return false;
         if (has_kv && !ops::assign_shared_sources(kv_src, out.attn_compress_ratio, out.attn_kv_source_layer_id, true, err)) return false;
         if (has_idx && !ops::assign_shared_sources(idx_src, out.attn_compress_ratio, out.attn_index_source_layer_id, true, err)) return false;
         if (!ops::validate_kv_share(out, err)) return false;

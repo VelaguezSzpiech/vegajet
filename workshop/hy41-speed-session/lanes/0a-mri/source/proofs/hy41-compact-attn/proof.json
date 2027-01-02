@@ -1,0 +1,9 @@
+{
+ "claim":"Make n3 window and sparse fit strict text by using a single four-head body and looped score/value blocks. Compare the fused group of five operations with step4, credit only attend.",
+ "baseline_us":3549.672,"forecast_us":2940,
+ "inputs":[{"value":3549.66,"label":"MEASURED","source":"synth/work/cards/step4.log final arm card 0 sum of five operations"},{"value":66.8,"label":"MEASURED","source":"attn/work/cards/n3.log sparse 5000"},{"value":3.2,"label":"ESTIMATE","source":"loop control and lost prefetch budget over n3"}],
+ "iron_rule":[["prove","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--proposal","p.json"]],
+ "impact":{"rows":1,"parts":[{"op":"kv_read","block":"attend","layers":42,"delta_us":14.516}],"step_us_saved":609.672},
+ "refuted_if":"mean above 70 us, strict rejection or mismatch",
+ "checks":{"correct":"window and sparse probe vs double under HIP emulator","addresses":"guard pages and explicit interval checks including fourth-head tail"},"cpu_check":{"log":"attn/work/compact.log"}
+}

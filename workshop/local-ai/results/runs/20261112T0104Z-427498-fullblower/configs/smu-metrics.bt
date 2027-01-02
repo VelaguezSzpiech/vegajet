@@ -1,0 +1,9 @@
+kprobe:vega20_get_metrics_table { @p[tid]=arg1; }
+kretprobe:vega20_get_metrics_table /@p[tid]/ {
+  $m=@p[tid]; delete(@p[tid]);
+  if (nsecs - @last > 480000000) { @last = nsecs;
+    printf("%llu gfx=%u uclk=%u soc=%u avgG=%u avgU=%u actG=%u actU=%u voffS=%u voffG=%u vidM=%u P=%u edge=%u hot=%u hbm=%u vrgfx=%u vrsoc=%u vrmem0=%u vrmem1=%u liq=%u plx=%u thr=0x%x link=%u\n",
+      nsecs/1000000, *(uint16*)($m+0), *(uint16*)($m+10), *(uint16*)($m+8), *(uint16*)($m+22), *(uint16*)($m+26), *(uint16*)($m+28), *(uint16*)($m+30),
+      *(uint8*)($m+32), *(uint8*)($m+33), *(uint8*)($m+34), *(uint16*)($m+36), *(uint16*)($m+38), *(uint16*)($m+40), *(uint16*)($m+42), *(uint16*)($m+44), *(uint16*)($m+46), *(uint16*)($m+48), *(uint16*)($m+50), *(uint16*)($m+52), *(uint16*)($m+54), *(uint32*)($m+56), *(uint8*)($m+60));
+  }
+}

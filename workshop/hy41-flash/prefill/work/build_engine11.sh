@@ -1,0 +1,22 @@
+#!/bin/bash
+# build_engine11.sh [mod] [engine] [dry] [replay]   merged prefill engine (whole, --split, --even) into /srv/dev-bulk/builds/hy41/prefill/engine_v11. CPU only.
+# mod: the modules of engine_v9, byte for byte. New in the engine: --lean, --ahead, layer-local check.
+set -euo pipefail
+W=$(cd "$(dirname "$0")" && pwd); S=$(realpath $W/../src); R=/srv/dev/projects/hy41-flash; B=/srv/dev-bulk/builds/hy41; O=$B/prefill/engine_v11; V=$B/prefill/engine_v7
+STATE=$O/replay-state BUDGET=100000; . $W/engine_args11.sh; mkdir -p $O/mod $O/obj $O/dump-dry; [ $# -gt 0 ] || set -- mod engine dry replay
+for step in "$@"; do case $step in
+mod) (cd $B/prefill/engine_v9 && grep mod/ SHA256SUMS.engine | sha256sum -c --quiet); cp $B/prefill/engine_v9/mod/*.hsaco $O/mod/
+  (cd $O/mod; for f in *.hsaco; do echo "$(sha256sum $f | cut -d' ' -f1) $(stat -c %s $f) $f"; done > SHA256SUMS)
+  python3 -B $R/pq2/work/tools/modindex.py $O/mod > $O/index.txt;;
+engine) $R/light.sh cmake -S $S -B $O/cmake -DVEGAJET_CPU_ONLY=ON | tail -n 1; I="-I$S -I$O/cmake/generated -I$S/include -I/usr/include/libdrm"; rm -f $O/hy41_prefill_engine $O/replay
+  $R/heavy.sh g++ -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter $I -c $S/tools/hy41_prefill_engine.cpp -o $O/obj/hy41_prefill_engine.o
+  for f in gguf_reader kfd_runtime hsaco_bundle hsaco_gate gpu_select host_preflight grid_planner vram_planner; do
+    [ $O/obj/$f.o -nt $S/core/$f.cpp ] && [ $O/obj/$f.o -nt $O/cmake/generated/hsaco_gates.inc ] || $R/light.sh g++ -std=c++20 -O2 -w $I -c $S/core/$f.cpp -o $O/obj/$f.o; done
+  $R/light.sh g++ -o $O/hy41_prefill_engine $O/obj/*.o -lpthread -ldl; [ "$(grep -ca VJ_VA_SLIDE $O/hy41_prefill_engine)" -ge 1 ]
+  $R/light.sh g++ -std=c++20 -O1 -w $I -c $S/tests/hy41_prefill_replay_kfd.cpp -o $O/replay_kfd.o
+  g++ $O/obj/hy41_prefill_engine.o $O/obj/{gguf_reader,hsaco_gate,hsaco_bundle,vram_planner,grid_planner,gpu_select,host_preflight}.o $O/replay_kfd.o -lpthread -ldl -o $O/replay
+  (cd $O && sha256sum hy41_prefill_engine obj/hy41_prefill_engine.o mod/*.hsaco > SHA256SUMS.engine); git -C $S rev-parse HEAD > $O/COMMIT;;
+dry) for n in ${SIZES:-64 128}; do for m in code de tool code+tool speed pair; do for a in "" --split "--arms"; do [ $m = pair ] && [ "$a" != --arms ] && continue; echo "== dry $n $m ${a:-whole}"; engine_args $n $m $O/dump-dry $a; $R/light.sh timeout 300 $O/hy41_prefill_engine --dry "${A[@]}"; done; done; done;;
+replay) rm -rf $O/replay-state; export CWSR=20930560 MODINDEX=$O/index.txt VJ_VA_SLIDE=1 VJ_ALLOW_GPU=1 VJ_CODE_VRAM=1 VJ_VRAM_KERNARG=1 VJ_REAL_READS=1; k=1
+  while read -r n m a; do echo "== replay $n $m ${a:-whole} slide $k"; engine_args $n $m $O/dump-dry $a; rc=0; SLIDE_K=$k $R/${LANE:-sim}.sh timeout 1500 $O/replay "${A[@]}" || rc=$?; echo "rc=$rc"; k=$((k + 42)); done <<< "${REPLAYS:-$'64 code\n64 de\n64 tool\n128 tool\n128 tool --split'}";;
+esac; done; rm -rf $O/replay-state; echo "DONE $*"

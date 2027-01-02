@@ -1,0 +1,78 @@
+--- a/ops/kernels/q4/vj_q4_moe.hip
++++ b/ops/kernels/q4/vj_q4_moe.hip
+@@ -308,7 +308,8 @@
+ // 2c. FUSED M <= 4 Router Logits + Shared Gate + Last-WG 4-Wave Parallel Softmax & Top-K!
+ // Grid: (n_experts + 1, 1, 1) -> 257 WGs; eliminates all 40 vj_q4_router_topk launches at M=2..4!
+ // Bit-for-bit identical to vj_q4_router_fused_m1!
+-extern "C" __global__ __launch_bounds__(256) void vj_q4_router_fused_m4(const RouterFusedKA a) {
++template<bool Pipeline>
++__device__ __forceinline__ void router_four(const RouterFusedKA& a) {
+     __shared__ float s_w[4][4];
+     __shared__ uint32_t s_is_last;
+ 
+@@ -342,10 +343,22 @@
+                     bf16_bits_to_f32(uint16_t(b1.y & 0xFFFFu)), bf16_bits_to_f32(uint16_t(b1.y >> 16))};
+     }
+ 
++    // Keep the next activation in flight while reducing this logit.
++    float4 next0{}, next1{};
++    if constexpr (Pipeline) {
++        next0 = x4[tid];
++        next1 = x4[tid + 256u];
++    }
+ #pragma unroll 1
+     for (uint32_t t = 0u; t < m_cur; ++t) {
+-        const float4 x0 = x4[t * 512u + tid];
+-        const float4 x1 = x4[t * 512u + tid + 256u];
++        const float4 x0 = Pipeline ? next0 : x4[t * 512u + tid];
++        const float4 x1 = Pipeline ? next1 : x4[t * 512u + tid + 256u];
++        if constexpr (Pipeline) {
++            if (t+1 < m_cur) {
++                next0 = x4[(t+1)*512u + tid];
++                next1 = x4[(t+1)*512u + tid + 256u];
++            }
++        }
+         Q4_SCHED_BARRIER();
+         float acc = 0.0f;
+         if (gate || a.is_f32) {
+@@ -388,6 +401,9 @@
+                         VJ_GLOBAL_PTR(float, a.top_w) + uint64_t(row) * a.top_k);
+ }
+ 
++extern "C" __global__ __launch_bounds__(256) void vj_q4_router_fused_m4(const RouterFusedKA a) { router_four<false>(a); }
++extern "C" __global__ __launch_bounds__(256) void vj_q4_router_check(const RouterFusedKA a) { router_four<true>(a); }
++
+ // 2b. HIGH-OCCUPANCY FUSED M=1 Router Logits + Shared Gate + Last-WG Softmax & Top-K!
+ // Grid: (n_experts + 1, 1, 1) -> 257 WGs (17 waves/CU!), 1-pass unrolled K=2048, 0 loop!
+ // Eliminates ALL 40 vj_q4_router_topk launches AND boosts router HBM BW ~3x!
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -126,7 +126,7 @@
+         router_topk = L("vj_q4_moe", "vj_q4_router_topk");
+         router_pair = L("vj_q4_moe", "vj_q4_router_pair");
+         router_fused_m1 = L("vj_q4_moe", "vj_q4_router_fused_m1");
+-        router_fused_m4 = L("vj_q4_moe", "vj_q4_router_fused_m4");
++        router_fused_m4 = L("vj_q4_moe", std::getenv("VJ_Q4_OLD_ROUTER4") ? "vj_q4_router_fused_m4" : "vj_q4_router_check");
+         moe_up_q4_q8 = L("vj_q4_moe", "vj_q4_moe_up_q4_q8");
+         moe_up_q4_q4 = L("vj_q4_moe", "vj_q4_moe_up_q4_q4");
+         moe_up_q8_q8 = L("vj_q4_moe", "vj_q4_moe_up_q8_q8");
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -923,7 +923,7 @@
+             for (uint32_t r = 0; r < m4; ++r) std::memcpy(xm.data() + size_t(r) * kD, x.data(), kD * 4u);
+             RouterFusedKA fm{addr(w.data()), addr(sg.data()), addr(xm.data()), addr(lm.data()), addr(gm.data()),
+                              addr(im.data()), addr(wm.data()), addr(cm.data()), E, K, 1u, m4};
+-            emu::launch(E + 1u, 1, 1, 256, [&] { vj_q4_router_fused_m4(fm); });
++            emu::launch(E + 1u, 1, 1, 256, [&] { vj_q4_router_check(fm); });
+             assert(cm[0] == 0u);
+             for (uint32_t r = 0; r < m4; ++r) {
+                 assert(!std::memcmp(lm.data() + size_t(r) * E, logits.data(), E * sizeof(float)));
+@@ -952,7 +952,7 @@
+         RouterFusedKA k4{addr(wbf.data()), addr(sg.data()), addr(x4.data()),
+                          addr(l4.data()), addr(g4.data()), addr(i4.data()), addr(w4.data()),
+                          addr(c4.data()), E, K, 0u, 4u};
+-        emu::launch(E + 1u, 1, 1, 256, [&] { vj_q4_router_fused_m4(k4); });
++        emu::launch(E + 1u, 1, 1, 256, [&] { vj_q4_router_check(k4); });
+         assert(c4[0] == 0u);
+         assert(!std::memcmp(l1.data(), l4.data(), l1.size() * sizeof(float)));
+         assert(!std::memcmp(g1.data(), g4.data(), g1.size() * sizeof(float)));

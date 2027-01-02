@@ -1,0 +1,46 @@
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index a6897b28..c369527c 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1713,6 +1713,9 @@ vj_hy41_down_rows_iq3xxs tiled
+ vj_hy41_down_rows_iq3xxs_va3m tiled
+ vj_hy41_down_rows_iq3s_va3m tiled
+ vj_hy41_down_rows_iq4xs_p_va3m tiled
++vj_hy41_down_rows_iq3xxs_va3u tiled
++vj_hy41_down_rows_iq3s_va3u tiled
++vj_hy41_down_rows_iq4xs_p_va3u tiled
+ vj_hy41_rows_walk12_k1 tiled
+ vj_hy41_rows_walk12_k2 tiled
+ vj_hy41_rows_walk12_k3 tiled
+diff --git a/tools/hy41_climb_down.py b/tools/hy41_climb_down.py
+index 3b7046d7..5430e60c 100644
+--- a/tools/hy41_climb_down.py
++++ b/tools/hy41_climb_down.py
+@@ -9,7 +9,7 @@ import card, isa
+ root = Path(os.environ['HY_BUILDS'])
+ out = root/'astra3'
+ arm = sys.argv[1]
+-paired = arm.startswith('u')
++paired = arm.startswith('u') or arm=='va3u'
+ if paired:
+     import hy41_score_v2 as v2
+     from hy41_work_score import service
+@@ -74,6 +74,9 @@ def test(layer,fmt,k,fixture):
+     if arm=='va3m':
+         m=out/arm/'mod'/('vj_hy41_va3m_'+name.removeprefix('vj_hy41_')+'.hsaco')
+         name+='_va3m'
++    if arm=='va3u':
++        m=out/arm/'mod'/('vj_hy41_va3u_'+name.removeprefix('vj_hy41_')+'.hsaco')
++        name+='_va3u'
+     launch = v2.launch if paired else card.launch
+     r = launch(isa.Code(str(m)),name,args,(60*1024,1,1),(1024,1,1),mem,dry=False,threads=1 if serial else 2,par={'dram':520.})
+     if paired:
+@@ -82,7 +85,7 @@ def test(layer,fmt,k,fixture):
+         assert (folder/(key+'.part')).read_bytes()==(ref/(key+'.part')).read_bytes(), 'partial mismatch'
+         (folder/(key+'.json')).write_text(json.dumps(r['v2'],default=int))
+         old=json.loads((ref/(key+'.json')).read_text())
+-        assert old['object']==__import__('hashlib').sha256((mod/m.name).read_bytes()).hexdigest()
++        assert old['object']==__import__('hashlib').sha256((mod/(p[3]+'.hsaco')).read_bytes()).hexdigest()
+         base,score=v2.compare([old],[r['v2']])
+         print('v2',fmt,k,'service',round(service(old),3),round(service(r['v2']),3),'raw',round(r['us'],3),'paired',round(score,3),'vs',round(base,3),flush=True)
+         r['us']=score

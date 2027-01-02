@@ -1,0 +1,215 @@
+diff --git a/ops/kernels/q4/q4_abi_xchg.hpp b/ops/kernels/q4/q4_abi_xchg.hpp
+index 50dad15f..26ff7f86 100644
+--- a/ops/kernels/q4/q4_abi_xchg.hpp
++++ b/ops/kernels/q4/q4_abi_xchg.hpp
+@@ -9,2 +9,10 @@ constexpr unsigned kInputPleBytes = kD / 32u * 34u;
+ constexpr unsigned kInputBytes = kInputTokenBytes + kInputPleBytes;
++// Pinned host input: IDs, positions, then the original quantized blocks.
++constexpr unsigned kHostSlots = 128;
++constexpr unsigned kHostHeader = 2*kHostSlots*sizeof(uint32_t);
++struct HostInputKA {
++    uint64_t host, ple, streams;
++    uint64_t ids, positions, starts;
++    uint32_t M, pad;
++};
+ struct EarlyOutputKA {
+diff --git a/ops/kernels/q4/vj_q4_xchg.hip b/ops/kernels/q4/vj_q4_xchg.hip
+index a692eae9..04fa2d37 100644
+--- a/ops/kernels/q4/vj_q4_xchg.hip
++++ b/ops/kernels/q4/vj_q4_xchg.hip
+@@ -40,2 +40,42 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4_raw_inputs(const RawInpu
+ 
++// One PCIe read of each input block per rank. Stage before decoding because
++// a direct gather of the scales and bytes would read the same lines twice.
++extern "C" __global__ __launch_bounds__(256) void vj_q4_host_inputs(const HostInputKA a) {
++    __shared__ uint4 buf[52]; // 16 blocks of IQ4_NL (288 B) and Q8_0 (544 B)
++    const unsigned m=blockIdx.y,b=blockIdx.x,t=threadIdx.x;
++    if (m>=a.M || b>=4) return;
++    const auto* src=VJ_GLOBAL_PTR(const uint8_t,a.host);
++    const auto row=make_srd(src+kHostHeader+m*kInputBytes,kInputBytes);
++    if (t<52) {
++        const unsigned off=t<18 ? 288*b+t*16 : kInputTokenBytes+544*b+(t-18)*16;
++        buf[t]=buf_ld<uint4,3>(row,off);
++    }
++    if (!(b|m)) {
++        if (t<a.M) {
++            auto meta=make_srd(src,kHostHeader);
++            VJ_GLOBAL_PTR(uint32_t,a.ids)[t]=buf_ld<uint32_t,3>(meta,t*4);
++            VJ_GLOBAL_PTR(uint32_t,a.positions)[t]=buf_ld<uint32_t,3>(meta,t*4,kHostSlots*4);
++        }
++        // Only selected when every sequence has exactly one row.
++        if (t<=a.M) VJ_GLOBAL_PTR(uint32_t,a.starts)[t]=t;
++    }
++    __syncthreads();
++    const unsigned group=t>>4,lane=t&15,j=b*512+group*32+lane;
++    auto* bytes=reinterpret_cast<const uint8_t*>(buf);
++    auto word=[&](unsigned at){uint16_t w; __builtin_memcpy(&w,bytes+at,2); return w;};
++    const unsigned tok=group*18,ple=288+group*34;
++    float d=f16_bits_to_f32(word(tok)),p=f16_bits_to_f32(word(ple));
++    unsigned q=bytes[tok+2+lane],pair=word(ple+2+lane*2);
++#ifndef Q4_EMU
++    asm("" : "+v"(pair));
++#endif
++    const float lo=d*input_level(q&15)+0.f, hi=d*input_level(q>>4)+0.f;
++    auto* out=VJ_GLOBAL_PTR(float,a.streams)+m*kHcDim+j;
++#pragma unroll
++    for (unsigned s=0;s<kHc;s++) {out[s*kD]=lo;out[s*kD+16]=hi;}
++    auto* dst=VJ_GLOBAL_PTR(float,a.ple)+m*kD+b*512+t*2;
++    dst[0]=p*float(int8_t(pair));
++    dst[1]=p*float(int8_t(pair>>8));
++}
++
+ namespace xchg {
+diff --git a/swarm-probe/raw_inputs.cpp b/swarm-probe/raw_inputs.cpp
+index 24d02c70..28adf62a 100644
+--- a/swarm-probe/raw_inputs.cpp
++++ b/swarm-probe/raw_inputs.cpp
+@@ -36,2 +36,6 @@ int main(int argc,char** argv) {
+     HostPool pool(2); RawInputs raw; Inputs in;
++    std::vector<uint8_t> pinned(kHostHeader+kHostSlots*kInputBytes,0xcd);
++    SharedInputs sh; sh.pinned=pinned.data();
++    setenv("VJ_Q4_GTT_INPUTS","1",1);
++    assert(!sh.use(false,30) && !sh.use(true,129));
+     std::vector<std::vector<int32_t>> hist(96);
+@@ -53,3 +57,16 @@ int main(int argc,char** argv) {
+         assert(!memcmp(old.data(),out.data(),out.size()*4));assert(!memcmp(ple.data(),in.ple.data(),ple.size()*4));
+-        printf("%u: equal\n",m);
++        std::vector<uint32_t> ids(m),pos(m),dst(m,~0u),dpos(m,~0u),starts(m+1,~0u);
++        for(unsigned j=0;j<m;j++) { ids[j]=b[j].seq_id; pos[j]=118000+17*j; }
++        assert(sh.use(true,m) && !sh.no_replay(true,ids));
++        sh.stage(ids,pos,raw);
++        std::fill(out.begin(),out.end(),3.f);std::fill(ple.begin(),ple.end(),5.f);
++        HostInputKA ka{uint64_t(sh.pinned),uint64_t(ple.data()),uint64_t(out.data()),uint64_t(dst.data()),uint64_t(dpos.data()),uint64_t(starts.data()),m,0};
++        emu::launch(4,m,1,256,[&]{vj_q4_host_inputs(ka);});
++        assert(!memcmp(old.data(),out.data(),out.size()*4) && !memcmp(ple.data(),in.ple.data(),ple.size()*4));
++        assert(dst==ids && pos==dpos);
++        for(unsigned j=0;j<=m;j++) assert(starts[j]==j);
++        sh.clean=ids;assert(sh.no_replay(true,ids) && !sh.no_replay(false,ids));
++        std::swap(dst.front(),dst.back());assert(!sh.no_replay(true,dst));
++        sh.invalidate();assert(!sh.no_replay(true,ids));
++        printf("%u: GTT streams, PLE, metadata and replay guard equal\n",m);
+         if(m==30 || m==16) {
+@@ -106,3 +123,18 @@ int main(int,char** argv) {
+     if(memcmp(old.data(),out.data(),out.size()*4) || memcmp(p.data(),ple.data(),p.size()*4))return 6;
+-    puts("PASS simulated streams and PLE bit equal");
++    // Host traffic isn't modeled; measure only the decode work on the same bytes.
++    std::vector<uint32_t> block(2*kHostSlots+m*kInputBytes/4,0);
++    for(unsigned i=0;i<2*kHostSlots;i++)block[i]=733+i;
++    memcpy(block.data()+2*kHostSlots,v.data(),m*kInputBytes);
++    HostInputKA ka{up(block),up(F(m*kD)),up(F(m*kHcDim)),up(F(m)),up(F(m)),up(F(m+1)),m,0};
++    vj_q4_host_inputs<<<dim3(4,m),256>>>(ka); if(hipDeviceSynchronize())return 7;
++    std::vector<uint32_t> ids(m),pos(m),starts(m+1);
++    if(hipMemcpy(out.data(),(void*)ka.streams,out.size()*4,hipMemcpyDeviceToHost) ||
++       hipMemcpy(p.data(),(void*)ka.ple,p.size()*4,hipMemcpyDeviceToHost) ||
++       hipMemcpy(ids.data(),(void*)ka.ids,m*4,hipMemcpyDeviceToHost) ||
++       hipMemcpy(pos.data(),(void*)ka.positions,m*4,hipMemcpyDeviceToHost) ||
++       hipMemcpy(starts.data(),(void*)ka.starts,(m+1)*4,hipMemcpyDeviceToHost))return 8;
++    if(memcmp(old.data(),out.data(),out.size()*4) || memcmp(p.data(),ple.data(),p.size()*4))return 9;
++    for(unsigned i=0;i<m;i++) if(ids[i]!=block[i] || pos[i]!=block[kHostSlots+i] || starts[i]!=i)return 10;
++    if(starts[m]!=m)return 11;
++    puts("PASS simulated streams, PLE and metadata bit equal");
+     printf("%u old %.2f new %.2f us\n",m,std::chrono::duration<double,std::micro>(t1-t).count(),std::chrono::duration<double,std::micro>(t2-t1).count());
+diff --git a/tools/q4/q4_runtime.hpp b/tools/q4/q4_runtime.hpp
+index 4d62e969..05169a57 100644
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -38,2 +38,3 @@ struct KernelSet {
+     vjhsa::Kernel hc_lanes_batch, hc_full8, hc_down_quad4, draft_norm, norm_q8, hc_down_epi, hc_stripe1, hc_up_streams, hc_up_mix_q8, hc_up_mix_q4, hc_up_mix_m4_q8, hc_up_mix_m4_q4, hc_up_mix_m8_q8, hc_up_mix_m8_q4, hc_combine;
++    vjhsa::Kernel host_inputs;
+     vjhsa::Kernel ple_gate, ple_conv, mtp_add_streams, lm_head_q8, lm_head_q4, lm_head_m4_q8, lm_head_m4_q4, lm_head_m8_q8, lm_head_m8_q4, argmax_final, allreduce;
+@@ -142,2 +143,3 @@ struct KernelSet {
+         if (RawInputs::provisioned()) raw_inputs = L("vj_q4_xchg", "vj_q4_raw_inputs");
++        if (SharedInputs::provisioned()) host_inputs = L("vj_q4_xchg", "vj_q4_host_inputs");
+         lm_head_q8 = L("vj_q4_hc_ple", "vj_q4_lm_head_q8");
+@@ -554,2 +556,3 @@ public:
+         sys = &s; heat = &hg;
++        shared_inputs.init(s);
+         ranks = uint32_t(devs.size());
+@@ -588,2 +591,3 @@ public:
+     void rollback_seqs(const std::vector<Rollback>& chats) {
++        shared_inputs.invalidate();
+         std::vector<Rollback> cut;
+@@ -1326,4 +1330,12 @@ public:
+         prep_raw = RawInputs::use(host,M,shape.single,shape.verify,shape.logits,nudge);
++        shared_inputs.prepared = shared_inputs.use(prep_raw,M);
+         for (uint32_t r = 0; r < ranks; ++r) {
+             rs[r].q.at(-1, "begin");
++            if (shared_inputs.prepared) {
++                auto& R=rs[r];
++                HostInputKA a{uint64_t(shared_inputs.pinned),R.ple_emb,R.res_hc,uint64_t(R.d_seq_ids),
++                              uint64_t(R.d_positions),uint64_t(R.d_seq_starts),M,0};
++                R.q.dispatch(R.k.host_inputs,a,true,kD/512u,M,1,256);
++                continue;
++            }
+             if (prep_raw) {
+@@ -1550,2 +1562,3 @@ public:
+     RawInputs raw_inputs;
++    SharedInputs shared_inputs;
+     bool prep_raw = false;
+@@ -1649,3 +1662,5 @@ public:
+         };
+-        if (share_host(M)) pool.run(ranks, upload);
++        const bool shared = shared_inputs.use(raw,M);
++        if (shared) shared_inputs.stage(sids,poss,raw_inputs);
++        else if (share_host(M)) pool.run(ranks, upload);
+         else for (uint32_t r = 0; r < ranks; ++r) upload(r);
+@@ -1654,3 +1669,4 @@ public:
+         bool any_pend = false;
+-        for (uint32_t s = 0; s < n_seqs; ++s) {
++        const bool clean = shared_inputs.no_replay(shared,sids);
++        if (!clean) for (uint32_t s = 0; s < n_seqs; ++s) {
+             if (rs[0].d_pend_n[sids[starts[s]]] != 0u) any_pend = true;
+@@ -1658,3 +1674,3 @@ public:
+         const StepShape shape{M, n_seqs, single_tok_per_seq, verify_mode, need_qsa_score, any_pend && single_tok_per_seq && !verify_mode, compute_logits, merge_sites};
+-        if (!(prepared && prep_shape == shape && prep_raw == raw)) {
++        if (!(prepared && prep_shape == shape && prep_raw == raw && shared_inputs.prepared == shared)) {
+             drop_prepared();
+@@ -1681,3 +1697,3 @@ public:
+         // If normal mode (not verify), any pending drafts for sequences in this batch have now been replayed & committed!
+-        if (!verify_mode) {
++        if (!verify_mode && !clean) {
+             for (uint32_t s = 0; s < n_seqs; ++s) {
+@@ -1686,3 +1702,5 @@ public:
+             }
++            if (shared) shared_inputs.clean = sids;
+         }
++        if (!shared) shared_inputs.invalidate();
+ 
+diff --git a/tools/q4/q4_xchg.hpp b/tools/q4/q4_xchg.hpp
+index 17d290bb..038127e2 100644
+--- a/tools/q4/q4_xchg.hpp
++++ b/tools/q4/q4_xchg.hpp
+@@ -71,2 +71,33 @@ struct RawInputs {
+ 
++// The driver owns this single pinned buffer. All three first launches
++// read it; the next step cannot overwrite it until all ranks have returned.
++struct SharedInputs {
++    uint8_t* pinned=nullptr;
++    bool prepared=false;
++    std::vector<uint32_t> clean;
++    static bool provisioned() {
++        static const bool have=std::getenv("VJ_Q4_GTT_INPUTS")!=nullptr;
++        return have && RawInputs::provisioned();
++    }
++    template<class System> void init(System& s) {
++        if (provisioned()) pinned=static_cast<uint8_t*>(s.host_alloc(kHostHeader+kHostSlots*kInputBytes));
++    }
++    bool use(bool raw,unsigned M) const {
++        if (!pinned || !raw || M>kHostSlots) return false;
++        const char* e=std::getenv("VJ_Q4_GTT_INPUTS");
++        return e && !std::strcmp(e,"1");
++    }
++    void stage(const std::vector<uint32_t>& ids,const std::vector<uint32_t>& pos,const RawInputs& data) const {
++        std::memcpy(pinned,ids.data(),ids.size()*4);
++        std::memcpy(pinned+kHostSlots*4,pos.data(),pos.size()*4);
++        std::memcpy(pinned+kHostHeader,data.data.data(),data.data.size());
++    }
++    // Only rollback can set a nonzero replay count; a reset or prefix
++    // restore can only clear it. A cache miss always checks the real counts.
++    void invalidate() { clean.clear(); }
++    bool no_replay(bool enabled,const std::vector<uint32_t>& ids) const {
++        return enabled && !clean.empty() && ids==clean;
++    }
++};
++
+ // Fixed for the process. The untagged allocation has exactly one format,

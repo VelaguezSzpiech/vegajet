@@ -169,10 +169,25 @@ void usage() {
 // Copies the descriptor the conversion derived into the manifest: per-layer mixer, latent width, compression
 // ratio and hyper-connection flag, plus the model-wide geometry the planner needs. A pack that records this
 // can be planned without the checkpoint it came from.
-void fill_structure(vegajet::vjpack::manifest::Manifest& man, const SafetensorsSet& s) {
+bool fill_structure(vegajet::vjpack::manifest::Manifest& man, const SafetensorsSet& s, std::string& err) {
     vegajet::ops::ModelDesc d;
     std::string derr;
-    if (!vegajet::desc::from_safetensors(s, d, &derr)) return;
+    if (!vegajet::desc::from_safetensors(s, d, &derr)) {
+        // Partial / non-model conversions historically do not require a planner descriptor.
+        // But an explicitly declared compressed cache or owner map cannot silently disappear.
+        bool declares_cache = false;
+        for (const char* key : {"kv_source_layer_ids", "kv_source_layers",
+                                "index_source_layer_ids", "index_source_layers"})
+            declares_cache |= s.config_value(key) != nullptr;
+        if (s.config_value("compress_ratios")) {
+            std::vector<int64_t> ratios;
+            // A partial / dense source can explicitly say that no layer uses compression.
+            declares_cache |= !s.config_int_array("compress_ratios", ratios) ||
+                              std::any_of(ratios.begin(), ratios.end(), [](int64_t r) { return r != 0; });
+        }
+        if (declares_cache) { err = "invalid cache structure: " + derr; return false; }
+        return true;
+    }
     auto& st = man.structure;
     st.q_lora = d.attn.q_lora;
     st.qk_nope = d.attn.qk_nope;
@@ -201,6 +216,7 @@ void fill_structure(vegajet::vjpack::manifest::Manifest& man, const SafetensorsS
         li.ffn = static_cast<uint8_t>(L < d.ffn.size() ? d.ffn[L] : vegajet::ops::FfnKind::Moe);
         st.layers.push_back(li);
     }
+    return true;
 }
 
 struct Metrics {
@@ -1757,6 +1773,11 @@ int main(int argc, char** argv) {
         std::printf("overlay         : %s (%zu shards, %zu tensors)\n", overlay_dir.c_str(),
                     input.overlay.shards().size(), input.overlay.tensors().size());
     }
+    vegajet::vjpack::manifest::Manifest man;
+    if (!fill_structure(man, s, err)) {
+        std::fprintf(stderr, "vj_fp8_pack: %s\n", err.c_str());
+        return 1;
+    }
     if (!out_dir.empty() && ::mkdir(out_dir.c_str(), 0755) != 0 && errno != EEXIST) {
         std::fprintf(stderr, "vj_fp8_pack: cannot create %s\n", out_dir.c_str());
         return 1;
@@ -2234,7 +2255,6 @@ int main(int argc, char** argv) {
 
     // ---- convert
     const bool want_metrics = metrics_mode != "none";
-    vegajet::vjpack::manifest::Manifest man;
     man.arch = summary.arch;
     man.source_dir = s.root();
     man.source_shards = s.shards().size();
@@ -2271,7 +2291,6 @@ int main(int argc, char** argv) {
         man.expert_quant.block[0] = 1;
         man.expert_quant.block[1] = 32;
     }
-    fill_structure(man, s);
 
     // ---- pack verification: read the stored planes back off the payload and decode them through the same
     // routine the device path uses. This checks the artifact, not the conversion plan: a plane that a writer

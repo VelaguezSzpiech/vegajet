@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unified Qwen4-35B-A3B HSA runtime: supports ranks=1 (1 card / DP=3 worker) and ranks=3 (TP=3 BAR0 AR),
-// prefill and plain batches <=32; verify and draft batches up to draft_rows, mandatory HeatGuard,
+// prefill up to 128, plain batches <=32; verify and draft batches up to draft_rows, mandatory HeatGuard,
 // native lossless UD-Q4_K_XL AND parameterized synthetic Q8/Q4 weights, and per-kernel profiling.
 #pragma once
 #include <functional>
@@ -375,7 +375,7 @@ struct RankState {
     KernelSet k;
     RankWeights w;
 
-    // Scratch buffers (32 below denotes draft_rows, except the linear head dimension)
+    // Scratch buffers (32 below denotes scratch_rows, except the linear head dimension)
     uint64_t res_hc = 0;         // [32, 8192] f32
     uint64_t xn = 0;             // [32, 8192] f32
     uint64_t xq = 0, xd = 0, xs = 0; // [32, 8192] q8 + scales + sums
@@ -431,14 +431,14 @@ struct RankState {
     bool trace_ar = false;
     // A faster peer can start tag n+1 while this card is still reading tag n.
     // Keep distinct full-size banks even for a 32-row prefill chunk.
-    static inline const size_t cell_stride = 2u * draft_rows * 1024u;
+    static inline const size_t cell_stride = 2u * scratch_rows * 1024u;
     static inline const size_t cell_bytes = vegajet::m5n::kArRanks * cell_stride * sizeof(uint64_t);
-    uint64_t* scan_cells = nullptr;  // [draft_rows, kScanCells] selections of the other cards, see VJ_Q4_SCAN_SPLIT. Tagged cells only
-    static inline const size_t scan_bytes = size_t(draft_rows) * kScanCells * 8u;
+    uint64_t* scan_cells = nullptr;  // [scratch_rows, kScanCells] selections of the other cards, see VJ_Q4_SCAN_SPLIT. Tagged cells only
+    static inline const size_t scan_bytes = size_t(scratch_rows) * kScanCells * 8u;
     uint64_t* ar_cells = nullptr; // [peer, tag parity, row, cell]
     // Row owners: reduce and share cells as above, then the streams [peer, row, kStreamCells]
     uint64_t* row_cells = nullptr;
-    static inline const size_t stream_stride = size_t(draft_rows) * kStreamCells;
+    static inline const size_t stream_stride = size_t(scratch_rows) * kStreamCells;
     static inline const size_t row_bytes = 2u * cell_bytes + vegajet::m5n::kArRanks * stream_stride * sizeof(uint64_t);
 
     // Persistent KV / SSM / Conv / PLE caches for max_seqs chats!
@@ -526,8 +526,8 @@ struct RankState {
 
     void alloc_scratch_and_caches(const RefConfig& cfg, uint32_t max_seqs, uint32_t max_seq, bool use_ar, uint64_t saved = 0) {
         auto A = [&](size_t bytes) -> uint64_t { return reinterpret_cast<uint64_t>(q.alloc(bytes)); };
-        // Only scratch scales. The per-chat prefill limit and device LDS remain fixed.
-        const uint32_t kMaxBatch = draft_rows;
+        // All per-step allocations use the larger of prefill and speculative capacity.
+        const uint32_t kMaxBatch = scratch_rows;
         res_hc = A(kMaxBatch * kHcDim * 4u);
         xn = A(kMaxBatch * kHcDim * 4u);
         xq = A(kMaxBatch * kHcDim);
@@ -613,7 +613,7 @@ struct RankState {
         std::memset(d_pend_n, 0, std::max<uint32_t>(max_seqs, 1u) * 4u);
 
         if (use_ar) {
-            if (draft_rows > 32 && std::getenv("VJ_Q4_AR_SHARED_CELLS"))
+            if (scratch_rows > 32 && std::getenv("VJ_Q4_AR_SHARED_CELLS"))
                 vjhsa::die("wide batches require separate tagged and packed cells");
             ar_inbox = static_cast<float*>(q.alloc_uncached(2u * vegajet::m5n::kArRanks * vegajet::m5n::kArCap * 4u));
             ar_flags = static_cast<uint32_t*>(q.alloc_uncached(vegajet::m5n::kArRanks * vegajet::m5n::kArChunks * 16u * 4u));
@@ -665,13 +665,17 @@ public:
     bool merge_sites = false;  // --merge: one launch per site; measured slower than separate launches on 2026-12-22
     std::vector<std::vector<int32_t>> seq_tok_hist; // per chat token history for PLE
 
+    static uint32_t checked_context(uint32_t n) {
+        if (n > kQsaMaxBlocks * kIdxPool) vjhsa::die("--max-seq: the sparse attention supports at most 262144 tokens");
+        return n;
+    }
+
     void init_synth(vjhsa::System& s, vegajet::m5n::HeatGuard& hg, const std::string& kdir,
                     const RefConfig& c, const std::vector<uint32_t>& devs, uint32_t n_seqs, uint32_t max_ctx,
                     uint64_t seed = 42ull, const RefModel* from_ref = nullptr) {
         sys = &s; heat = &hg; cfg = c;
         ranks = uint32_t(devs.size());
-        max_seqs = n_seqs; max_seq = max_ctx;
-        if (max_seq > kQsaMaxBlocks * kIdxPool) vjhsa::die("--max-seq: the sparse attention supports at most 131072 tokens");
+        max_seqs = n_seqs; max_seq = checked_context(max_ctx);
         seq_tok_hist.assign(max_seqs, {});
         rs.resize(ranks);
         for (uint32_t r = 0; r < ranks; ++r) {
@@ -688,8 +692,7 @@ public:
         sys = &s; heat = &hg;
         shared_inputs.init(s);
         ranks = uint32_t(devs.size());
-        max_seqs = n_seqs; max_seq = max_ctx;
-        if (max_seq > kQsaMaxBlocks * kIdxPool) vjhsa::die("--max-seq: the sparse attention supports at most 131072 tokens");
+        max_seqs = n_seqs; max_seq = checked_context(max_ctx);
         seq_tok_hist.assign(max_seqs, {});
         rs.resize(ranks);
         for (uint32_t r = 0; r < ranks; ++r) {
@@ -1192,7 +1195,11 @@ public:
                     R.q.dispatch(R.k.ar_packed, chunk, true, kHc, chunk.hc.M, 1, 256, 0, true);
                 }
             }
-            else R.q.dispatch(sent ? R.k.ar_hc_receive : R.k.ar_hc_combine, ka, true, kHc, M, 1, 256, 0, M > 8u);
+            else for (uint32_t first = 0; first < M; first += 32) {
+                // Bound peer-waiting workgroups just as on the packed path.
+                auto chunk = ar_slice(ka, first);
+                R.q.dispatch(sent ? R.k.ar_hc_receive : R.k.ar_hc_combine, chunk, true, kHc, chunk.hc.M, 1, 256, 0, M > 8u);
+            }
         }
     }
 
@@ -1330,9 +1337,11 @@ public:
         if (can_grp) {
             const auto& eight = R.k.moe8;
             float tail = 0.f;
-            // Bound the plan buffer to 264 tasks. Barrier before each reuse of plan and hidden scratch.
+            // Reuse a bounded 32/64-row plan even at M=128. Each window's first dispatch waits for the previous one.
             const MoePlanKA whole{R.top_idx, R.moe_tasks, R.moe_ntasks, M, cfg.n_experts, cfg.top_k, 0};
-            const uint32_t most = M > kMaxBatch && !joint && eight.wide() && eight.use(L, whole, ff, true) ? 64u : kMaxBatch;
+            auto candidate = whole;
+            candidate.M = std::min(M, 64u);
+            const uint32_t most = M > kMaxBatch && !joint && eight.wide() && eight.use(L, candidate, ff, true) ? 64u : kMaxBatch;
             const unsigned keep = joint ? 8u : eight.keep(whole);
             if (!joint) tail = eight.threshold(whole);  // both lossy
             const bool cut = tail > 0.f || keep < 8u;
@@ -1677,7 +1686,7 @@ public:
         static const bool overlap = !std::getenv("VJ_Q4_OLD_POOL_ORDER");
         const bool wait_scores = !overlap || !separate_pool || sparse;
         static const bool radix = !std::getenv("VJ_Q4_OLD_QSA");
-        if (sparse && radix) {
+        if (sparse && (radix || a.max_seq / kIdxPool > kQsaLdsBlocks)) {
             static_assert(kQsaMaxBlocks <= kFullQHeads * kAttnParts * 256u);  // the buffer has room for 16 heads on every card
             AttnSplitKA ka{a, R.dense_scores, R.attn_partial, R.attn_done};
             static const bool wide = !std::getenv("VJ_Q4_OLD_QSA_PREFILL");
@@ -2230,14 +2239,14 @@ public:
         in.ids = std::move(ids), in.rows = std::move(rows);
     }
 
-    // Run a batch of M <= draft_rows tokens (grouped by contiguous seq_id!) through the full 40-layer trunk + LM head!
+    // Run a batch of M <= scratch_rows tokens (grouped by contiguous seq_id!) through the full 40-layer trunk + LM head!
     // Mandatory HeatGuard pause before launching (outside timing).
     // If verify_mode=true: commits t=0 of each sequence to ssm_state, saves t=1..K into pend_* and conv_snap for exact rollback_seq().
     BatchOut step_batch(const std::vector<BatchToken>& batch, bool compute_logits = true,
                         std::vector<float>* h_nextn_out = nullptr, bool verify_mode = false) {
         const uint32_t M = uint32_t(batch.size());
-        if (batch.empty() || batch.size() > (verify_mode ? draft_rows : kMaxBatch)) vjhsa::die("batch exceeds row capacity");
-        if (!heat->wait()) vjhsa::die("HeatGuard: cards did not cool down in time");
+        if (batch.empty() || batch.size() > (verify_mode ? draft_rows : prefill_chunk)) vjhsa::die("batch exceeds row capacity");
+        if (!heat->wait()) vjhsa::die(heat->hard_stop() ? "HeatGuard: VrMem1 hard stop" : "HeatGuard: cards did not cool down in time");
         phase_start();
         maybe_reset_ar_cells();
 
@@ -2510,8 +2519,8 @@ public:
                             const uint32_t* h_rows = nullptr, uint32_t live = 0) {
         uint32_t M = uint32_t(batch.size());
         if (live && (!compute_logits || h_src_mode != 4 || live < 9 || live > M)) vjhsa::die("invalid MTP output prefix");
-        if (batch.empty() || batch.size() > draft_rows) vjhsa::die("MTP batch exceeds row capacity");
-        if (!heat->wait()) vjhsa::die("HeatGuard: cards hot");
+        if (batch.empty() || batch.size() > scratch_rows) vjhsa::die("MTP batch exceeds row capacity");
+        if (!heat->wait()) vjhsa::die(heat->hard_stop() ? "HeatGuard: VrMem1 hard stop" : "HeatGuard: cards hot");
         phase_start();
         maybe_reset_ar_cells();
         if (h_src_mode < 0) h_src_mode = (!from_current_res_hc && h_in_host) ? 3 : 0;
@@ -2519,9 +2528,9 @@ public:
         if ((h_src_mode == 4) != (h_rows != nullptr)) vjhsa::die("draft layer: mode 4 needs the rows of the hidden states");
 
         if (h_src_mode == 1 && M > 4u) vjhsa::die("saved hidden rows exceeded");
-        if (h_src_mode == 2 && h_src_row > draft_rows - M) vjhsa::die("hidden row out of range");
+        if (h_src_mode == 2 && h_src_row > scratch_rows - M) vjhsa::die("hidden row out of range");
         if (h_rows) for (uint32_t i = 0; i < M; ++i)
-            if (h_rows[i] >= draft_rows) vjhsa::die("gather row out of range");
+            if (h_rows[i] >= scratch_rows) vjhsa::die("gather row out of range");
         std::vector<uint32_t> sids(M), poss(M);
         uint32_t max_pos = 0;
         const bool upload = rs[0].draft_pinned && h_src_mode == 4 && draft_inputs.ids.empty() &&

@@ -1,0 +1,15 @@
+{
+  "jobs": [],
+  "mode": "managed",
+  "queue_clear_cards": [
+    0,
+    1,
+    2
+  ],
+  "requested": [
+    0
+  ],
+  "grants_ownership": false,
+  "blocked_by": [],
+  "result": "preflight_passed"
+}

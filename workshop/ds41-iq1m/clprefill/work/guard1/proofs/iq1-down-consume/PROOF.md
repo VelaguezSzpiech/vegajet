@@ -1,0 +1,9 @@
+# Consume gate/up parts directly in Down (six rows)
+
+Iron Rule `ram-prove --model ds41_iq1m_tp3 --proposal p.json` PROVED, modeled step 27463.77 → 27239.06 us. DERIVED bound: the actual GGUF header pairs for the 26 IQ1_S Down layers are 19 Q1_0, 6 IQ1_S and 1 IQ2_XS gate/up. Only 25 launches can disappear. The maximum disappearance of separate sum time is 19×8.59+6×10.25=224.71 us, not the saving expected in practice. The sum arithmetic remains. Compare directly to separate kernels; any mismatch rejects.
+
+Each Down group at six rows owns one 256-element activation block. Its 1024 threads can reduce four consecutive groups of five parts per activation for Q1_0, or five groups of four for IQ1_S (last one extra), preserving the left-to-right accumulation of groups. Asymmetric clamp, exp and multiplication are unchanged. Stage in LDS, then broadcast values to registers for the regular lookup loop. No cross-group spin. Source and destination parts must be disjoint; reserve up to 5,898,240 B GU plus 2,949,120 B Down per rank for this probe. A one-launch GU+Down would need a grid barrier or replication of the full 5120-column activation-table build per output slice; neither is assumed here.
+
+Offline `consume/check.cpp`: 73,728 FP32 activations bit-equal on 21 shared experts/36 slots and 12 RAM cuts. The five-term tree is exercised on IQ1_S partials to isolate its reduction, not as evidence for Q1_0 decoding. The 256×4 reduction uses the first 3 planes of the existing 4×2048 table before reuse. Each of 16 waves snapshots four 64-lane vectors, then reads lane `32*(s%2)+i` from vector `s/2`; all waves observe the same sequence.
+
+ISA (static, not timings): Down 26→31 VGPR, 3228→4588 bytes, 32 KiB LDS both, 0 scratch. Same 64 mix and 10 buffer load sites, 20→29 ds_read, 2→5 barriers, 32 new readlane sites in the loop. The extra setup may erase the saving; the historical gate estimate is only 0.01 ms. No engine path enabled.

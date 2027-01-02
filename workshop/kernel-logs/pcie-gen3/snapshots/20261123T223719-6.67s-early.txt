@@ -1,0 +1,68 @@
+label=early uptime=6.67s boot_id=<uuid> date=2026-11-23T22:37:19+01:00
+amdgpu_loaded=no
+== <pci-40> speed=2.5 GT/s PCIe width=x8 driver=pcieport
+   LnkCap:	Port #0, Speed 8GT/s, Width x8, ASPM L1, Exit Latency L1 <64us
+   LnkSta:	Speed 2.5GT/s, Width x8
+   TrErr- Train- SlotClk+ DLActive+ BWMgmt- ABWMgmt-
+   LnkCtl2: Target Link Speed: 8GT/s, EnterCompliance- SpeedDis-
+   LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+== <pci-43> speed=2.5 GT/s PCIe width=x8 driver=pcieport
+   LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM L1, Exit Latency L1 <64us
+   LnkSta:	Speed 2.5GT/s (downgraded), Width x8 (downgraded)
+   TrErr- Train- SlotClk+ DLActive- BWMgmt- ABWMgmt-
+   LnkCtl2: Target Link Speed: 16GT/s, EnterCompliance- SpeedDis-
+   LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+   UESta:	DLP- SDES- TLP- FCP- CmpltTO- CmpltAbrt- UnxCmplt- RxOF- MalfTLP- ECRC- UnsupReq- ACSViol-
+   CESta:	RxErr- BadTLP- BadDLLP- Rollover- Timeout- AdvNonFatalErr+
+   aer_dev_correctable: 
+== <pci-44> speed=16.0 GT/s PCIe width=x16 driver=pcieport
+   LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM L0s L1, Exit Latency L0s <64ns, L1 <1us
+   LnkSta:	Speed 16GT/s, Width x16
+   TrErr- Train- SlotClk+ DLActive+ BWMgmt- ABWMgmt-
+   LnkCtl2: Target Link Speed: 16GT/s, EnterCompliance- SpeedDis-, Selectable De-emphasis: -3.5dB
+   LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+   UESta:	DLP- SDES- TLP- FCP- CmpltTO- CmpltAbrt- UnxCmplt- RxOF- MalfTLP- ECRC- UnsupReq- ACSViol-
+   CESta:	RxErr- BadTLP- BadDLLP- Rollover- Timeout- AdvNonFatalErr-
+   aer_dev_correctable: 
+== <pci-45> speed=16.0 GT/s PCIe width=x16 driver=driver
+   LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM L0s L1, Exit Latency L0s <64ns, L1 <1us
+   LnkSta:	Speed 16GT/s, Width x16
+   TrErr- Train- SlotClk+ DLActive- BWMgmt- ABWMgmt-
+   LnkCtl2: Target Link Speed: 16GT/s, EnterCompliance- SpeedDis-
+   LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+   UESta:	DLP- SDES- TLP- FCP- CmpltTO- CmpltAbrt- UnxCmplt- RxOF- MalfTLP- ECRC- UnsupReq- ACSViol-
+   CESta:	RxErr- BadTLP- BadDLLP- Rollover- Timeout- AdvNonFatalErr-
+   aer_dev_correctable: 
+== <pci-40> speed=2.5 GT/s PCIe width=x16 driver=pcieport
+   LnkCap:	Port #0, Speed 8GT/s, Width x16, ASPM L1, Exit Latency L1 <64us
+   LnkSta:	Speed 2.5GT/s, Width x16
+   TrErr- Train- SlotClk+ DLActive+ BWMgmt- ABWMgmt-
+   LnkCtl2: Target Link Speed: 8GT/s, EnterCompliance- SpeedDis-
+   LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+== <pci-46> speed=2.5 GT/s PCIe width=x16 driver=pcieport
+   LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM L1, Exit Latency L1 <64us
+   LnkSta:	Speed 2.5GT/s (downgraded), Width x16
+   TrErr- Train- SlotClk+ DLActive- BWMgmt- ABWMgmt-
+   LnkCtl2: Target Link Speed: 16GT/s, EnterCompliance- SpeedDis-
+   LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+   UESta:	DLP- SDES- TLP- FCP- CmpltTO- CmpltAbrt- UnxCmplt- RxOF- MalfTLP- ECRC- UnsupReq- ACSViol-
+   CESta:	RxErr- BadTLP- BadDLLP- Rollover- Timeout- AdvNonFatalErr+
+   aer_dev_correctable: 
+== <pci-47> speed=16.0 GT/s PCIe width=x16 driver=pcieport
+   LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM L0s L1, Exit Latency L0s <64ns, L1 <1us
+   LnkSta:	Speed 16GT/s, Width x16
+   TrErr- Train- SlotClk+ DLActive+ BWMgmt- ABWMgmt-
+   LnkCtl2: Target Link Speed: 16GT/s, EnterCompliance- SpeedDis-, Selectable De-emphasis: -3.5dB
+   LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+   UESta:	DLP- SDES- TLP- FCP- CmpltTO- CmpltAbrt- UnxCmplt- RxOF- MalfTLP- ECRC- UnsupReq- ACSViol-
+   CESta:	RxErr- BadTLP- BadDLLP- Rollover- Timeout- AdvNonFatalErr-
+   aer_dev_correctable: 
+== <pci-48> speed=16.0 GT/s PCIe width=x16 driver=driver
+   LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM L0s L1, Exit Latency L0s <64ns, L1 <1us
+   LnkSta:	Speed 16GT/s, Width x16
+   TrErr- Train- SlotClk+ DLActive- BWMgmt- ABWMgmt-
+   LnkCtl2: Target Link Speed: 16GT/s, EnterCompliance- SpeedDis-
+   LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+   UESta:	DLP- SDES- TLP- FCP- CmpltTO- CmpltAbrt- UnxCmplt- RxOF- MalfTLP- ECRC- UnsupReq- ACSViol-
+   CESta:	RxErr- BadTLP- BadDLLP- Rollover- Timeout- AdvNonFatalErr-
+   aer_dev_correctable: 

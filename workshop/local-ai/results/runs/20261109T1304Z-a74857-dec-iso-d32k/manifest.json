@@ -1,0 +1,320 @@
+{
+  "id": "20261109T1304Z-a74857-dec-iso-d32k",
+  "session": "a74857",
+  "purpose": "decode-isolated utilisation over a 32768-token populated KV: does HBM activity rise with depth",
+  "kind": "benchmark",
+  "uses_gpu": true,
+  "hypothesis": null,
+  "baseline_run": null,
+  "model": [
+    "$MNT/d/LocalAI/models/flash-next/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0-00001-of-00002.gguf"
+  ],
+  "engine": [
+    "$HOME/src/llama.cpp/build/bin/llama-bench"
+  ],
+  "image": [
+    "sha256:518cb8e6d34c833a4fac0062b9f451254ab550ffbf8bf429109c167710bda52c"
+  ],
+  "configs": [],
+  "context_tokens": 32768,
+  "flags_note": "-p 0 -n 64 -d 32768 -ncmoe 10 q8_0 KV",
+  "mode": "wrapped",
+  "status": "aborted",
+  "started_utc": "2026-11-09T13:05:35Z",
+  "finished_utc": "2026-11-09T13:16:35Z",
+  "duration_s": 660.8,
+  "exit_code": 130,
+  "host": "workstation",
+  "command": [
+    "sudo",
+    "-n",
+    "docker",
+    "run",
+    "--rm",
+    "--device=/dev/kfd",
+    "--device=/dev/dri",
+    "--ipc=host",
+    "--network",
+    "none",
+    "--user",
+    "1000:1000",
+    "--group-add",
+    "992",
+    "--group-add",
+    "44",
+    "-v",
+    "$HOME/src/llama.cpp/build/bin:/bin-llama:ro",
+    "-v",
+    "$MNT/d/LocalAI/models:/models:ro",
+    "-e",
+    "LD_LIBRARY_PATH=/bin-llama:/opt/rocm-6.4.4/lib",
+    "--entrypoint",
+    "/bin-llama/llama-bench",
+    "sha256:518cb8e6d34c833a4fac0062b9f451254ab550ffbf8bf429109c167710bda52c",
+    "-m",
+    "$AI_MODELS/flash-next/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0-00001-of-00002.gguf",
+    "-dev",
+    "ROCm0",
+    "-ngl",
+    "99",
+    "-ncmoe",
+    "10",
+    "-lm",
+    "mmap",
+    "-lzm",
+    "on",
+    "-fa",
+    "on",
+    "-t",
+    "12",
+    "-b",
+    "2048",
+    "-ub",
+    "512",
+    "-ctk",
+    "q8_0",
+    "-ctv",
+    "q8_0",
+    "-r",
+    "3",
+    "-o",
+    "json",
+    "-p",
+    "0",
+    "-n",
+    "64",
+    "-d",
+    "32768"
+  ],
+  "results": {},
+  "correctness": null,
+  "verdict": "cancelled: the recorder defect made its telemetry unusable and it was stopped to free the GPU; depth question still open",
+  "notes": [],
+  "power_cap_w_at_start": [
+    100.0
+  ],
+  "pid": 66677,
+  "telemetry_summary": {
+    "samples": 141,
+    "t_s": {
+      "min": 1.0,
+      "median": 74.0,
+      "max": 147.1
+    },
+    "amd0_sclk_mhz": {
+      "min": 923.0,
+      "median": 1480.0,
+      "max": 1694.0
+    },
+    "amd0_mclk_mhz": {
+      "min": 350.0,
+      "median": 800.0,
+      "max": 1000.0
+    },
+    "amd0_power_w": {
+      "min": 15.0,
+      "median": 97.0,
+      "max": 167.0
+    },
+    "amd0_cap_w": {
+      "min": 100.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_edge_c": {
+      "min": 39.0,
+      "median": 50.0,
+      "max": 56.0
+    },
+    "amd0_junction_c": {
+      "min": 41.0,
+      "median": 60.0,
+      "max": 68.0
+    },
+    "amd0_mem_c": {
+      "min": 42.0,
+      "median": 51.0,
+      "max": 57.0
+    },
+    "amd0_busy_pct": {
+      "min": 0.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_vram_used_mib": {
+      "min": 472.07,
+      "median": 30964.63,
+      "max": 30965.15
+    },
+    "amd0_gfx_act_pct": {
+      "min": 588.0,
+      "median": 658.0,
+      "max": 894.0
+    },
+    "amd0_umc_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "amd0_mm_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "amd0_sock_power_w": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan1_rpm": {
+      "min": 862.0,
+      "median": 940.0,
+      "max": 1147.0
+    },
+    "fan_it8686.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan3_rpm": {
+      "min": 992.0,
+      "median": 1717.0,
+      "max": 2027.0
+    },
+    "fan_it8686.fan4_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan5_rpm": {
+      "min": 3518.0,
+      "median": 3629.0,
+      "max": 3691.0
+    },
+    "fan_it8792.fan1_rpm": {
+      "min": 3692.68,
+      "median": 3693.67,
+      "max": 3979.52
+    },
+    "fan_it8792.fan2_rpm": {
+      "min": 11.0,
+      "median": 17.2,
+      "max": 27.8
+    },
+    "fan_it8792.fan3_rpm": {
+      "min": 48.88,
+      "median": 50.25,
+      "max": 59.5
+    },
+    "cpu_mhz_avg": {
+      "min": 11.76,
+      "median": 12.18,
+      "max": 12.42
+    },
+    "cpu_mhz_max": {
+      "min": 3.4,
+      "median": 3.41,
+      "max": 3.41
+    },
+    "cpu_busy_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 43.9
+    },
+    "cpu_tdie_c": {
+      "min": 0.1,
+      "median": 0.2,
+      "max": 272.4
+    },
+    "ram_used_gib": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "swap_used_gib": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme0n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 425.9
+    },
+    "nvme0n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 264.3
+    },
+    "nvme1n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme1n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme2n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme2n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_read_mbs": {
+      "min": 330.0,
+      "median": 645.0,
+      "max": 1620.0
+    },
+    "sdc_write_mbs": {
+      "min": 810.0,
+      "median": 5001.0,
+      "max": 7001.0
+    },
+    "sdd_read_mbs": {
+      "min": 43.86,
+      "median": 48.61,
+      "max": 61.94
+    },
+    "sdd_write_mbs": {
+      "min": 46.0,
+      "median": 51.0,
+      "max": 56.0
+    },
+    "nv_sm_mhz": {
+      "min": 12.0,
+      "median": 23.0,
+      "max": 60.0
+    },
+    "nv_mem_mhz": {
+      "min": 1262.0,
+      "median": 1268.0,
+      "max": 1296.0
+    }
+  }
+}

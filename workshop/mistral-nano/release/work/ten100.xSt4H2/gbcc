@@ -1,0 +1,4 @@
+gridbench.cpp:88:13: warning: variable 'bad' set but not used [-Wunused-but-set-variable]
+   88 |      size_t bad=0;for(size_t i=0;i<ref.size();++i)bad+=ref[i]!=out[i];
+      |             ^
+1 warning generated.

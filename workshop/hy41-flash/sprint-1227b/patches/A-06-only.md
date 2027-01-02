@@ -1,0 +1,11 @@
+Clean alternative for the optional G screen and any subsequent integration. Use A-06-only.patch instead of A-06-merges.patch, not both. Parent c4e4bdb3 (direct4 + proof), patch commit 4759572eff01ebac6742ba726dd93f9b622786fc. No raw cap, deep-screen or seed dependency. Same kernel and launch changes as 061bbe5f; three context conflicts resolved on the direct4 parent. Compatibility tested by git merge-tree --write-tree --merge-base=c4e4bdb3 42cdac42 4759572e. `git am -3` the clean patch on direct4 + query. Existing merge.sh should use `s1227b/spa/merge-only/vj_hy41_stripe_index.hsaco` instead of A-direct-01/mod/vj_hy41_stripe_index.hsaco, and append `vj_hy41_stripe_index.hsaco vj_hy41_far_merges 256 256` to the index in addition to the direct symbol. Regenerate sums and gate. Enable VJ_HY41_MERGE_ROWS=1 in candidate launcher only. Unset or use original direct4 module to roll back. Requires its own separate passing paired screen before acceptance.
+
+Offline verification: 7/7 direct4 module function bodies byte-identical, and new far_merges function byte-identical to previous merge experiment. 39 VGPR, 39 SGPR, 5260 B, 4 waves/row (16 at width4), 0 spills/scratch, hazard PASS. Gate 195/195, CPU 240 exact, replay Q5 1M 280080 launches, 2025315 address arguments, 0 outside, JUNK PASS. Simulator exact, M1 22.75 -> 12.91us and M4 4x22.52 -> 12.91us with ready cells. MEASURED stamped MRI card 0 index_merge us per pass over 12 sparse layers (`mri/1227/passes_all.csv`):
+
+|text|M1|M2|M3|M4|
+|---|---:|---:|---:|---:|
+|8K drafts|386.124|684.376|989.644|1287.32|
+|200K drafts|401.364|685.756|994.667|1294.95|
+|1M drafts|409.650|684.330|987.663|1297.76|
+
+ESTIMATE 385.56us saving per 8K M4 pass (two of four native launch durations credited, discount the others for overlap and polling; no credit for stamps). Proof-only commit 38c8bc01, slug hy41-merges. Proof remains valid for A-merges-02: same kernel, same simulator version and results. Logs in `/srv/dev-bulk/builds/hy41/s1227b/spa/merge-only/{compile,host,replay,emu,sim}.log`. Manifest A-merges-02.json is in that folder; direct/query switches off, test vs original A, no changes to any original function. `serve.sh check` PASS. No D screen required if time unavailable; then hold this back. See requests/A-merges.md.

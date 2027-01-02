@@ -268,6 +268,28 @@ int main() {
         expect(!load::usable(m), "SUB4 / TCC-xor / --dot8-ab bypass the pack");
     }
 
+    // The deployment has three ranks; verify the true writer's on-disk contract at that TP
+    // including padding, not just the two-rank fixture and its trailing digest.
+    {
+        const Pack three = make_pack(3, {700., 730., 750.});
+        const auto& adapter = runtime::RuntimeAdapter::instance();
+        runtime::LoadPlanRequest req{three.path, "cpu", 3, {"VJ-201"}, {}};
+        load::Loaded loaded;
+        std::string err;
+        VJ_CHECK(load::open_pack(three.path, loaded, err) && loaded.tp == 3);
+        expect(adapter.resolve_plan(req).ok, "three-rank writer pack passes preflight");
+        std::fstream f(three.path, std::ios::binary | std::ios::in | std::ios::out);
+        f.seekg(-33, std::ios::end);  // byte before trailing SHA-256, outside the final group
+        const auto pos = f.tellg();
+        VJ_CHECK(pos >= 0 && uint64_t(pos) >= loaded.rank_offset.back() + loaded.rank_bytes.back());
+        char byte{}; f.get(byte); f.seekp(pos); f.put(char(byte ^ 1)); f.close();
+        const auto invalid = adapter.resolve_plan(req);
+        expect(!invalid.ok && !invalid.errors.empty() && contains(invalid.errors.front(), "SHA-256 mismatch"),
+               "three-rank pack with corrupted alignment padding fails preflight");
+        std::remove(three.path.c_str());
+        std::remove(three.model.c_str());
+    }
+
     const std::vector<double> bw(2, 850.0);
     const Pack p = make_pack(2, bw);
     std::printf("fixture: %s, pack %s (%u ranks)\n", p.model.c_str(), p.path.c_str(), p.manifest.tp);

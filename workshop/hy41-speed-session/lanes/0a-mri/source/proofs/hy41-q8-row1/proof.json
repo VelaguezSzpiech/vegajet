@@ -1,0 +1,34 @@
+{
+ "claim": "Q8 one-row kernel with separated scales, 16 stationary activations per lane, 34 registers and a branch-free look-ahead reaches 93 % of the read rate plus 4 us per launch",
+ "baseline_us": 4840.2,
+ "forecast_us": 4047.0,
+ "inputs": [
+  {
+   "name": "read floor per card",
+   "value": 840,
+   "unit": "GB/s",
+   "label": "MEASURED",
+   "source": "COMMON.md of ds41-iq1m, streaming read probe"
+  },
+  {
+   "name": "baseline q8_0_row1",
+   "value": "9.75 MB in 19.68 us",
+   "label": "MEASURED",
+   "source": "commit d13e2d78, card 2; split into 663 GB/s and 5 us per launch is DERIVED"
+  },
+  {
+   "name": "floor of all listed launches",
+   "value": 2833.7,
+   "unit": "us per token and card",
+   "label": "DERIVED",
+   "source": "tools/hy41_row1_probe --cpu, bytes / 840 GB/s x layers"
+  },
+  {
+   "name": "issue slots",
+   "value": "65 wave instructions per 1088 bytes = 1.73 TB/s at 103.5 G/s",
+   "label": "DERIVED",
+   "source": "ISA of the loop"
+  }
+ ],
+ "refuted_if": "relL2 > 1e-6, or gate_w slower than 30 us, or qakv slower than 13 us"
+}

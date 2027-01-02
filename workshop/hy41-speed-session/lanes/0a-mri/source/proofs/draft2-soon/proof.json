@@ -1,0 +1,86 @@
+{
+ "claim": "Shorter pause between two tokens, host only: (a) form @soon flushes the arguments of the next step into card memory while the step before still runs, so the first release is little more than the doorbell, and copies only the embedding before it; the Engram rows are looked up after the release of layer 0. (b) The row decoders convert the fp16 scale once a block instead of once a value; same bits, NOT behind a switch, so every arm gains it. Same launches, order, arguments and tokens.",
+ "baseline_us": 7235,
+ "forecast_us": 7180,
+ "baseline_note": "Short text, new tokens, base arm of raw8, MEASURED; 7457 at 800 tokens, same run, MEASURED. The pause does not depend on the position, so the same 55 us are expected there. Of these, 17 come from (b) and appear in the base arm of the same run too: between the arms of one run expect about 38.",
+ "inputs": [
+  {
+   "name": "first release today, all cards (log: recording)",
+   "value_us": 51,
+   "label": "MEASURED",
+   "source": "raw7 card log"
+  },
+  {
+   "name": "a later release with more packets and row decoding",
+   "value_us": [
+    12,
+    14
+   ],
+   "label": "MEASURED",
+   "source": "raw7 card log"
+  },
+  {
+   "name": "flush of the arguments inside the first release, at least 51 - 13",
+   "value_us": 38,
+   "label": "DERIVED",
+   "source": "the two lines above; the stand-in has no flush, its release takes 0.1"
+  },
+  {
+   "name": "host work before the release (log: table rows), old and new decoder",
+   "value_us": [
+    22,
+    5
+   ],
+   "label": "MEASURED",
+   "source": "CPU replay, draft2/work/gap-replay-olddec.log and gap-time.log; 22 also on the cards in raw7"
+  },
+  {
+   "name": "decode_q8_row of 3072 values, old and new",
+   "value_us": [
+    23.7,
+    2.9
+   ],
+   "label": "MEASURED",
+   "source": "CPU, 3001 random rows out of cache, /srv/dev-bulk/builds/hy41/draft2/gap/dec.cpp"
+  }
+ ],
+ "refuted_if": "one token or best logit bit differs, or token to token of the @soon arm is less than 20 us shorter than the base arm of the same run, or the log line of the first release stays above 25 us",
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.055",
+   "--accepted",
+   "1.0",
+   "--target-tok-s",
+   "138"
+  ]
+ ],
+ "impact": {
+  "rows": 1,
+  "step_us_saved": 55,
+  "step_us_saved_800_tokens": 55
+ },
+ "derivation": "51 - 13 = 38 for @soon, 22 - 5 = 17 for the decoder. The late row look-up itself brings only about 1 us. Not known before a card run: whether the flush, now running beside the step before, slows the exchanges between the cards; the run shows it as time on the cards.",
+ "checks": {
+  "bits": "both decoders against the plain formula: all 63488 finite scales with every code, 0 different (tests/test_hy41_row_decode.cpp); 6690 hashes of the card inputs equal to those of the old decoder",
+  "arguments after the flush": "bytes at the flush = bytes at every release: 6690 releases on short text and 41280 with context 8192 over the three cards, 0 different; queue test 12090 releases",
+  "layer 1 waits": "16056 launches ahead that read Engram rows (99072 with context 8192), 0 in a part released before those rows, engram2 in the list",
+  "read failure": "layer 1 from the drives: FATAL, 496 = 99 x 5 + 1 releases a card; layer 11 from RAM: FATAL, 497; both end with rc 1",
+  "stop before the release": "queue test: taking back and stopping between parts, also after a flush, 6000 steps, 3706553 launches",
+  "several cases": "long 1920+200, en, tool with context 8192: rc 0, input hashes of the three arms equal",
+  "not checked": "the real flush beside running exchanges: the stand-in has no card memory; tokens and logits of the stand-in are zeros and prove the flow only"
+ },
+ "cpu_check": {
+  "log": "/srv/dev/projects/hy41-flash/draft2/work/gap-check.log"
+ },
+ "simulator": {
+  "none": "host code only, no kernel is changed"
+ }
+}

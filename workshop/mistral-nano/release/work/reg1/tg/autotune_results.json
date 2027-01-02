@@ -1,0 +1,170 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "ROWS": 4,
+        "AUX": 0,
+        "SCHED": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/tg/v000.hsaco",
+      "compile_ms": 1739.9,
+      "vgpr": 45,
+      "lds": 8192,
+      "text": 6316,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "ROWS": 4,
+        "AUX": 0,
+        "SCHED": 2
+      },
+      "ok": false,
+      "compile_ms": 1534.2,
+      "error": "tile2d                                         42  100   8192    0   6284    0     0     0  FAIL(sgpr_spill=1)"
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "ROWS": 4,
+        "AUX": 3,
+        "SCHED": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/tg/v002.hsaco",
+      "compile_ms": 1624.2,
+      "vgpr": 45,
+      "lds": 8192,
+      "text": 6316,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "ROWS": 4,
+        "AUX": 3,
+        "SCHED": 2
+      },
+      "ok": false,
+      "compile_ms": 1398.6,
+      "error": "tile2d                                         42  100   8192    0   6284    0     0     0  FAIL(sgpr_spill=1)"
+    },
+    {
+      "id": "v004",
+      "macros": {
+        "ROWS": 5,
+        "AUX": 0,
+        "SCHED": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/tg/v004.hsaco",
+      "compile_ms": 1491.9,
+      "vgpr": 41,
+      "lds": 8192,
+      "text": 6940,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v005",
+      "macros": {
+        "ROWS": 5,
+        "AUX": 0,
+        "SCHED": 2
+      },
+      "ok": false,
+      "compile_ms": 1462.4,
+      "error": "tile2d                                         48  100   8192    0   6984    0     0     0  FAIL(sgpr_spill=3)"
+    },
+    {
+      "id": "v006",
+      "macros": {
+        "ROWS": 5,
+        "AUX": 3,
+        "SCHED": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/tg/v006.hsaco",
+      "compile_ms": 1506.6,
+      "vgpr": 41,
+      "lds": 8192,
+      "text": 6940,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v007",
+      "macros": {
+        "ROWS": 5,
+        "AUX": 3,
+        "SCHED": 2
+      },
+      "ok": false,
+      "compile_ms": 1406.4,
+      "error": "tile2d                                         48  100   8192    0   6984    0     0     0  FAIL(sgpr_spill=3)"
+    }
+  ],
+  "survivors": [
+    {
+      "id": "v004",
+      "macros": {
+        "ROWS": 5,
+        "AUX": 0,
+        "SCHED": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/tg/v004.hsaco",
+      "compile_ms": 1491.9,
+      "vgpr": 41,
+      "lds": 8192,
+      "text": 6940,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v006",
+      "macros": {
+        "ROWS": 5,
+        "AUX": 3,
+        "SCHED": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/tg/v006.hsaco",
+      "compile_ms": 1506.6,
+      "vgpr": 41,
+      "lds": 8192,
+      "text": 6940,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v000",
+      "macros": {
+        "ROWS": 4,
+        "AUX": 0,
+        "SCHED": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/tg/v000.hsaco",
+      "compile_ms": 1739.9,
+      "vgpr": 45,
+      "lds": 8192,
+      "text": 6316,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "ROWS": 4,
+        "AUX": 3,
+        "SCHED": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/tg/v002.hsaco",
+      "compile_ms": 1624.2,
+      "vgpr": 45,
+      "lds": 8192,
+      "text": 6316,
+      "x4_per_wait": 0.0
+    }
+  ]
+}

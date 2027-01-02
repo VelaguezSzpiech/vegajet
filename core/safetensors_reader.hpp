@@ -80,7 +80,9 @@ public:
 
     // Sidecar config, or nullptr when the checkpoint ships none.
     const json::Value* config() const { return has_config_ ? &cfg_ : nullptr; }
-    // Convenience reads on that config: a number and a top-level integer array (e.g. a per-layer ratio list).
+    // Look up a key with the same top-level/text_config precedence as the typed readers.
+    const json::Value* config_value(const std::string& key) const;
+    // Typed convenience reads. Reject fractional/out-of-int64 entries without returning a partial array.
     bool config_num(const std::string& key, double& out) const;
     bool config_int_array(const std::string& key, std::vector<int64_t>& out) const;
 

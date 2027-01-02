@@ -1,0 +1,1 @@
+No solo run. Only work/twins8.patch is worth retaining for a future bundle. It applied and passed the kernel gate and host compile against coordinator snapshot 2ae4565f. VJ_Q4_LOAD_MIX_DUO=1 at startup, VJ_Q4_MIX_TWINS=1 for the new arm. DERIVED from paired card 0 medians: -0.088 / -0.093 ms per step at 30 / 16 chats. Do not include VJ_Q4_MIX_LOCAL or the full combo patch.

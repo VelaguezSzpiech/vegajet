@@ -1,0 +1,15 @@
+set -eu
+cd "$B/path-a/bench"
+for key in "$@"; do
+ bash compile "$key" >"$key.compile" 2>&1 || { tail -12 "$key.compile"; exit 1; }
+ tail -4 "$key.compile"
+ grep -E 'DRAIN .*@|HAZ .*@' "$key.gate" || :
+ mkdir -p "../gate/work/$key"
+ cp "$key.hsaco" "../gate/work/$key/$key.co"
+ (
+ cd ../gate/work
+ if [[ "$key" == neon ]]; then echo '{"vj_m5n_low_a":16}' >irdyn.json; else echo '{}' >irdyn.json; fi
+ python3 -IB "$R/work/irgate.py" "$PWD/$key" |tee "../$key.log"
+ grep -q '^3 of 3 functions' "../$key.log"
+ )
+done

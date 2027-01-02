@@ -1,0 +1,14 @@
+{
+  "lease": "84e166b64ea14a8aa3c869ee40299b59",
+  "directory": "/srv/ai/work/nano-fast/sessions-fast-turbo-original",
+  "files": [
+    {
+      "filename": "nano-0.prefix",
+      "mtime": 1798516733.607158,
+      "inode": 3320948,
+      "bytes": 11810560472,
+      "rows": 1047904,
+      "token_sha256": "54885328833bdc16c04577a16030f228ae49e9dfa5b4b60be68306e81b151673"
+    }
+  ]
+}

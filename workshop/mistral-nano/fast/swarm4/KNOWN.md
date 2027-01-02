@@ -1,0 +1,1 @@
+- Rounds 1–4 failed with `card48_vrmem1=110`; rounds 5–8 failed with the same `AssertionError` signature after 1641 s. No candidate results were produced. Evidence: `/srv/dev-bulk/builds/m5n/fast/swarm4/flow/log.jsonl`.

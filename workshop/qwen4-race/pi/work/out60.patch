@@ -1,0 +1,66 @@
+--- a/ops/kernels/q4/vj_q4_gemv.hip
++++ b/ops/kernels/q4/vj_q4_gemv.hip
+@@ -1154,6 +1154,11 @@
+ __device__ __forceinline__ void pair16_body(const GemvSeg& seg, uint32_t wg, uint64_t xq, uint64_t xd,
+                                            uint32_t M, uint32_t xs, uint32_t cols);
+ 
++extern "C" __global__ __launch_bounds__(512) void vj_q4_out8_pair(const GemvKA a) {
++    const GemvSeg seg{a.wq, a.wd, a.y, a.rows, a.y_stride, a.fmt, a.flags, 0, a.rg};
++    pair16_body<false,8>(seg, blockIdx.x, a.xq, a.xd, a.M, a.x_stride, a.cols);
++}
++
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_out16_pair(const GemvKA a) {
+     const GemvSeg seg{a.wq, a.wd, a.y, a.rows, a.y_stride, a.fmt, a.flags, 0, a.rg};
+     pair16_body<false>(seg, blockIdx.x, a.xq, a.xd, a.M, a.x_stride, a.cols);
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -24,7 +24,7 @@
+ namespace vegajet::q4 {
+ 
+ struct KernelSet {
+-    vjhsa::Kernel hc_down_tile1, hc_down_tile8, hc_down_ahead8, hc_down_tile4, gemv_m1_q8, gemv_m1_q8_4w, gemv_m4_q8_4w, gemv_m1_q4, gemv_m4_q8, gemv_m8_q8, gemv_m16_q8, out16_pair, gemv_m4_q4;
++    vjhsa::Kernel hc_down_tile1, hc_down_tile8, hc_down_ahead8, hc_down_tile4, gemv_m1_q8, gemv_m1_q8_4w, gemv_m4_q8_4w, gemv_m1_q4, gemv_m4_q8, gemv_m8_q8, gemv_m16_q8, out8_pair, out16_pair, gemv_m4_q4;
+     vjhsa::Kernel out1_full, out1_tile, set1_tile, set1_eight, set8_pair, set16_pair, gemv_set_m1_q8, gemv_set_m1_q4, gemv_set_m4_q8, gemv_set_m8_q8, gemv_set_m16_q8, gemv_set_m4_q4;
+     vjhsa::Kernel hc_full8, hc_down_quad4, draft_norm, norm_q8, hc_down_epi, hc_up_streams, hc_up_mix_q8, hc_up_mix_q4, hc_up_mix_m4_q8, hc_up_mix_m4_q4, hc_up_mix_m8_q8, hc_up_mix_m8_q4, hc_combine;
+     vjhsa::Kernel ple_gate, ple_conv, mtp_add_streams, lm_head_q8, lm_head_q4, lm_head_m4_q8, lm_head_m4_q4, lm_head_m8_q8, lm_head_m8_q4, argmax_final, allreduce;
+@@ -67,6 +67,7 @@
+         gemv_m4_q8 = L("vj_q4_gemv", "vj_q4_gemv_m4_q8");
+         gemv_m4_q8_4w = L("vj_q4_gemv", "vj_q4_gemv_m4_q8_4w");
+         gemv_m8_q8 = L("vj_q4_gemv", "vj_q4_gemv_m8_q8");
++        out8_pair = L("vj_q4_gemv", "vj_q4_out8_pair");
+         out16_pair = L("vj_q4_gemv", "vj_q4_out16_pair");
+         gemv_m16_q8 = L("vj_q4_gemv", "vj_q4_gemv_m16_q8");
+         gemv_m4_q4 = L("vj_q4_gemv", "vj_q4_gemv_m4_q4");
+@@ -567,6 +568,7 @@
+     void dispatch_gemv(RankState& R, const DevMat& W, uint64_t x_f32, uint64_t xq, uint64_t xd, uint64_t xs,
+                        uint64_t y, uint32_t M, uint32_t x_stride, uint32_t y_stride, bool barrier, uint32_t flags = 0) {
+         static const bool ahead8 = !std::getenv("VJ_Q4_OLD_DOWN_AHEAD8") && !std::getenv("VJ_Q4_DOWN_QUAD8");
++        static const bool pair8 = !std::getenv("VJ_Q4_OLD_OUT_PAIR8");
+         const bool use_m16 = (W.fmt == kWFmtQ8 && M >= 9u && M > tile4().gemv);
+         const bool use_m4_q8 = (W.fmt == kWFmtQ8 && !one_row(M, kMultiGemv) && !use_m16 && M <= tile4().gemv && !(W.cols >= 4096u && W.rows <= 512u));
+         const bool direct = W.fmt == kWFmtQ8 && one_row(M, kMultiGemv) && W.cols >= 1024u && W.cols <= 2048u;
+@@ -607,6 +609,8 @@
+                 static const bool pair = !std::getenv("VJ_Q4_OLD_OUT16");
+                 const bool paired = pair && W.cols > 1024u && W.cols <= 2048u;
+                 R.q.dispatch(paired ? R.k.out16_pair : R.k.gemv_m16_q8, ka, barrier, gx, (M + 15u) / 16u, 1, 1024);
++            } else if (pair8 && W.fmt == kWFmtQ8 && W.cols > 1024u && W.cols <= 2048u && M >= 5u && M <= 8u) {
++                R.q.dispatch(R.k.out8_pair, ka, barrier, (W.rows+7u)/8u, 1, 1, 512);
+             } else if (W.fmt == kWFmtQ8 && M > tile4().gemv) {
+                 R.q.dispatch(R.k.gemv_m8_q8, ka, barrier, gx, (M + 7u) / 8u, 1, 256);
+             } else {
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -241,6 +241,13 @@
+                 for (size_t j = count*ys; j < sibling.size(); ++j) assert(sibling[j] == 1.f);
+             }
+         }
++        for (uint32_t count = 5; count <= 8; ++count) {
++            a.M = count;
++            std::fill(single.begin(), single.end(), 1.f);
++            emu::launch(4, 1, 1, 512, [&] { vj_q4_out8_pair(a); });
++            assert(!std::memcmp(one.data(), single.data(), count*ys*sizeof(float)));
++            for (size_t j = count*ys; j < single.size(); ++j) assert(single[j] == 1.f);
++        }
+         // Route both one- and two-pass segments through the M8 set kernel.
+         for (uint32_t count : {5u, 8u, 9u}) {
+             set.M = count;

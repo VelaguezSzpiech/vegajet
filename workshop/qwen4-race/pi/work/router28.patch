@@ -1,0 +1,44 @@
+--- a/ops/kernels/q4/vj_q4_moe.hip
++++ b/ops/kernels/q4/vj_q4_moe.hip
+@@ -386,7 +386,6 @@
+ // Eliminates ALL 40 vj_q4_router_topk launches AND boosts router HBM BW ~3x!
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_router_fused_m1(const RouterFusedKA a) {
+     __shared__ float s_w[4];
+-    __shared__ uint32_t s_i[4];
+     __shared__ uint32_t s_is_last;
+ 
+     const uint32_t tid = threadIdx.x;
+@@ -444,28 +443,11 @@
+     __syncthreads();
+     if (!s_is_last) return;
+ 
+-    // Last WG immediately runs softmax over all n_experts + top-K straight from L2 cache!
+-    const float* lg = VJ_GLOBAL_PTR(const float, a.logits);
+-    float v = -3.40282347e+38f;
+-    if (tid < a.n_experts) {
+-#ifdef Q4_EMU
+-        v = lg[tid];
+-#else
+-        asm volatile("global_load_dword %0, %1, off glc\n\ts_waitcnt vmcnt(0)" : "=&v"(v) : "v"(lg + tid) : "memory");
+-#endif
+-    }
+-    float mx = vjred::max32_dpp(v);
+-    mx = fmaxf(mx, __shfl_xor(mx, 32, 64));
+-    if ((tid & 63u) == 0u) s_w[tid >> 6] = mx;
+-    __syncthreads();
+-    const float gmax = fmaxf(fmaxf(s_w[0], s_w[1]), fmaxf(s_w[2], s_w[3]));
+-
+-    const float ev = tid < a.n_experts ? expf(v - gmax) : 0.0f;
+-    const float se = vjred::sum64_dpp(ev);
+-    if ((tid & 63u) == 0u) s_w[tid >> 6] = se;
+-    __syncthreads();
+-    const float inv_sum = 1.0f / (s_w[0] + s_w[1] + s_w[2] + s_w[3]);
+-    pick_top(tid < a.n_experts ? ev * inv_sum : -1.0f, tid, a.top_k, s_w, s_i, VJ_GLOBAL_PTR(uint32_t, a.top_idx), VJ_GLOBAL_PTR(float, a.top_w));
++    // Same four softmax partials as M4. One wave loads all four stripes
++    // with GLC and elects each winner without workgroup barriers.
++    softmax_topk_wave64(tid < 64u, VJ_GLOBAL_PTR(const float, a.logits),
++                        a.n_experts, a.top_k, tid & 63u,
++                        VJ_GLOBAL_PTR(uint32_t, a.top_idx), VJ_GLOBAL_PTR(float, a.top_w));
+ }
+ 
+ // 3. Fused MoE + Shared GateUp GEMV + SiLU(gate)*up + DPP Q8/xs Quantize!

@@ -1,0 +1,94 @@
+{
+ "claim": "Experts down with inputs that gate/up has already multiplied by the routing weight and split into two FP16 parts (decode3 383b7d0f, checked by draft2 as race partner). Same bits; no group waits for another one.",
+ "baseline_us": 7285,
+ "forecast_us": 7257,
+ "baseline_note": "7285 = @poll1@last@trips in raw7, MEASURED; the base without @poll1 was not run by itself, and @poll1 had no effect (RAW-RACE.md). Forecast 0.4 x 70 = 28 us, the gain against down64, not against down_row1.",
+ "inputs": [
+  {
+   "name": "gate/up + down a step, down64 -> downsl (sum of 41 layers, mean of 24 runs)",
+   "value_us": [
+    1354.9,
+    1285.1
+   ],
+   "label": "ESTIMATE",
+   "source": "simulator 3d90b9a1ce3b, draft2/work/sl/bits.log, bits_small.log"
+  },
+  {
+   "name": "the same with downsl384",
+   "value_us": 1297.0,
+   "label": "ESTIMATE",
+   "source": "simulator 3d90b9a1ce3b, same logs"
+  },
+  {
+   "name": "down_row1 -> down64 in the simulator",
+   "value_us": [
+    655.8,
+    550.5
+   ],
+   "label": "ESTIMATE",
+   "source": "decode3/work/down1/e2e_sl_bits.log"
+  },
+  {
+   "name": "step with down_row1 (raw5) and with down64 (raw6), en / code, different loads",
+   "value_us": [
+    [
+     7511,
+     7506
+    ],
+    [
+     7548,
+     7529
+    ]
+   ],
+   "label": "MEASURED",
+   "source": "RAW-RACE.md, raw5 and raw6"
+  },
+  {
+   "name": "share of simulated gain that arrived: @query 0.4, @trips 0.8, down64 none",
+   "value": [
+    0.4,
+    0.8,
+    0.0
+   ],
+   "label": "DERIVED",
+   "source": "RAW-RACE.md, raw5 to raw7"
+  }
+ ],
+ "refuted_if": "one token or best logit bit differs, or neither downsl nor downsl384 is at least 20 us a step faster than BOTH down_row1 (the base) and down64, or it is slower at long context",
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.028",
+   "--accepted",
+   "1.0",
+   "--target-tok-s",
+   "139"
+  ]
+ ],
+ "impact": {
+  "rows": 1,
+  "step_us_saved": 28
+ },
+ "derivation": "0.4 x 70. decode3's 70 us counted the 105 simulated us of down64 again, which did not arrive in raw6 at all; nobody has shown why. If the cause is the 24 counters in two cache lines, the counters of downsl (one line each) could bring part of those 105 too: not counted, not shown. Weak point: if the cause is something else that the new kernel shares with down64 (order of the weights, 768 groups with two waves), it brings nothing.",
+ "checks": {
+  "bits": "7 format pairs, 768 and 384 groups, ordinary, special (NaN, infinity, +-0, subnormal) and tiny inputs, 1536 outputs each, against gu_s64 + down_x64: no bit differs (draft2/work/sl/bits.log, bits_small.log, bits_tiny.log). With NaN in the inputs every output is NaN, so there only the NaN pattern is compared; the finite small cases carry the test.",
+  "counters": "one atomic add a group; the last group sums and sets it back to 0. No loop waits for a value. All counters 0 after every run.",
+  "weights": "pack_down_sl_expert and pack_down_x64_expert give the same bytes (random experts, three formats, tests/test_hy41_down_sl.cpp)",
+  "addresses": "draft2/work/sl/lists4.log",
+  "gates": "strict gate 12 of 12 PASS, barrier check PASS; rounding check PASS for down, FAIL v_cvt_pkrtz_f16_f32 for gate/up: that conversion moved there from down, same mode bits (draft2/work/sl/gates.log)"
+ },
+ "simulator": {
+  "version": "3d90b9a1ce3b",
+  "log": "draft2/work/sl/bits.log"
+ },
+ "cpu_check": {
+  "log": "draft2/work/sl/bits.log"
+ }
+}

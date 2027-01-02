@@ -1,0 +1,28 @@
+From 8e1b14b60861eb64f4e5523abb8bf9ffedd156f1 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 15:20:29 +0100
+Subject: [PATCH 04/23] Use measured full stamp pair and derive forecast from
+ MRI row slope less simulated fused cost
+
+---
+ proofs/hy41_far_query/p.json | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/proofs/hy41_far_query/p.json b/proofs/hy41_far_query/p.json
+index 7a4cbb1e..ba88b8f5 100644
+--- a/proofs/hy41_far_query/p.json
++++ b/proofs/hy41_far_query/p.json
+@@ -1,7 +1,7 @@
+ {
+  "id":"hy41_far_query", "context":8192,
+- "changes":[{"op":"idx_proj","before_us":30,"after_us":5,
+- "before":{"label":"ESTIMATE","source":"8K drafts card 0 index_w slope 31.3 us per row/layer incl QK scaling, simulator dense 36.49; discount to 30"},
+- "after":{"label":"ESTIMATE","source":"Charge incremental fused cost 14.39-11.05=3.34 us over stripe_query on simulator, rounded up to 5; no further launch credit"},"launches_saved":0}],
++ "changes":[{"op":"idx_proj","before_us":103.9735,"after_us":78.9735,
++ "before":{"label":"MEASURED","source":"Entire affected stamp pair, not isolated dense: mri/1227/passes_all.csv 8K raw card0 index_w + index_query (935.281+312.401)/12 us; book once against idx_proj"},
++ "after":{"label":"DERIVED","source":"Same pair less floor((2046.08+662.322-917.818-313.581)/36-(538.975-477.897)/90-14.39)=25 us: 8K drafts card0 per-row slope minus non-index QK slope as proxy for sparse QK growth, minus full M1 fused simulator time (spb/work/query-sim.log). Assumes marginal work exposed in raw too; no extra launch credit."},"launches_saved":0}],
+  "refuted_if":"Under 300 us per 8K raw step or any changed scan inputs or output tokens"
+ }
+-- 
+2.43.0
+

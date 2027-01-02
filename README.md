@@ -17,9 +17,14 @@ VegaJet combines a shared **Layer 1+2 C++20 Spine** (`core/spine/`, `ops/kernels
 ./vegajet-run onboard <model.gguf> --name <id>  # Day-0 architecture map + profile scaffolding
 ./vegajet-run verify --input <report.json> # parity (>=630/640), KL (<0.002), recall & tool-JSON gate
 ./vegajet-run router --port 8080           # single-endpoint localhost proxy with auto model switching
+./vegajet-run router --swarm --port 8150 --auto-switch  # 4-tier sticky wave router (HY4.1/Qwen4/Nano/DS4.1 IQ1_M)
+./vegajet-run swarm fanout --model auto --workers 4 --task task.md --verify 'pytest -q {}' --out /tmp/f1
+./vegajet-run delegate --status            # probe all local swarm tiers & router
 ./vegajet-run download qwen4 && ./vegajet-run build qwen4
 ./vegajet-run serve qwen4 --profile coding-single
 ```
+
+See [docs/SWARM.md](docs/SWARM.md) for the complete 4-tier local swarm architecture (reload-calibrated MEWDs, unrestricted `max` effort default with zero-restart live toggles, sub-profile routing, and clean-room `fanout`/`relay`/`escalate`).
 
 | Name | Model | One chat, tok/s | Several chats, together | Context | State |
 |---|---|---:|---|---:|---|

@@ -1,0 +1,28 @@
+set -eu
+cd "$P";export VJ_ALLOW_GPU=0 TMPDIR="$B/swarm4/tmp";w="$B/swarm4"
+for k in "$@"; do
+ case "$k" in
+ bench) opts=(-DM5N_INT8_ROWS=1 -DM5N_SWARM4_BENCH -DM5N_TAGS -DM5N_TURBO_MAX=100);base=$B/path-a/turbo-max;;
+ q8) opts=();base=$B/path-a/q8;;
+ turbo) opts=(-DM5N_INT8_ROWS=1);base=$B/path-a/turbo;;
+ turbo-max) opts=(-DM5N_INT8_ROWS=1 -DM5N_TURBO_MAX=100);base=$B/path-a/turbo-max;;
+ *)exit 2;;
+ esac
+ dest="$w/stage-$k"
+ mkdir -m700 -p "$dest"
+ (cd "$base";sha256sum --quiet -c SHA256SUMS)
+ cp "$base"/*.co "$dest/"
+ g="$R/work/n32sparse";i="$g-i8"
+ cp "$g"/long20_vj_m5n_{r30_7,packed_score_coarse,packed_score_fine}.co "$dest/"
+ cp "$w/tile/test/v000.hsaco" "$dest/long20_swarm_strip.co"
+ if [[ $k == bench ]];then
+    cp "$B/bench-path-a/long20_vj_m5n_stamp.co" "$dest/"
+    cp "$g"/long20_vj_m5n_{row_mix,rowdown4,rowdown8}.co "$dest/"
+    cp "$i"/long20_vj_m5n_row_mix_i8.co "$dest/long20_golden_mix.co"
+    for j in 4 8;do cp "$i"/long20_vj_m5n_i8down$j.co "$dest/long20_golden_down$j.co";done
+ fi
+ nice -n 16 bash "$B/verified-build" "Swarm4 $k host" bash "$w/host" "$dest" -DM5N_CONCISE "${opts[@]}" >"$w/build-$k.log" 2>&1 || { grep -E 'error:|failed' "$w/build-$k.log"|head -10;tail -3 "$w/build-$k.log";exit 1; }
+ (cd "$dest";sha256sum vj_m5n_engine long20_*.co >SHA256SUMS;sha256sum -c --quiet SHA256SUMS)
+ python3 -B tests/m5n_fast_emu/poll_check.py "$dest/"*.co >"$w/poll-$k.log";tail -1 "$w/poll-$k.log"
+ bash "$B/protect" "staged swarm $k modules"
+done

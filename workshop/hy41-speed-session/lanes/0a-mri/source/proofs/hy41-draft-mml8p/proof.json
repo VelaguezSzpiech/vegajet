@@ -1,0 +1,21 @@
+{
+ "claim": "Whole three-card DFly2.1 draft step: software-pipelined mm7l8p (one 16B weight load in flight while the previous is consumed) against the measured whole8 best arm best6 (sum4+shlds2+mm7l8/mm1l8), one load, short and long context; tokens and cards equal, accuracy by stored-row verify.",
+ "baseline_us": 4674,
+ "forecast_us": 4424,
+ "inputs": [
+  {"value": 4673.9, "label": "MEASURED", "source": "draft/work/cards/whole8.log best6 case1 pos2048 median 4673.9 us (short 3979.2)"},
+  {"value": 5483.0, "label": "MEASURED", "source": "draft/work/cards/whole8.log cur case1 pos2048 median 5483.0 us"},
+  {"value": 1137.0, "label": "MEASURED", "source": "draft/work/cards/whole8.log mm7l8 card0 long total 20 launches / 447.6 MB = 394 GB/s"},
+  {"value": 286.9, "label": "MEASURED", "source": "draft/work/cards/whole8.log remaining mm7l (o_proj cols 2816) card0 long"},
+  {"value": 250, "label": "ESTIMATE", "source": "mm7l8p double-buffers 16B weight loads (V unroll_count(4) waited after every load: 1 in flight; mm7l had 2); 8 waves x 2 loads in flight; estimate mm7l8p 1137 -> 887 us (504 GB/s), refuted_if below requires >=200 us"},
+  {"value": 0, "label": "DERIVED", "source": "gate/math_engine kernel_model: BF16 no fitted time; same bytes and launches (no saving term; occupancy/read-ahead is not modelled)"}
+ ],
+ "iron_rule": [["inspect", "--hw", "3x_mi50_gfx906", "--model", "hy41_iq3s_tp3", "--workload", "all"]],
+ "refuted_if": "best6+pf is not at least 200 us faster than best6 at position 2048, or any arm picked tokens differ from reference, or cards disagree, or stored-row verifier reports hidden_relL2 >2e-5, conf_max >5e-5 or token mismatch",
+ "impact": {"rows": 7, "parts": [{"op": "draft_products", "layers": 5, "delta_us": 50}], "step_us_saved": 250},
+ "checks": {
+  "correct": "draft/work/gpu-cpu.log: tests/test_hy41_draft_l_emu.cpp mm7l8p bit-identical to mm7l8 on all shapes (bitdiff=0) and relL2 <=5.05e-7 vs double; hy41_fp_check mm7l8p vs mm7l8 PASS same rounding instructions and mode; prior entire kernel set CPU proofs PASS; card job checks tokens 7/7, cards bit-equal, cross-arm tokens, dumps stored cache rows; tools/hy41_draft_verify.py enforces unchanged hidden<=2e-5, conf<=5e-5 from stored rows",
+  "addresses": "tests/test_hy41_draft_addr.cpp: both cases x 6 arms x 3 cards x stamped/plain lists incl mm7l8p, PASS (work/addrcheck9.log), negatives reject cross-card, null, foreign pointer, pool index and null pool list"
+ },
+ "cpu_check": {"log": "draft/work/gpu-cpu.log"}
+}

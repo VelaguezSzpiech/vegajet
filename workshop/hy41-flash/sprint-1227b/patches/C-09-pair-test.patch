@@ -1,0 +1,81 @@
+From 08fb13832de9186e3bc6d2b30ade76d4bf0dae7f Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 15:39:18 +0100
+Subject: [PATCH] Compare paired cache, selected pools and every causal latent
+ against consecutive 64-row tiles
+
+---
+ tests/test_hy41_pre_far.cpp | 51 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 51 insertions(+)
+
+diff --git a/tests/test_hy41_pre_far.cpp b/tests/test_hy41_pre_far.cpp
+index 24e23c70..654d0c0c 100644
+--- a/tests/test_hy41_pre_far.cpp
++++ b/tests/test_hy41_pre_far.cpp
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
++#include <cstring>
+ #include <random>
+ using namespace vegajet::hy41;
+ using namespace vegajet::hy41::attn;
+@@ -143,5 +144,55 @@ int main() {
+                 for (uint32_t v = 0; v < 512; v++) { double y = 0; for (uint32_t i = 0; i < n; i++) y += sc[i] * half(region[sparse_at(i, v)]); CHECK(std::fabs(lat[(g * 512 + v) * 32 + m % 32] - y / z) < 2e-3, "attend format %u row %u head %u value %u: %g not %g", format, m, h, v, lat[(g * 512 + v) * 32 + m % 32], y / z); } } }
+         printf("attend format %u: %d wrong\n", format, bad);
+     }
++    // Paired prefill: pack the second 64 before attending the first 64, versus
++    // two consecutive baseline launches. The score partitions are still per 64.
++    // Include tied merge scores, a partial last pool and a partial head group.
++    for (uint32_t fmt : {far::kFar5, far::kFar8}) {
++        constexpr uint32_t start = kTopPositions, rows = 128, real = 125, heads = 5;
++        auto q = fill(rows * heads * kKvRow), sink = fill(heads);
++        std::vector<uint16_t> home(512 * 2304), stage(rows * kKvRow);
++        for (auto& x : home) x = tohalf(nd(rng));
++        for (auto& x : stage) x = tohalf(nd(rng));
++        std::vector<float> lists(rows * kDim, 0.f);
++        for (uint32_t m = 0; m < rows; ++m) {
++            for (uint32_t card = 0; card < 3; ++card) {
++                const auto part = scan_part((start + (m | 63u)) / kPool, card);
++                for (uint32_t i = 0; i < part.n; ++i) {
++                    const uint32_t pool = part.t0 + i; // fully mirrored at this depth
++                    if (pool >= (start + m) / kPool) continue;
++                    const uint32_t at = m * kDim + 2 * (card * far::kPart + i);
++                    lists[at] = float(rng() % 32); lists[at + 1] = float(pool + 1);
++                }
++            }
++        }
++        std::vector<float> reference;
++        std::vector<uint32_t> reference_sel;
++        std::vector<uint8_t> reference_cache;
++        for (uint32_t width : {64u, rows}) {
++            std::vector<uint8_t> cache(far::packed_bytes(start + rows, fmt), 0xa5);
++            std::vector<uint32_t> ids(rows * kTopPools, ~0u);
++            std::vector<float> result(rows * heads * kKvRank, 123.f);
++            for (uint32_t r = 0; r < rows; r += width) {
++                launch(vj_hy41_far_pack, far::PackKA{at(stage) + r * kCacheRowBytes, at(cache), start + r,
++                        std::min(width, real - r), fmt, 0}, width / kPool);
++                const auto sel_at = at(ids) + r * kTopPools * 4ull;
++                launch(vj_hy41_pre_far_merge, far::PreMergeKA{at(lists) + r * kDim * 4ull, sel_at, start + r, 0}, 1, width);
++                for (uint32_t m = r; m < r + width; ++m) {
++                    for (uint32_t i = 0; i < kPick; ++i) CHECK(ids[m * kTopPools + i] < (start + m) / kPool, "future pool row %u", m);
++                    CHECK(ids[m * kTopPools + kPick] == (start + m) / kPool, "own pool row %u", m);
++                }
++                launch(fmt == far::kFar5 ? vj_hy41_pre_far_attend5 : vj_hy41_pre_far_attend8,
++                       far::PreAttendKA{at(q) + r * heads * kKvRow * 4ull, at(home), at(cache), at(sink), sel_at,
++                       at(result) + r * heads * kKvRank * 4ull, start + r, heads, fmt, far::pools(start + rows)},
++                       far::attend_groups(heads), width, 512);
++            }
++            if (width == 64) { reference = result; reference_sel = ids; reference_cache = cache; }
++            else {
++                CHECK(cache == reference_cache && ids == reference_sel, "paired lists/cache format %u", fmt);
++                CHECK(!std::memcmp(result.data(), reference.data(), result.size() * sizeof(float)), "paired output format %u", fmt);
++            }
++        }
++        printf("paired 64+64 vs 128 format %u: %d wrong\n", fmt, bad);
++    }
+     printf(bad ? "FAIL pre far %d\n" : "PASS pre far\n", bad); return bad != 0;
+ }
+-- 
+2.43.0
+

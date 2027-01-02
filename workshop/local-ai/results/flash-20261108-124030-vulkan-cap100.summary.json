@@ -1,0 +1,68 @@
+{
+  "label": "vulkan-cap100",
+  "command": [
+    "$HOME/src/llama.cpp/build/bin/llama-bench",
+    "-m",
+    "$MNT/d/LocalAI/models/Ornith-1.5-35B-A3B-Abliterated-TIEL_Calibrated-MTPv2-21G-ICE.gguf",
+    "-dev",
+    "Vulkan1",
+    "-ngl",
+    "99",
+    "-ncmoe",
+    "0",
+    "-lm",
+    "mmap",
+    "-lzm",
+    "on",
+    "-fa",
+    "on",
+    "-t",
+    "16",
+    "-b",
+    "2048",
+    "-ub",
+    "512",
+    "-r",
+    "30",
+    "-o",
+    "json",
+    "-p",
+    "8192",
+    "-n",
+    "1024",
+    "-d",
+    "4096"
+  ],
+  "elapsed_s": 775.4,
+  "outcome": "completed",
+  "returncode": 0,
+  "samples": 775,
+  "turns_completed": 0,
+  "peaks": {
+    "edge_c": 56.0,
+    "junction_c": 66.0,
+    "hbm_c": 61.0,
+    "power_w": 149.0,
+    "vram_mib": 20195.40234375
+  },
+  "fan_modes": [
+    0
+  ],
+  "fan_rpm_range": [
+    2198,
+    2220
+  ],
+  "loaded_clock_ranges": {
+    "sclk_mhz": [
+      914.0,
+      1417.0,
+      1710.0
+    ],
+    "mclk_mhz": [
+      350.0,
+      1000.0,
+      1000.0
+    ]
+  },
+  "evidence_prefix": "$HOME/local-ai/results/flash-20261108-124030-vulkan-cap100"
+}

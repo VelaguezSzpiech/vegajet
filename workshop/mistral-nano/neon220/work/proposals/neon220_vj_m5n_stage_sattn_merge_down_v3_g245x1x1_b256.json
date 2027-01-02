@@ -1,0 +1,19 @@
+{
+  "id": "neon220_vj_m5n_stage_sattn_merge_down_v3_g245x1x1_b256",
+  "kernel_symbol": "vj_m5n_stage_sattn_merge_down_v3",
+  "code_constraints": {
+    "max_vgpr_count": 40,
+    "max_lds_bytes": 2048,
+    "dynamic_lds_bytes": 0,
+    "max_text_bytes": 16384,
+    "max_scratch_bytes": 0,
+    "max_vgpr_spill_count": 0,
+    "max_sgpr_spill_count": 0,
+    "max_flat_load": 0,
+    "max_s_bfe_i64": 0,
+    "min_waves_per_simd": 6,
+    "block_size": 256,
+    "dispatches": 8,
+    "grid": 245
+  }
+}

@@ -1,0 +1,214 @@
+diff --git a/ops/kernels/q4/vj_q4_xchg.hip b/ops/kernels/q4/vj_q4_xchg.hip
+index a81dc0fc..029f3d6a 100644
+--- a/ops/kernels/q4/vj_q4_xchg.hip
++++ b/ops/kernels/q4/vj_q4_xchg.hip
+@@ -234,2 +234,135 @@ extern "C" __global__ __launch_bounds__(1024) void vj_q4_ar_split(const ArHcComb
+ 
++// Same wire protocol and rounding as ar_split. One HC stream per group.
++// A lane owns the same four positions of *each* half; its stream can do
++// residual and squares immediately after its two stripes are complete.
++namespace split_ar {
++// Rank 1 waits for two final stripes, not one after the other.
++__device__ __forceinline__ void get2(const uint64_t* u,const uint64_t* v,unsigned j,unsigned salt,uint32_t* status,bool& ok,uint64_t& lo,uint64_t& hi) {
++    auto desc=[](const uint64_t* ptr) {
++        uint64_t a=uint64_t(ptr);
++        a=(uint64_t(uint32_t(Q4_UNIFORM(uint32_t(a>>32))))<<32)|uint32_t(Q4_UNIFORM(uint32_t(a)));
++        return make_srd(reinterpret_cast<const void*>(a),260*8);
++    };
++    const Srd p=desc(u),q=desc(v);
++#ifndef Q4_EMU
++    const uint64_t start=__builtin_amdgcn_s_memrealtime();
++#endif
++    for (;;) {
++        asm volatile("" ::: "memory");
++        lo=buf_ld<uint64_t,3>(p,8*j);
++        hi=buf_ld<uint64_t,3>(q,8*j);
++        uint64_t a=buf_ld<uint64_t,3>(p,(j&192)>>3,2048);
++        uint64_t b=buf_ld<uint64_t,3>(q,(j&192)>>3,2048);
++        uint64_t h=stamp(lo,j&63,salt);
++        Q4_SCHED_BARRIER();
++        uint64_t k=stamp(hi,j&63,salt);
++#ifdef Q4_EMU
++        if (h!=a || k!=b) ok=false;
++        return;
++#else
++        if (!__builtin_amdgcn_ballot_w64(h!=a || k!=b)) return;
++        uint64_t waited=__builtin_amdgcn_s_memrealtime()-start;
++        if (__builtin_amdgcn_ballot_w64(waited>50000000ull || (waited>1250ull && __atomic_load_n(status,__ATOMIC_RELAXED)))) {
++            __atomic_store_n(status,1u,__ATOMIC_RELAXED);
++            ok=false;
++            return;
++        }
++#endif
++    }
++}
++__device__ __forceinline__ uint64_t pack4(const float* p) {
++    uint64_t bits=0;
++#pragma unroll
++    for (unsigned i=0;i<4;i++) bits|=uint64_t(f32_to_f16_bits(p[512*i]))<<(16*i);
++    return bits;
++}
++__device__ __forceinline__ uint64_t reduce4(unsigned me,uint64_t mine,uint64_t peer,uint64_t mid) {
++    uint64_t bits=0;
++#pragma unroll
++    for (unsigned i=0;i<4;i++) {
++        float x=unpack(mine,i), y=unpack(mid,i), z=unpack(peer,i);
++        float v=me==0 ? 0.f+x+y+z : 0.f+z+y+x;
++        bits|=uint64_t(f32_to_f16_bits(v))<<(16*i);
++    }
++    return bits;
++}
++} // namespace split_ar
++
++extern "C" __global__ __launch_bounds__(256) void vj_q4_ar_stripe(const ArHcCombineKA a) {
++    using namespace split_ar;
++    __shared__ float gamma[kD],residual[kD],squares[4];
++    const unsigned s=blockIdx.x, m=blockIdx.y, t=threadIdx.x, lane=t&63, wave=Q4_UNIFORM(t>>6);
++    const unsigned me=a.ar.me, row=m*1024, at=m*4+s;
++    const unsigned salt=a.ar.tag*0x9e3779b1u+0x7f4a7c15u;
++    const float* src=VJ_GLOBAL_PTR(const float,a.hc.block_out)+m*kD+t;
++    const bool sender=s==wave;
++    if (sender && (me!=1 || a.ar.half)) {
++        if (me!=0) {
++            uint64_t lo=pack4(src);
++            put(a.ar.tx[0]+row,t,lo,stamp(lo,lane,salt));
++        }
++        if (me!=2) {
++            uint64_t hi=pack4(src+256);
++            put(a.ar.tx[2]+row,t,hi,stamp(hi,lane,salt));
++        }
++    }
++    Q4_SCHED_BARRIER();
++    float* res=VJ_GLOBAL_PTR(float,a.hc.res_hc)+at*kD;
++    const float* norm=a.hc.next_norm ? VJ_GLOBAL_PTR(const float,a.hc.next_norm)+s*kD : res;
++    const float inj=VJ_GLOBAL_PTR(const float,a.hc.inject)[at];
++    const Srd sr=make_srd(res,4*kD),sn=make_srd(norm,4*kD);
++#pragma unroll
++    for (unsigned i=0;i<8;i++) {
++        residual[i*256+t]=buf_ld<float>(sr,t*4,i*1024);
++        gamma[i*256+t]=buf_ld<float>(sn,t*4,i*1024);
++    }
++    Q4_SCHED_BARRIER();
++    bool ok=true;
++    uint64_t lo,hi;
++    if (me==1) {
++        get2(a.ar.rx[0]+row+512,a.ar.rx[2]+row+512,t,~salt,a.ar.status,ok,lo,hi);
++    } else {
++        const unsigned other=2-me;
++        uint64_t mine=pack4(src+me*128);
++        uint64_t peer=get(a.ar.rx[other]+row,t,salt,a.ar.status,ok);
++        uint64_t middle=a.ar.half ? get(a.ar.rx[1]+row,t,salt,a.ar.status,ok) : 0;
++        uint64_t own=reduce4(me,mine,peer,middle);
++        if (sender && ok) {
++            uint64_t ck=stamp(own,lane,~salt);
++            put(a.ar.tx[1]+row+512,t,own,ck);
++            put(a.ar.tx[other]+row+512,t,own,ck);
++        }
++        uint64_t remote=get(a.ar.rx[other]+row+512,t,~salt,a.ar.status,ok);
++        lo=me==0 ? own : remote;
++        hi=me==0 ? remote : own;
++    }
++    float x[8],ss=0;
++#pragma unroll
++    for (unsigned i=0;i<8;i++) {
++        x[i]=fmaf(unpack(i&1 ? hi : lo,i/2),inj,residual[t+i*256]);
++        ss=fmaf(x[i],x[i],ss);
++        if (i&1) Q4_SCHED_BARRIER();
++    }
++    ss=vjred::sum64_dpp(ss);
++    // get() fails wave-uniformly. A negative sum of squares is impossible;
++    // use that sentinel to vote at the RMS barrier before any publication.
++    if (!lane) squares[wave]=ok ? ss : -1.f;
++    __syncthreads();
++    if (squares[0]<0 || squares[1]<0 || squares[2]<0 || squares[3]<0) return;
++#pragma unroll
++    for (unsigned i=0;i<8;i++) res[t+i*256]=x[i];
++    if (!a.hc.next_norm) return;
++    float inv=rsqrtf((squares[0]+squares[1]+squares[2]+squares[3])*(1.f/kD)+a.hc.eps);
++#pragma unroll
++    for (unsigned i=0;i<8;i++) {
++        unsigned j=i*256+t, idx=at*kD+j, g=idx>>5;
++        float y=x[i]*inv*gamma[j];
++        VJ_GLOBAL_PTR(float,a.hc.next_xn)[idx]=y;
++        quant32_halfwave(y,VJ_GLOBAL_PTR(int8_t,a.hc.next_xq)+idx,
++                         (t&31)?nullptr:VJ_GLOBAL_PTR(float,a.hc.next_xd)+g,
++                         (t&31)?nullptr:VJ_GLOBAL_PTR(int32_t,a.hc.next_xs)+g);
++        if (i&1) Q4_SCHED_BARRIER();
++    }
++}
++
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_ar_int8(const ArHcCombineKA a) {
+diff --git a/swarm-probe/xchg.cpp b/swarm-probe/xchg.cpp
+index 7e26c1fb..b050292f 100644
+--- a/swarm-probe/xchg.cpp
++++ b/swarm-probe/xchg.cpp
+@@ -59,2 +59,3 @@ static void stale_split() {
+         });
++        uint64_t clean[260]; memcpy(clean,base,sizeof(clean));
+         for (int fault=0;fault<5;fault++) {
+@@ -69,4 +70,10 @@ static void stale_split() {
+                 bool ok=true;
+-                split_ar::get(base,threadIdx.x,fault==3 ? ~salt : fault==4 ? salt+1 : salt,nullptr,ok);
++                unsigned key=fault==3 ? ~salt : fault==4 ? salt+1 : salt;
++                split_ar::get(base,threadIdx.x,key,nullptr,ok);
+                 assert(ok==(fault==0));
++                for(int side=0;side<2;side++) {
++                    ok=true; uint64_t a,b;
++                    split_ar::get2(side?clean:base,side?base:clean,threadIdx.x,key,nullptr,ok,a,b);
++                    assert(ok==(fault==0));
++                }
+             });
+@@ -79,3 +86,3 @@ static void stale_split() {
+ // 64..95 must not alias each other even when the last grid is short.
+-static int split_check(F* x) {
++static int split_check(F* x,bool stripe) {
+     std::mt19937 g(16); std::normal_distribution<float> normal;
+@@ -133,3 +140,4 @@ static int split_check(F* x) {
+                 auto part=ar_slice(a,start);
+-                emu::launch(1,part.hc.M,1,1024,[&]{vj_q4_ar_split(part);});
++                if (stripe) emu::launch(4,part.hc.M,1,256,[&]{vj_q4_ar_stripe(part);});
++                else emu::launch(1,part.hc.M,1,1024,[&]{vj_q4_ar_split(part);});
+             }
+@@ -147,3 +155,4 @@ int main(int argc,char** argv){
+     F x[3]; for(auto& a:x){a.resize(96*kD); assert(fread(a.data(),4,a.size(),f)==a.size());} fclose(f);
+-    if (argc==3 && !strcmp(argv[2],"split")) return split_check(x);
++    if (argc==3 && !strcmp(argv[2],"split")) return split_check(x,false);
++    if (argc==3 && !strcmp(argv[2],"stripe")) return split_check(x,true);
+     std::mt19937 g(15); std::normal_distribution<float> normal;
+diff --git a/tools/q4/q4_runtime.hpp b/tools/q4/q4_runtime.hpp
+index 74a0c547..52961dd8 100644
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -35,3 +35,3 @@ struct KernelSet {
+     vjhsa::Kernel hc_check[5];
+-    vjhsa::Kernel ar_split, raw_inputs;
++    vjhsa::Kernel ar_split, ar_stripe, raw_inputs;
+     vjhsa::Kernel head_sixteen, ar_packed, set_rows, out_rows, hc_down_quarter[3], hc_up_rows[3];  // 9 rows and more
+@@ -88,2 +88,3 @@ struct KernelSet {
+         if (ar_split_provisioned()) ar_split = L("vj_q4_xchg", "vj_q4_ar_split");
++        if (ar_stripe_provisioned()) ar_stripe = L("vj_q4_xchg", "vj_q4_ar_stripe");
+         ar_packed = ar_int8_enabled() ? L("vj_q4_xchg", "vj_q4_ar_int8") : L("vj_q4_hc_ple", "vj_q4_ar_packed");
+@@ -886,3 +887,5 @@ public:
+                     auto chunk = ar_slice(ka, first);
+-                    R.q.dispatch(R.k.ar_split, chunk, true, 1, chunk.hc.M, 1, 1024, 0, true);
++                    if (ar_stripe_enabled())
++                        R.q.dispatch(R.k.ar_stripe, chunk, true, kHc, chunk.hc.M, 1, 256, 0, true);
++                    else R.q.dispatch(R.k.ar_split, chunk, true, 1, chunk.hc.M, 1, 1024, 0, true);
+                 }
+diff --git a/tools/q4/q4_xchg.hpp b/tools/q4/q4_xchg.hpp
+index 4c39797d..8744add5 100644
+--- a/tools/q4/q4_xchg.hpp
++++ b/tools/q4/q4_xchg.hpp
+@@ -91,2 +91,12 @@ inline bool ar_split_enabled() {
+ 
++// Like split: 0 at startup loads the candidate for alternating in one process.
++inline bool ar_stripe_provisioned() {
++    static const bool have=std::getenv("VJ_Q4_AR_STRIPE")!=nullptr;
++    return have;
++}
++inline bool ar_stripe_enabled() {
++    const char* s=std::getenv("VJ_Q4_AR_STRIPE");
++    return ar_stripe_provisioned() && s && !std::strcmp(s,"1");
++}
++
+ // Keep at most 128 groups live. A group can wait for another stream's

@@ -1,0 +1,25 @@
+part,what,launches,card0_us,card1_us,card2_us,slowest_card_us,net_of_stamps_us,floor_us,before_us,us_a_launch,card_skew_us
+inputs,inputs,1,4.7,5.5,4.6,5.5,3.6,,5.5,5.47,0.9
+begin,start,1,4.0,4.0,3.9,4.0,2.2,,4.0,4.02,0.1
+engram_rows,Engram table rows,4,63.0,63.4,62.2,63.4,55.9,,69.8,15.85,1.2
+engram_kv,Engram weights,1,20.4,17.9,21.2,21.2,19.4,,21.1,21.23,3.4
+q_a+kv_a,"attention input, first half (window) + 32 gate blocks *",30,577.3,569.5,568.1,577.4,521.4,186.4,418.1,19.25,10.3
+q_a+kv_a+index_k,the same with the search index (12 sparse layers),12,155.8,155.9,157.0,157.4,135.0,74.6,170.0,13.12,2.3
+q_b+k_b+norm,"attention input, second half",42,565.1,555.1,544.8,566.1,487.7,352,573.7,13.48,21.9
+attend+gate,attention itself (window) *,30,602.5,571.8,570.0,602.5,546.5,,788.2,20.08,32.8
+attend+gate+index_store,attention itself (sparse layers),12,206.4,206.3,194.0,207.1,184.6,120,214.5,17.25,13.1
+values,attention values,42,278.4,274.8,271.3,282.0,203.5,128,308.2,6.71,13.1
+out,attention output matrix,42,958.8,925.6,912.9,959.4,881.0,768,1059.1,22.84,49.1
+site_attn,mixing + exchange before attention / after ffn,42,574.4,584.9,571.6,587.4,509.0,17,592.4,13.99,20.3
+dense_gate,layer 0 gate,1,21.3,22.6,21.8,22.6,20.7,,22.8,22.59,1.3
+dense_up,layer 0 up,1,21.8,21.6,22.4,22.4,20.5,,22.6,22.4,0.8
+act,layer 0 activation,1,2.9,2.9,3.0,3.0,1.1,,3.1,2.99,0.1
+dense_down,layer 0 down,1,20.8,21.1,20.8,21.1,19.2,,21.7,21.07,0.2
+ffn_first,router and shared expert,41,736.9,726.0,745.1,746.9,670.4,289,755.6,18.22,22.3
+expert_gate/up,"16 experts, gate and up",41,876.2,880.1,879.1,881.1,804.5,489.7,901.6,21.49,5.6
+expert_down,"16 experts, down",41,618.0,619.6,619.7,621.1,544.6,286.5,631.8,15.15,4.3
+ffn_out,ffn output,38,491.7,490.7,490.3,493.8,422.8,318,596.0,12.99,5.3
+site_ffn,mixing + exchange before the ffn half,42,469.1,546.8,579.3,588.1,509.7,19,600.1,14.0,127.8
+site_head,exchange before the output,1,26.3,26.2,26.5,26.5,24.6,,26.5,26.51,0.3
+head,output matrix,2,158.2,157.9,157.7,158.2,154.5,,158.1,79.11,0.5
+argmax,pick the token,1,11.6,11.3,11.4,11.6,9.8,,11.6,11.63,0.3

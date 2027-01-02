@@ -1,0 +1,8 @@
+M=1 N=6912 S=4 route=0 CPU/stock/once+guards exact 41 pairs median us 54.7200 -> 45.2800 paired_delta=9.4400 delta_p10/p90=8.1600/10.5610
+M=1 N=6144 S=8 route=0 CPU/stock/once+guards exact 41 pairs median us 47.3600 -> 42.2390 paired_delta=5.1210 delta_p10/p90=4.1600/6.2390
+M=1 N=3072 K=512 R=3 CPU/stock/slim+guards exact 41 pairs median us 18.4000 -> 12.6400 paired_delta=5.7600 delta_p10/p90=5.4400/6.2390
+M=1 N=3072 K=1280 R=3 CPU/stock/slim+guards exact 41 pairs median us 20.3200 -> 14.0800 paired_delta=6.2400 delta_p10/p90=5.9200/6.5600
+M=1 N=3072 K=1536 R=4 CPU/stock/slim+guards exact 41 pairs median us 24.6390 -> 17.2800 paired_delta=7.2000 delta_p10/p90=6.8800/7.6810
+M=1 N=3072 K=1600 R=3 CPU/stock/slim+guards exact 41 pairs median us 20.8000 -> 14.8800 paired_delta=5.9200 delta_p10/p90=5.4400/6.4000
+M=1 N=3072 K=1632 R=3 CPU/stock/slim+guards exact 41 pairs median us 20.6400 -> 15.0400 paired_delta=5.7590 delta_p10/p90=5.2810/5.9200
+M=1 N=3072 K=4096 R=4 CPU/stock/slim+guards exact 41 pairs median us 46.2400 -> 36.9600 paired_delta=9.1200 delta_p10/p90=5.7600/10.5600

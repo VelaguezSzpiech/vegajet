@@ -1,0 +1,3 @@
+set -eu
+gpuq explain --cards 0
+gpuq run --cards 0 --power-cap 175 --max-sec 110 --wait 30 --purpose nano-register --desc "Benchmark exact compact FFN expert kernels over recorded Nano routes and outputs." -- python3 -IB fans.py "$1.jsonl" screen >"$1.log" 2>&1

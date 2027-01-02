@@ -1,0 +1,30 @@
+import os,json,statistics as st,sys,collections as c
+name=sys.argv[1]
+case=None
+g=c.defaultdict(list);items=c.defaultdict(list)
+for l in open(name+'.log'):
+ if l.startswith('CASE '):
+    _,n,k=l.split();case=(249984,int(n),int(k))
+ if l.startswith('row probe '):case=None
+ if l.startswith('LENGTH '):
+    _,length,_,k=l.split();case=(int(length),10,int(k))
+ if case and l.startswith('PART '):
+    _,p,m,ms,*ops=l.split()
+    g[case].append((p,int(m),float(ms)))
+ if case and l.startswith('VJ_M5N_RESULT '):
+    items[case].append(json.loads(l.split(' ',1)[1]))
+print('N,M,arm   median min  agg  t/r draft width verify  tok-eq read')
+for case,rows in items.items():
+ length,n,k=case
+ if len(rows)!=n:continue
+ ref={r['id']:r['ids'] for r in items[length,n,0]}
+ eq=sum(i==j for r in rows for i,j in zip(r['ids'],ref[r['id']]))
+ steps=sum(sum(r['k_hist'])for r in rows)
+ speeds=[1000*(len(r['ids'])-1)/r['decode_ms'] for r in rows]
+ total=sum(len(r['ids'])-1 for r in rows)
+ wall=max(r['decode_ms'] for r in rows)
+ draft=sum(x[2] for x in g[case] if x[0]=='D')*n/steps
+ v=[x for x in g[case] if x[0]=='V'][1:]
+ print(*case,*['%.3f'%t for t in (st.median(speeds),min(speeds),1000*total/wall,total/steps,draft,st.mean(x[1] for x in v),st.mean(x[2] for x in v))],eq, round(st.median(r['prefill_ms'] for r in rows),2))
+stats=[json.loads(l)for l in open(name+'.jsonl')]
+print('peak VRAM',*(round(max(x[1][r]for x in stats),3) for r in range(3)),'temps',[[max(x[2][b][j] for x in stats)for j in range(2)]for b in ['0c','45','48']])

@@ -1,0 +1,16 @@
+{
+  "id": "v006",
+  "macros": {
+    "TMAX": 4,
+    "BLOCK": 512,
+    "EXP_PREFETCH": 2,
+    "AUX": 0
+  },
+  "ok": true,
+  "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/ld1/v006.hsaco",
+  "compile_ms": 1520.0,
+  "vgpr": 39,
+  "lds": 6336,
+  "text": 7952,
+  "x4_per_wait": 0.0
+}

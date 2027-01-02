@@ -1,0 +1,29 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "/srv/dev-bulk/builds/m5n/fast/agents/bpair/sim-up",
+  "/srv/dev-bulk/builds/m5n/release/work",
+  "/srv/dev-bulk/builds/m5n/fast/agents/bpair/out/stock_vs_stock/ctrl.co",
+  "/srv/dev-bulk/builds/m5n/fast/agents/bpair/out/stock_vs_stock/cand.co",
+  "4",
+  "route",
+  "1",
+  "0"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "solo4 [1]@244": {
+   "runs": 1,
+   "us": 35.755
+  },
+  "solo4 [2]@244": {
+   "runs": 1,
+   "us": 35.755
+  }
+ }
+}

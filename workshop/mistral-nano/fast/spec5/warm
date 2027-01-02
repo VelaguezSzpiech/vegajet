@@ -1,0 +1,5 @@
+#!/bin/bash
+set -euo pipefail
+export B=/srv/dev-bulk/builds/m5n/fast
+cd "$B/spec5"
+exec $HOME/.local/bin/vj warm-arms --engine nano --nano-plan "$PWD/pair.plan" --arms 'base;cand' --cards 0,1,2 --max-sec 1800 --wait 30 --purpose nano-spec-pair --desc 'Nano Q8 English 1 and 10 lanes with 250K, base-candidate-base MTP only. One guarded resident load.' "$@" --cmd $HOME/.local/bin/vj heat-guard -- bash "$PWD/job"

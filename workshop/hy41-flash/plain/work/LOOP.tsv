@@ -1,0 +1,99 @@
+12-25 13:04:23	1	MEASURE	synth/work/blocks/real24-8.txt	real24trace, short window: site_ffn 570 + ffn_first 524 + ffn_in 295 us, in series; base today 7838 us MEASURED
+12-25 13:04:23	1	RANK	site_ffn+ffn_first+ffn_in	1389	1100	form B: the first FFN products run while the site waits for the other cards, instead of after it
+12-25 13:04:23	1	LOOKUP	Launch gap 212 us is an ESTIMATE for PM4 programs only (plain2-launch-gap), forbidden before the owner's yes; a described queue leaves the dependent gap as it is. Overlap without barrier: 0 % on today's queue (COMMON 05:17, flow pair2), described queue never measured. Ahead products: only my TRIALS 2, five vectors 23.8 us too slow
+12-25 13:06:32	1	DROP	Form B: own partial over all rows beside the site needs 15.6 to 16.1 us in the simulator, limit was 12; L1 moves 27 MB for 8 MB of weights. Launch gap 212 us exists only with PM4, which is not allowed
+12-25 13:07:19	1	RANK	wait for rows of layer 1	63	5	a card has nothing to start in 108 of 109 steps for 63 us (real26a, median, MEASURED); the only wait for the host inside the step
+12-25 13:07:19	1	LOOKUP	Searched COMMON, RACE, ATTACK-PLAN, notes and trials of synth, core, mtp for rows in RAM or page cache: never tried, never ruled out. io_uring in one batch 926 us, 16 threads 838 us, two drives already in @two (163 us wait left). Card memory has no room (0.45 GiB a card). RAM: 35 GB available, layer 1 rows take 8.9 GB
+12-25 13:07:58	1	PROVE	plain-row-ram
+12-25 13:11:50	1	CPU	plain-row-ram
+12-25 13:12:01	1	JOIN	91e7b314
+12-25 13:27:29	2	MEASURE	synth/work/blocks/real24-1090.txt	site_ffn 571 + site_attn 508 us per step (80 launches, 13.5 us each), above floor and launch 915. Clocks (real21clocks, sites-real22): sums 1.6, groups 0.7, finish 2.3 to 3.2 us after the last cell
+12-25 13:27:29	2	RANK	site_ffn+site_attn	1079	890	largest part that is not the link: 4.1 to 4.7 us of serial code after the cells are there, on one wave a group, while the other half of the waves is idle (simulator timeline of site4_send64, agrees with the clocks)
+12-25 13:27:29	2	LOOKUP	Tried: quartet (four loading teams, -43 us, only loads shared), prefold, early/forward sends, @join (refuted), @send (in), @lines (in), dry pass over code (at most 40 us: 5 KB from L2 costs 0.64 us). Never tried: splitting the work AFTER arrival over the idle waves, or reducing only the 14 sums that depend on the peers
+12-25 13:28:25	2	PROVE	plain-site-duo
+12-25 14:11:19	2	DROP	Stopped by the coordinator (owner: drafted decode first), not refuted. plain-site-duo at commit 02f9f58e is bit equal in the simulator; engine not compiled, CPU step not passed, no card run
+12-25 14:49:32	2	RANK	k-row mixing sites k=4	2050	1580	2050 is a COUNT (1186 + 3 x 84 x 3.44), not measured. x8 link alone DERIVED 1244 of it: card 1 sends and gets two rows of lines per row. Measured value comes with the trace of draft2's next load
+12-25 14:49:32	2	LOOKUP	Tried: @lines, @send, rows64 (in). Sum by thirds only counted for prefill (pre3, ATTACK-PLAN 13:12: 397 to 199 us a token, never built). Copy engine refuted for small blocks. Never tried for decode sites: two adding cards, x8 card adds nothing. Uneven product shares on paper only, see plain/work/NOTES.md
+12-25 18:58:16	2	DROP	relay and duo for k rows are done and measured by the coordinator (0.5 ms a pass at k = 4 with @onelist); new order: ffn_first
+12-25 18:58:16	2	RANK	ffn_first k=4	1366	850	41 launches of 33 us a pass, MEASURED in rmc1; level 2 limits it because every row reads and unpacks the same weights again
+12-25 18:58:16	2	LOOKUP	ffn walk12 (rows3, 33.98 us at k = 4 for all rows of the matrix, card over simulator 1.26); lane12 refuted by its BF16 router; level 2 what-if 25.3 to 19.8 us
+12-25 18:58:25	2	PROVE	plain-first-walk
+12-25 18:58:25	2	CPU	plain-first-walk
+12-25 19:17:28	2	DROP	NOT refuted: @walk measured by lane draft2 as walk1 (see RESULT), merged; next round is @touch
+12-25 19:48:28	2	RANK	q_a+kv_a one row	464	344	25 to 27 groups of 4 waves on 60 units, 12.7 us for 5.4 us of bytes (SIMULATED); largest gain found among ffn_first, ffn_out, out, q_a+kv_a
+12-25 19:48:28	2	LOOKUP	q8s forms l8, l16, in_sub8, lin (attn lane) all keep one wave per 12 records for in4; sub8 splits rows and changes the layout; a chain handed from wave to wave was never tried. +parts and glu beside the choice refuted today (RAW-RACE.md)
+12-25 19:48:28	2	PROVE	plain-qa-wide
+12-25 19:48:29	2	CPU	plain-qa-wide
+12-25 19:50:56	2	JOIN	d5c27bbd
+12-25 19:55:36	3	MEASURE	draft2/work/cards/raw1b.log	ffn_first 602 with stamps (coordinator), out sparse and layer 0 dense
+12-25 19:55:36	3	RANK	ffn_first one row	602	500	41 launches, largest block of the dense race with latency in it: 11.2 us for 6.3 us of bytes
+12-25 19:55:36	3	LOOKUP	own trials of today: shared part beside the choice refuted, parts of three waves for own rows alone 7.4; +parts of ffn, deal of split parked; @touch refuted on the cards
+12-25 19:55:37	3	DROP	no form gains more than 0.3 us a launch, about 15 us a step, limit 40: all groups already run at once, extra parts read the activations again; out sparse and layer 0 below 10 us together
+12-25 20:14:37	3	RANK	ffn_in, the choice of experts	359	219	a launch of its own a layer; only 1.9 of 7.2 us are the choice, the rest start, end, gap and first reads
+12-25 20:14:37	3	LOOKUP	RAW-RACE idea 1 refuted work beside the choice; split NOTES 05:46 cold code 5.3 us and self fetch in ffn_early; no launch joins the choice with split_first2 so far
+12-25 20:14:37	3	PROVE	plain-first-last
+12-25 20:14:37	3	CPU	plain-first-last
+12-25 20:14:54	3	JOIN	5baa772a
+12-25 22:26:37	4	MEASURE	/srv/dev/projects/hy41-flash/draft2/work/cards/trace5.log	trace5: card 0 slower in attend+gate 886/851/854 and out 994/955/945, card 2 waits in site_ffn
+12-25 22:39:23	4	RANK	head, argmax, site_head, dense layer 0	252	220	head reads 124 MB a card at the memory limit; only launches around it could go
+12-25 22:39:23	4	DROP	all savings together about 53 us simulated or derived, times 0.6 = 32, below the limit of 40
+12-25 22:48:25	4	RANK	sites, exchange	945	356	largest gap; wait for lines over x8 about 292 us a step DERIVED, floor 356
+12-25 22:48:25	4	DROP	exchanges: allowed savings 27 us (5 sites without peers 15, head 12), times 0.6 = 16, below 40; shard swap at most 9; sending from the producer refuted by +forward and @join; more relay depends on the unmeasured trip
+12-25 23:06:23	4	RANK	experts	1620	934	gate/up 903 + down 717 in trace5; 686 above the floor (order of the coordinator)
+12-25 23:06:23	4	DROP	gu_sl_v2 + down_sl_v5 against downsl at real addresses: 37 us simulated, times 0.6 = 22, below 30; gu_22_direct16k slower than v2
+12-25 23:13:30	4	RANK	expert gate/up IQ4_XS	273	227	12 layers, 3.8 us above the simulator
+12-25 23:13:30	4	DROP	the simulator assumes 966 GB/s card memory; 776 closes the gap in all five formats, out shows the same gap. Address theory at most 33 us, 20 after the factor, below 30
+12-25 23:50:51	4	RANK	code cache, tails	190	100	unchanged kernels slower in trace6 than in trace7
+12-25 23:50:51	4	DROP	eviction refuted by the model: out misses 127 of 127 lines in both arms; order saves 2 percent. Likely cause: second fetch target in the engram2 list, corrected lists handed over
+12-26 00:29:32	4	RANK	card-memory rate	6888	6828	large launches seemed to read 776 of 966 GB/s
+12-26 00:29:32	4	DROP	translation and channels each below 60 us after the factor; the rate is about 890 GB/s, the rest is a fixed cost of about 1.7 us a launch
+12-26 00:41:39	4	RANK	fixed cost per launch	6888	6788	484 launches, supposed 1.3 to 1.7 us each above the simulator
+12-26 00:41:39	4	DROP	the supposed fixed cost was the stamp (1.5 to 1.7 us, not 0.95); the gap of 0.80 to 0.96 us does not depend on barrier bit or AGENT fences; no independent neighbours
+12-26 02:02:50	4	RANK	loading the weights	1.325e+08	6e+07	sign-word loop of the tile packing 92 of 132 s, one thread per card
+12-26 02:37:21	4	DROP	loading time solved outside the kernel loop (5e928be2). Chains to join like engram3: best is attend+values, 70 us simulated, 42 after the factor, limit 60; sites behind out/ffn_out only the gap (20 to 22 us), measured slower as @join
+12-26 14:37:30	4	RANK	prefill sites, 64 rows	115	65	trace64a: site_mix 86 of 115 us a token, dependent reads one after another
+12-26 14:37:30	4	LOOKUP	sites_v1 to today's sites (sums read eight at a time) brought 100 us a token at 64 rows; engram3 and joins with many waiting groups lost; no earlier attempt at the mixing matrix reads
+12-26 14:37:54	4	PROVE	hy41-prefill-sites-engine
+12-26 14:37:54	4	CPU	hy41-prefill-sites-engine
+12-26 14:41:23	4	CARD	sites1920a
+12-26 14:42:06	4	LEARN	sites1920a	50	68	dependent reads cost more than 0.55 us a round on the cards: part, out and norm brought about 15 us a token that the forecast had left out (DERIVED: 68 minus 49 for mix)
+12-26 14:52:44	5	MEASURE	plain/work/cards/sites1920a.log	dense products of the exact way: qa+gate+kv_a, router+rd+sh_gu, out, q_b, values, routed up, shared down
+12-26 14:52:44	5	RANK	dense products, exact way, 64 rows	1150	840	eight products still in the kernel with scalar reads of x; vj_hy41_pre_diag has the same bits at the same piece length
+12-26 14:52:44	5	LOOKUP	heads64a and rows64a measured diag with the piece lengths of today: same bits, 20 to 43 percent less; k_b is slower there and stays; full64 differs only in four piece lengths
+12-26 14:52:45	5	PROVE	hy41-prefill-same-engine
+12-26 14:52:45	5	CPU	hy41-prefill-same-engine
+12-26 14:56:37	5	CARD	same1920a
+12-26 14:56:37	5	LEARN	same1920a	310	319	forecast from one-card times held: large products with the exact piece length through one diagonal kernel, 316.3 and 321.7 us a token less than sites2, bits and caches equal, 435.8 tok/s steady
+12-26 15:05:23	6	MEASURE	plain/work/cards/same1920a.log	matrix products in diag about 810 us a token, Engram kv + index k + layer 0 about 54, of about 2290
+12-26 15:05:23	6	RANK	adding up the pieces of the matrix products	865	790	one-card launch times scaled to the layers (DERIVED); the last wave reads the partial sums one piece after another, 2 x (pieces + 1) rounds of 0.8 to 1.1 us; three at once
+12-26 15:05:23	6	LOOKUP	sites form A (KEEP, joined reads 68 us a token); COMMON/TRIALS: two rounds of weight reads refuted by the fit of 44 launch times (diag2/fit.py); vj_hy41_pre_diag_lds (split) keeps sums in shared memory, other pieces; nobody joined the reads of diag
+12-26 15:11:58	6	PROVE	plain-prefill-sums
+12-26 15:11:59	6	CPU	plain-prefill-sums
+12-26 15:14:02	6	CARD	sums64a
+12-26 15:14:02	6	LEARN	sums64a	55	27	one-card probe OUT, 27.3 / 31.8, line 30, 238 results bit-equal. Dead end: a third of the rounds in adding up partial sums brings 11 to 13 us a token over eight products; the other 17 come from Engram kv, index k and layer 0, where today's diag is as good. The rounds are refuted as the cause; the simulator (22) was nearer than the fit (80)
+12-26 15:14:24	7	MEASURE	plain/work/cards/sums64a.log	matrix products at engine sizes, one card; partial sums at most 70 us a token at 550 B a cycle (DERIVED)
+12-26 15:14:24	7	RANK	volume of the partial sums	70	60	upper bound DERIVED at 550 B a cycle, if nothing else ran meanwhile
+12-26 15:14:24	7	DROP	volume does not explain the card times: refit of 55 arms, 13 held back, the six of sums64a predicted to 2.1 % with and without volume; local sums (no volume) on the card in diag1: router 9 us slower, kv_a 4 to 10 us faster. One wave with two pieces saves one stored piece per tile, at most 10.5 us a token at 550 B a cycle, 26 with the passengers, line 60
+12-26 15:48:00	7	RANK	128 rows with the sums of 64 rows	2290	1995	us a token of the whole prefill, 64 rows MEASURED same1920a, target DERIVED middle of 1940 to 2055: fewer tiles, half the lists, sites and small launches
+12-26 15:48:01	7	LOOKUP	Searched the LOOP, TRIALS and NOTES of all lanes for 128 rows: v13 and v14 at 128 rows were refused for other sums (piece lengths and tile classes follow the batch size), prefill TRIALS 12-26; pq2 ov1 and rows2 refuted; one-card times v7-128-c0. New here: pieces, latents and tile groups of 64 rows inside a batch of 128, plan with 1024 threads from ffn eac65895 in one group. attend1920a (way 22) and small1920a are KEEP at 64 rows, not in this base
+12-26 15:48:01	7	PROVE	hy41-prefill-rows128
+12-26 15:54:12	7	CPU	hy41-prefill-rows128
+12-26 15:57:14	7	CARD	rows1920a
+12-26 15:57:14	7	LEARN	rows1920a	295	364	KEEP in the whole engine: 360.7 forwards and 367.2 backwards us a token less than same8, all bits equal, 1925.7 and 1927.2 us a token, 517.7 tok/s steady. Just above the top of the forecast range 235 to 351: the parts without a 128-row measurement (exchange, attend, sites) gained at least what the old ratios said
+12-26 16:19:21	8	MEASURE	plain/work/cards/rows1920a.log	128 rows 1926 us a token; at 64 rows the attend, small launches, latents and passengers of ways 30 and 26 bring 41 + 79 + 39, none of it is in way 29
+12-26 16:19:21	8	RANK	128 rows with the kernels of ways 30 and 26	1926	1835	us a token, target DERIVED middle of 1807 to 1855
+12-26 16:19:21	8	LOOKUP	attend1920a, small1920a, bundle1920a: KEEP at 64 rows, bits equal; engine to probe 0.65, 0.885, 0.76; no lane has these kernels measured at 128 rows; code has no limit at 64, trial merge gives today's bits on machine code (plain/work/rows31)
+12-26 16:19:21	8	PROVE	hy41-prefill-rows128all
+12-26 17:02:58	8	CPU	hy41-prefill-rows128all
+12-26 17:07:29	8	CARD	rows128all1920a
+12-26 17:07:29	8	RESULT	rows128all1920a	94	82	small, attend, latents and passengers at 128 rows gain a little less than the middle of the forecast, within 71 to 119; no trace at 128 rows, so the part is unknown. verdict.py said OUT for a demand on the log that no card log can fulfil; verdict_b.py
+12-26 17:31:32	8	LEARN	rows128all1920a	94	82	KEEP and approved: 81.6 / 83.0 us a token less than way 29, 541.4 tok/s steady, bits equal; text ends rows-ends31a 14 of 14 lengths bit-equal, every kernel counted in batches of 128 and in partly filled ones. Gain a little under the middle of the forecast, inside 71 to 119
+12-26 17:50:08	9	RESULT	rows-ends31a	0	0	text ends of ways 31 and 29: 14 of 14 lengths bit-equal to exact64 (logits, caches, 8 decoded tokens), every kernel counted in batches of 128 and in partly filled ones; both approved
+12-26 17:53:44	9	MEASURE	plain/work/cards/rows-ends31a.log	no speed claim: gap in the proof of way 31, prompts of 1 to 64 tokens and positions from 1920 on never compared with exact64 on the cards; run_short.sh closes it
+12-26 21:47:01	9	RESULT	rows-short31a	0	0	gap of engine_v21 closed: 10 of 10 lengths (1 to 64, 1985, 2040) bit-equal to exact64 on the cards, logits, caches, 8 decoded tokens; no speed claim; RAS unchanged
+12-26 23:55:50	9	RANK	expert_up	55406	33000	Phase 0 bench of the owner: gate/up of the experts is the largest part of a 128-row prefill step (trace128a, card 0)
+12-26 23:55:50	9	LOOKUP	LEARNED.tsv, RAW-RACE.md: INT8 v_dot4 gave 1.0008x on the largest Q8 dense product (simulated); no lane has Q3_K experts, INT8 expert inputs or INT8 cells in the exchange measured; tiles of 16 closed for the FP32 form only
+12-26 23:55:50	9	PROVE	hy41-p0-super-batch
+12-26 23:55:50	9	CPU	hy41-p0-super-batch
+12-27 00:14:06	9	CARD	p0d
+12-27 00:14:06	9	LEARN	p0d	22406	30100	Phase 0 bench, kernels only, nothing in the engine changed. Runs p0b (T3) and p0d (T4), all bits equal. Gate/up 128 tasks: tiles of 8 831 to 2x190 us, tiles of 16 1052 to 2x333; IQ3_S with INT8 inputs is as fast as Q3_K at 16 (334), so the gain is INT8 inputs, not the format; their quality is not tested. Saved us = 55406 scaled by the tile-of-8 ratio, DERIVED. One-row Q3_K 18.7 us a layer, 577 GB/s, below the owner's line of 620. Exchange over three cards: FP32 cells 9.24, INT16 7.79, INT8 6.82 

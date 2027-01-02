@@ -1,0 +1,10 @@
+set -eu
+cd "$B/blockradix"
+[[ ! -e $1.log && ! -e $1.jsonl ]]
+grep -q 'PASS 286720' cpu-pair.log
+grep -q '18 of 18' survive.log
+[[ $(grep -c 'PASS(' gate.log) == 27 ]]
+for i in 0 1 3 4 6 7; do cmp "shapes/v00$i.hsaco" "../gates/work/psurvive/v00$i.co"; done
+sha256sum job watch.py pair bench-parallel.cpp parallel.hip shapes/v00[013467].hsaco ../scores.bin ../bench-i/long20_vj_m5n_long_select.co > "$1.sha256"
+gpuq explain --cards 0 > "$1.queue" || exit 75
+exec gpuq run --cards 0 --wait 30 --max-sec 300 --power-cap 175 --stop-on-disconnect --purpose nano-fast-index --desc "Screen six parallel radix selections against the best single group on captured Nano Q8 scores. Verify ordered positions, ties, canaries and lease telemetry." -- bash "$PWD/job" "$1" > "$1.log" 2>&1

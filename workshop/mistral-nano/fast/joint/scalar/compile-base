@@ -1,0 +1,10 @@
+set -eu
+D=/srv/dev/opt/therock-7.12
+P=/srv/dev/projects/m5n-fast
+B=/srv/dev-bulk/builds/m5n/fast
+export P B PATH="$D/lib/llvm/bin:$PATH" VJ_ALLOW_GPU=0 TMPDIR="$PWD/tmp"
+printf 'vj_m5n_recur_lanes_large=568\n' >tmp/abi
+bash "$B/verified-build" recur-up "$D/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$P" -I"$P/ops/kernels/m5n" -DM5N_LONG_SWARM -DM5N_TEN -DM5N_WIDE30 -DM5N_RADIX -DM5N_PACKED -DM5N_LOAD_SSE2 -DM5N_FAST_ARENA -DM5N_WAVE_SPLIT -DM5N_WIDE_PART=1 -x hip recur.stock.hip -o tmp/base.bundle
+bash "$B/verified-build" recur-unbundle clang-offload-bundler --type=o --unbundle --input=tmp/base.bundle --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output=tmp/base.co
+llvm-objdump -d --mcpu=gfx906 tmp/base.co >tmp/base.isa
+python3 -B "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src recur.stock.hip --kernarg-map tmp/abi --require-abi-set tmp/base.co

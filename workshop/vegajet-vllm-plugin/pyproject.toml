@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vegajet-vllm-plugin"
+version = "0.1.0"
+description = "VegaJet gfx906 routed-MoE K-quant plugin for pinned ttdxq/gfx906-vllm"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+license = "AGPL-3.0-only"
+dependencies = []
+
+[project.entry-points."vllm.general_plugins"]
+vegajet = "vegajet_vllm_plugin:register"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+vegajet_vllm_plugin = ["artifacts/*.hsaco", "artifacts/*.json", "artifacts/*.so"]

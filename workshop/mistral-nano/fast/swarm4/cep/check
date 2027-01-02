@@ -1,0 +1,18 @@
+set -eu
+source "$B/unified/env";cd "$B/swarm4/cep"
+export LD_LIBRARY_PATH=/srv/dev/opt/therock-7.12/lib
+bash build >build.log 2>&1 || { tail build.log; exit 1; }
+./probe --cpu-oracle-smoke >cpu.log
+for m in 10 20 30; do for n in 1344 1376 4096;do
+ f=case$m-$n
+ SUMMARY="$PWD/$f.json" /srv/dev/projects/irongate/sim/forecast ./probe "$PWD/fuse.hsaco" "$m" "$n" >"$f.log" 2>&1 || { tail -4 "$f.log";exit 1; }
+ grep 'guards PASS' "$f.log"
+done; done
+python3 -IB - <<'PY'
+import pathlib,json
+files=list(pathlib.Path('.').glob('case*.json'));assert len(files)==9
+for f in files:
+ a=json.loads(f.read_bytes());assert not(a['failed'] or a['warnings'] or a['rc']) and sum(k['runs']for k in a['kernels'].values())==3
+PY
+sha256sum probe probe.cpp ../tile/fixture.hpp fuse.hsaco >screen.sha256
+vj check nano -c 0 -- "$PWD/probe" "$PWD/fuse.hsaco" 20 1344 >pre.log 2>&1 || { tail pre.log;exit 1; }

@@ -1,0 +1,10 @@
+set -eu
+mkdir -p "$B/gates/work/compact" "$B/joint/compact"
+cd "$B/team/compact";cp low.co rowlow.co "$B/gates/work/compact/"
+(cd "$B/gates/work"; python3 -B "$R/work/irgate.py" compact > "$B/joint/compact/iron.log"); tail -3 "$B/joint/compact/iron.log"
+export VJ_ALLOW_GPU=0 TMPDIR="$B/joint/compact"
+model=(/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4/*.gguf)
+cap="$R/work/ten100.xSt4H2/blk10.bin"
+for m in 4 8 12;do
+for h in plain row;do
+ SUMMARY="$B/joint/compact/$m-$h.json" /srv/dev/projects/irongate/sim/forecast ./probe sim "${model[0]}" "$cap" "$m" 6 0 "$h" > "$B/joint/compact/$m-$h.log" 2>&1 || { tail -5 "$B/joint/compact/$m-$h.log";exit 1; };tail -3 "$B/joint/compact/$m-$h.log";done;done

@@ -1,0 +1,22 @@
+{
+ "claim": "Whole three-card DFly2.1 draft step (5 layers, 7 rows, real draft weights, real target output matrix and token_embd, real sparse cache rows) with split attention and eight-wave products versus the plain kernel list: first whole-step trace and decision on the split attention arm.",
+ "baseline_us": 11000,
+ "forecast_us": 9839,
+ "inputs": [
+  {"value": 11000, "label": "ESTIMATE", "source": "draft/work/TRIALS.md T3/T8: about 11 ms per draft step per card before a whole-step trace"},
+  {"value": 337.4, "label": "MEASURED", "source": "draft/work/cards/mm3-attn1.log attention M=7 heads=11 positions=263 us"},
+  {"value": 105.1, "label": "MEASURED", "source": "draft/work/cards/mm4-attn2.log split attention M=7 heads=11 positions=263 us"},
+  {"value": 951.4, "label": "MEASURED", "source": "draft/work/cards/mm3-attn1.log attention M=7 heads=11 positions=2048 us"},
+  {"value": 357.4, "label": "MEASURED", "source": "draft/work/cards/mm4-attn2.log split attention M=7 heads=11 positions=2048 us"},
+  {"value": 3000, "label": "MEASURED", "source": "draft/work/cards/mm1.log: MM7 products 878 MiB per card, us"},
+  {"value": 840, "label": "DERIVED", "source": "three MI50 read floor GB/s targeted by the product rewrite"}
+ ],
+ "iron_rule": [["inspect", "--hw", "3x_mi50_gfx906", "--model", "hy41_iq3s_tp3", "--workload", "all"]],
+ "refuted_if": "split attention arm is under 1161 us faster than plain in the whole draft step, or any arm's 7 tokens differ from the CPU reference, or hidden relL2 exceeds 2e-5, or confidence max difference exceeds 5e-5, or the three cards disagree",
+ "impact": {"rows": 7, "parts": [{"op": "draft_attention", "layers": 5, "delta_us": 232.3, "block": "draft attention"}], "step_us_saved": 1161.5},
+ "checks": {
+  "correct": "draft/work/gpu-cpu.log: tests/test_hy41_draft_ex_emu.cpp (new sum/pick/embed/copy exact vs double on guard pages); tests/test_hy41_draft_emu.cpp all draft kernels vs double; block-real.log real DFly blocks relL2 <= 5.4e-7; card job compares every arm at short and long context against the CPU reference in draft/work/cases",
+  "addresses": "tests/test_hy41_draft_ex_emu.cpp guard pages behind every buffer; tests/test_hy41_draft.cpp walks the tiled product and wide addresses; tool checks every pieces' plan bounds and cache/pool bounds"
+ },
+ "cpu_check": {"log": "draft/work/gpu-cpu.log"}
+}

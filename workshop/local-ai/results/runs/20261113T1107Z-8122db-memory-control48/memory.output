@@ -1,0 +1,3 @@
+hip_error op=hipDeviceGetByPCIBusId(&dev, argv[1]) code=1 message=invalid argument
+error=hipDeviceGetByPCIBusId(&dev, argv[1])
+{"passes":0,"mismatches":0,"first_index":-1,"elapsed_s":0.046730,"status":1}

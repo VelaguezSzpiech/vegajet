@@ -1,0 +1,9 @@
+set -eu
+gpuq verify
+K=$(dirname "$(realpath "$0")")
+cd "$K/../../ten100.xSt4H2"
+unset PMC
+if [ "$1" = tune ]; then exec "$K/tune" ../wavesplit/group_*.bin; fi
+if [ "$1" = packed ]; then exec "$K/packed" ../wavesplit/group_*x3072.bin; fi
+if [ "$1" != row ]; then "$K/bench" ../wavesplit/group_*.bin; fi
+if [ "$1" != bench ]; then "$K/row" ../wavesplit/group_3072x1632.bin ../wavesplit/group_3072x4096.bin; fi

@@ -1,0 +1,1 @@
+cd /srv/dev-bulk/builds/hy41/ffn/trips2; for f in 0 100 300 545; do echo "fetch $f dram 450"; PAR=dram=450,fetch=$f python3 -B /srv/dev/projects/hy41-flash/ffn/work/trips2/q.py vj_hy41_q8_row1_nb8 - /srv/dev-bulk/builds/hy41/draft2/eng14/mod/out.hsaco hand48/mod/vj_hy41_out_t.hsaco; done

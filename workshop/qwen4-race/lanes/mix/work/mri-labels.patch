@@ -1,0 +1,20 @@
+--- a/export.py
++++ b/export.py
+@@ -59,7 +59,7 @@
+  ('mix in, experts','hyper-connection: four streams into one, before the experts'),('router','choice of 8 of 256 experts for every token, plan of the expert launches'),('experts up','experts: gate and up matrices'),('experts down','experts: down matrices with the shared expert, and the sum'),('exchange, experts','cards add up their parts and mix them back, with waiting'),
+  ('mix in, head','hyper-connection before the output'),('head','output matrix over 248,320 tokens'),('pick','best token')])
+ def part(st,k):
+-    d=st.startswith('draft_'); s=st[6:] if d else st; h=s not in('site_attn','site_moe','in','out','ngram') and (re.search(r'hc_|down_(three|five|six)|draft_mix|gemv_m4_q8_4w|norm_q8',k) or s in('moe','head') and 'gemv' in k)
++    d=st.startswith('draft_'); s=st[6:] if d else st; h=s not in('site_attn','site_moe','in','out','ngram') and (re.search(r'hc_|mix_late|down_(three|five|six)|draft_mix|gemv_m4_q8_4w|norm_q8',k) or s in('moe','head') and 'gemv' in k)
+     if 'rollback' in k: return 'undo'
+     if s=='begin': return 'begin'
+     if s=='in': return 'draft in'
+@@ -70,7 +70,7 @@
+     if s in('linear','full') and h: return 'mix in, attention'
+     if s=='moe':
+         if h: return 'mix in, experts'
+-        if 'router' in k or 'plan' in k: return 'router'
++        if 'router' in k or 'mix_four' in k or 'plan' in k: return 'router'
+         if re.search(r'moe_dn|down|_dn|reduce',k): return 'experts down'
+         return 'experts up'
+     if s=='head': return 'mix in, head' if h else 'pick' if 'argmax' in k else 'head'

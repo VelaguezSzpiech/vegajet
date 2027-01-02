@@ -1,0 +1,8 @@
+set -euo pipefail
+cd "$B/path-a/bench";ulimit -c 0;export VJ_ALLOW_GPU=0 TMPDIR="$B/path-a/tmp" LD_LIBRARY_PATH=/srv/dev/opt/therock-7.12/lib
+k=$1;shift
+for m in "$@";do
+ base=sim-$k-$m
+ SUMMARY="$PWD/$base.json" /srv/dev/projects/irongate/sim/forecast ./low sim "${m%-*}" "${m##*-}" "$k" >"$base.log" 2>&1 || { tail -9 "$base.log";exit 1; }
+ [[ $(grep -c '^PASS' "$base.log") == 3 ]];tail -3 "$base.log"
+done

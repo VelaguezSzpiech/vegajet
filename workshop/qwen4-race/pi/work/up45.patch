@@ -1,0 +1,50 @@
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -159,6 +159,7 @@
+         moe_up_q5k_q8 = L("vj_q4_kquant", "vj_q4_moe_up_q5k_q8");
+         moe_up_q5k_q5k = L("vj_q4_kquant", "vj_q4_moe_up_q5k_q5k");
+-        up_wide_q4k = L("vj_q4_kquant", "vj_q4_up_wide_q4k");
+-        up_wide_q5k = L("vj_q4_kquant", "vj_q4_up_wide_q5k");
++        const bool shared_last = std::getenv("VJ_Q4_OLD_UP_ORDER");
++        up_wide_q4k = L("vj_q4_kquant", shared_last ? "vj_q4_up_wide_q4k" : "vj_q4_up_first_q4k");
++        up_wide_q5k = L("vj_q4_kquant", shared_last ? "vj_q4_up_wide_q5k" : "vj_q4_up_first_q5k");
+         moe_up_hiocc_q4k_q8 = L("vj_q4_kquant", "vj_q4_moe_up_hiocc_q4k_q8");
+         moe_up_hiocc_q5k_q8 = L("vj_q4_kquant", "vj_q4_moe_up_hiocc_q5k_q8");
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -1259,4 +1259,10 @@
+                     });
+                     assert(!std::memcmp(ref_h.data(), wide.data(), wide.size()*sizeof(float)));
++                    std::fill(wide.begin(), wide.end(), NAN);
++                    emu::launch(ff/8u, 9u, 1, 512, [&] {
++                        if (!mode) vj_q4_up_first_q4k(one);
++                        else vj_q4_up_first_q5k(one);
++                    });
++                    assert(!std::memcmp(ref_h.data(), wide.data(), wide.size()*sizeof(float)));
+                 }
+             }
+--- a/ops/kernels/q4/vj_q4_kquant.hip
++++ b/ops/kernels/q4/vj_q4_kquant.hip
+@@ -503,5 +503,5 @@
+ // Grid: (ff / 8, 9), block: 256 threads. Issues gate + up loads back-to-back before first wait,
+ // writes tiny L2-hot float h_f32[9, ff] into a.h_xq (quantized in LDS inside moe_down_f32_*!).
+-template <uint32_t ExpFmt, uint32_t ShFmt, bool Wide = false>
++template <uint32_t ExpFmt, uint32_t ShFmt, bool Wide = false, bool SharedFirst = false>
+ __device__ __forceinline__ void moe_up_hiocc_impl(const MoeUpKKA& a) {
+     __shared__ uint4 s_xq[128];
+@@ -513,5 +513,7 @@
+     const uint32_t lane = tid & 63u;
+     const uint32_t blk8 = blockIdx.x;
+-    const uint32_t slot = blockIdx.y;
++    // The shared expert has wider Q8 planes but no routing dependency.
++    // Put it at the front of the grid, preserving the logical slot order.
++    const uint32_t slot = SharedFirst ? (blockIdx.y ? blockIdx.y - 1u : 8u) : blockIdx.y;
+     if (blk8 * 8u >= a.ff || slot >= 9u) return;
+     // Eight waves consume the same tile in one pass. Fetch the expert
+@@ -613,4 +615,6 @@
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_moe_up_q5k_q8(const MoeUpKKA a) { moe_up_k_impl<kWFmtQ5K, kWFmtQ8>(a); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_moe_up_q5k_q5k(const MoeUpKKA a) { moe_up_k_impl<kWFmtQ5K, kWFmtQ5K>(a); }
++extern "C" __global__ __launch_bounds__(512) void vj_q4_up_first_q4k(const MoeUpKKA a) { moe_up_hiocc_impl<kWFmtQ4K, kWFmtQ8, true, true>(a); }
++extern "C" __global__ __launch_bounds__(512) void vj_q4_up_first_q5k(const MoeUpKKA a) { moe_up_hiocc_impl<kWFmtQ5K, kWFmtQ8, true, true>(a); }
+ extern "C" __global__ __launch_bounds__(512) void vj_q4_up_wide_q4k(const MoeUpKKA a) { moe_up_hiocc_impl<kWFmtQ4K, kWFmtQ8, true>(a); }
+ extern "C" __global__ __launch_bounds__(512) void vj_q4_up_wide_q5k(const MoeUpKKA a) { moe_up_hiocc_impl<kWFmtQ5K, kWFmtQ8, true>(a); }

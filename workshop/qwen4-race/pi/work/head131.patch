@@ -1,0 +1,76 @@
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -1014,7 +1014,7 @@
+                 if (R.w.lm_head.fmt == kWFmtQ6K) {
+                     LmHeadQ6KKA lka{R.w.lm_head.wq, R.w.lm_head.wh, R.w.lm_head.wd, R.mix_xq, R.mix_xd, R.mix_xs,
+                                     R.part_v1, R.part_i1, R.part_v2, 0, M, R.w.shard.voc, R.w.shard.voc0, 0};
+-                    if (one_row(M, kMultiHead)) R.q.dispatch(R.k.lm_head_q6k, lka, true, 64, 1, 1, 256);
++                    if (one_row(M, kMultiHead)) R.q.dispatch(R.k.lm_head_q6k, lka, true, 64, 1, 1, 1024);
+                     else if (M >= 5u) R.q.dispatch(R.k.lm_head_m8_q6k, lka, true, 64, (M + 7u) / 8u, 1, 256);
+                     else R.q.dispatch(R.k.lm_head_m4_q6k, lka, true, 64, (M + 3u) / 4u, 1, 1024);
+                 } else {
+@@ -1242,7 +1242,7 @@
+                 if (R.w.lm_head.fmt == kWFmtQ6K) {
+                     LmHeadQ6KKA lka{R.w.lm_head.wq, R.w.lm_head.wh, R.w.lm_head.wd, R.mix_xq, R.mix_xd, R.mix_xs,
+                                     R.part_v1, R.part_i1, R.part_v2, 0, M, R.w.shard.voc, R.w.shard.voc0, 0};
+-                    if (M == 1u) R.q.dispatch(R.k.lm_head_q6k, lka, true, 64, 1, 1, 256);
++                    if (M == 1u) R.q.dispatch(R.k.lm_head_q6k, lka, true, 64, 1, 1, 1024);
+                     else if (M >= 5u) R.q.dispatch(R.k.lm_head_m8_q6k, lka, true, 64, (M + 7u) / 8u, 1, 256);
+                     else R.q.dispatch(R.k.lm_head_m4_q6k, lka, true, 64, (M + 3u) / 4u, 1, 1024);
+                 } else {
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -1020,7 +1020,22 @@
+         one.M = 1; one.xq = addr(q.data()+t*kD); one.xd = addr(d.data()+t*64); one.xs = addr(sums.data()+t*64);
+         one.part_val1 = addr(rb.data()+t*64); one.part_idx1 = addr(ri.data()+t*64);
+         one.part_val2 = addr(rs.data()+t*64); one.out_logits = addr(ref.data()+t*V);
+-        emu::launch(64, 1, 1, 256, [&] { vj_q4_lm_head_q6k(one); });
++        emu::launch(64, 1, 1, 1024, [&] { vj_q4_lm_head_q6k(one); });
++        // Independent scan in the original four-wave tie order.
++        for (uint32_t group = 0; group < 64; ++group) {
++            constexpr uint32_t chunk = (V + 63u) / 64u;
++            const uint32_t beg = group * chunk, end = std::min(beg + chunk, V);
++            float b1 = -3.40282347e+38f, b2 = b1;
++            uint32_t id = 0;
++            for (uint32_t w = 0; w < 4; ++w)
++                for (uint32_t r = beg + w; r < end; r += 4) {
++                    const float v = ref[t * V + r];
++                    if (v > b1) { b2 = b1; b1 = v; id = r + one.voc_offset; }
++                    else if (v > b2) b2 = v;
++                }
++            const uint32_t j = t * 64 + group;
++            assert(b1 == rb[j] && b2 == rs[j] && id == ri[j]);
++        }
+     }
+     for (uint32_t m : {2u, 3u, 4u}) {
+         a.M = m;
+--- a/ops/kernels/q4/vj_q4_kquant.hip
++++ b/ops/kernels/q4/vj_q4_kquant.hip
+@@ -830,7 +830,7 @@
+ // Grid: (64, ceil(M / TM)), block: 1024 for TM=4, otherwise 256.
+ template <uint32_t TM>
+ __device__ __forceinline__ void lm_head_q6k_impl(const LmHeadQ6KKA& a) {
+-    constexpr uint32_t splits = TM == 4u ? 4u : 1u;
++    constexpr uint32_t splits = TM == 8u ? 1u : 4u;
+     constexpr uint32_t waves = 4u * splits;
+     __shared__ uint4 s_xq[TM * 128u];
+     __shared__ float s_xd[TM * 64u];
+@@ -918,6 +918,6 @@
+     }
+ }
+ 
+-extern "C" __global__ __launch_bounds__(256) void vj_q4_lm_head_q6k(const LmHeadQ6KKA a) { lm_head_q6k_impl<1u>(a); }
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_lm_head_q6k(const LmHeadQ6KKA a) { lm_head_q6k_impl<1u>(a); }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_lm_head_m4_q6k(const LmHeadQ6KKA a) { lm_head_q6k_impl<4u>(a); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_lm_head_m8_q6k(const LmHeadQ6KKA a) { lm_head_q6k_impl<8u>(a); }
+--- a/tests/test_q4_kquant.cpp
++++ b/tests/test_q4_kquant.cpp
+@@ -123,7 +123,7 @@
+                     addr(xq.data()), addr(xd.data()), addr(xs.data()),
+                     addr(pv1.data()), addr(pi1.data()), addr(pv2.data()), addr(logits.data()),
+                     M, V, 0, 0};
+-    emu::launch(64, 1, 1, 256, [&] { vj_q4_lm_head_q6k(lka); });
++    emu::launch(64, 1, 1, 1024, [&] { vj_q4_lm_head_q6k(lka); });
+     const float c6 = cos_sim(logits, ref);
+     std::printf("test_q6k_lm_head (lossless vs GGML f32): cos=%.7f\n", c6);
+     assert(c6 > 0.99999f);

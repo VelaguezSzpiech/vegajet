@@ -1,0 +1,26 @@
+{
+  "name": "jointWave2b",
+  "bank": "bench-wave2",
+  "plan": "jointWave2b.plan",
+  "base": "fast",
+  "specs": [
+    "turbo"
+  ],
+  "width": 1,
+  "contexts": [
+    8192,
+    1047552
+  ],
+  "arms": {
+    "fast": [
+      "q8",
+      3522,
+      3938
+    ],
+    "turbo": [
+      "int8",
+      3522,
+      3938
+    ]
+  }
+}

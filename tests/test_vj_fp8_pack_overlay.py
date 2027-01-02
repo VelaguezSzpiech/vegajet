@@ -177,9 +177,89 @@ def sharing_roundtrip(root, packer):
     structure = json.loads((out / 'pack.json').read_text())['structure']
     assert structure['kv_source'] == [0, 0] and structure['index_source'] == [0, 0], structure
 
+    cmd = [packer, str(src), '--fmt', 'q3', '--no-fwht']
+    manifest, weights = out / 'pack.json', out / 'pack-0000.vjdata'
+    original = manifest.read_bytes(), weights.read_bytes()
+    # Previously the converter exited zero and emitted empty or *different* structure for
+    # these inputs. Check the real CLI and prove a rebuild cannot replace a known-good pack.
+    for field, value, reason in (
+        ('kv_source_layer_ids', [0.75], 'array of integer'),
+        ('kv_source_layer_ids', '0', 'array of integer'),
+        ('kv_source_layer_ids', [1], 'no source layer precedes'),
+        ('kv_source_layer_ids', [0, 2], 'outside the layer range'),
+        ('index_source_layer_ids', [0, '1'], 'array of integer'),
+        ('index_source_layer_ids', [2**63], 'array of integer'),
+        ('compress_ratios', [8, -1], 'outside uint32 range'),
+        ('compress_ratios', [8, 2**32], 'outside uint32 range'),
+    ):
+        (src / 'config.json').write_text(json.dumps({**config, field: value}))
+        dest = root / 'invalid-cache-topology'
+        failed = subprocess.run(cmd + ['--out', str(dest)], text=True, capture_output=True)
+        assert failed.returncode != 0 and reason in failed.stderr, (field, value, failed.stdout, failed.stderr)
+        assert not dest.exists(), 'invalid topology created pack output'
+        failed = subprocess.run(cmd + ['--out', str(out), '--rebuild-manifest'], text=True, capture_output=True)
+        assert failed.returncode != 0 and reason in failed.stderr, (field, value, failed.stdout, failed.stderr)
+        assert (manifest.read_bytes(), weights.read_bytes()) == original
+
+    # 1214-style language-model configuration is nested. Absence of both owner lists is
+    # distinct from an invalid declaration: it explicitly records independent caches.
+    nested = dict(config)
+    del nested['kv_source_layer_ids'], nested['index_source_layer_ids']
+    (src / 'config.json').write_text(json.dumps({'model_type': 'x', 'text_config': nested}))
+    independent = root / 'nested-independent'
+    for mode in ([], ['--rebuild-manifest']):
+        result = subprocess.run(cmd + ['--out', str(independent)] + mode, text=True, capture_output=True)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        structure = json.loads((independent / 'pack.json').read_text())['structure']
+        assert structure['kv_source'] == structure['index_source'] == [] and len(structure['layers']) == 2, structure
+    assert (manifest.read_bytes(), weights.read_bytes()) == original
+
+    # Partial conversion without a model descriptor stays legal when it explicitly has
+    # no compressed layers; the added safeguard is not a blanket model-shape requirement.
+    (src / 'config.json').write_text(json.dumps({'model_type': 'fixture', 'compress_ratios': [0, 0]}))
+    partial = subprocess.run(cmd + ['--out', str(root / 'partial-no-cache')], text=True, capture_output=True)
+    assert partial.returncode == 0, (partial.stdout, partial.stderr)
+
+
+def deepseek_1214_topology(root, packer):
+    # Official deepseek-ai/DeepSeek-V4.1-Flash-1214 config, revision
+    # 1589ebaad349c28fa53ee02584ff0b48c1728522. Only topology is real; payloads are miniature.
+    # The extra three ratio entries are MTP, not global trunk layers. KV and index owners diverge.
+    src, out = root / '1214-src', root / '1214-pack'
+    src.mkdir()
+    kv = [2, 8, 14, 20]
+    idx = [2, 8, 14, 20, 24, 28, 32, 36]
+    ratios = [0] * 2 + [2] * 18 + [1] * 20 + [0] * 3
+    c = dict(model_type='deepseek_v41_text', hidden_size=64, num_hidden_layers=40,
+             n_routed_experts=3, num_attention_heads=64, o_groups=8, compress_ratios=ratios,
+             kv_source_layer_ids=kv, index_source_layer_ids=idx)
+    (src / 'config.json').write_text(json.dumps({'model_type': 'deepseek_v41', 'text_config': c}))
+    bf16 = ('BF16', [64, 64], bytes(8192))
+    names = ([f'model.layers.{i}.attn.wq_a.weight' for i in range(40)] +
+             [f'mtp.{i}.attn.wq_a.weight' for i in range(3)])
+    shard(src / 'model.safetensors', {name: bf16 for name in names})
+    cmd = [packer, str(src), '--fmt', 'q3', '--no-fwht', '--out', str(out)]
+    run = subprocess.run(cmd, text=True, capture_output=True)
+    assert run.returncode == 0, (run.stdout, run.stderr)
+    snapshot = (out / 'pack-0000.vjdata').read_bytes()
+
+    def expected(owners):
+        return [max((s for s in owners if s <= layer), default=-1) for layer in range(40)]
+
+    for rebuild in (False, True):
+        if rebuild:
+            run = subprocess.run(cmd + ['--rebuild-manifest'], text=True, capture_output=True)
+            assert run.returncode == 0, (run.stdout, run.stderr)
+        structure = json.loads((out / 'pack.json').read_text())['structure']
+        assert len(structure['layers']) == 40
+        assert [x[3] for x in structure['layers']] == ratios[:40]
+        assert structure['kv_source'] == expected(kv) and structure['index_source'] == expected(idx)
+        assert (out / 'pack-0000.vjdata').read_bytes() == snapshot
+
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
         run(Path(tmp), sys.argv[1])
         sharing_roundtrip(Path(tmp), sys.argv[1])
+        deepseek_1214_topology(Path(tmp), sys.argv[1])
     print('test_vj_fp8_pack_overlay: ok')

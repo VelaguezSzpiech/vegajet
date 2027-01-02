@@ -1,0 +1,106 @@
+--- a/ops/kernels/q4/vj_q4_gemv.hip
++++ b/ops/kernels/q4/vj_q4_gemv.hip
+@@ -636,7 +636,7 @@
+ // Four groups of four waves share activation pairs in LDS. Each thread
+ // keeps both weight vectors for TM tokens. Preserve the K partition, FMA
+ // order, wave tree and final four adds of m1_q8_4w.
+-template<uint32_t TM, uint32_t Stage = 2, bool Ahead = false>
++template<uint32_t TM, uint32_t Stage = 2, bool Ahead = false, bool Full = false>
+ __device__ __forceinline__ void hc_down_tile(const GemvKA& a) {
+     __shared__ uint4 q[Stage][512];
+     __shared__ float d[Stage][256], partial[TM][16];
+@@ -653,6 +653,8 @@
+     const uint16_t s0 = buf_ld<uint16_t, 3>(sd, c & ~1u, r*512u);
+     const uint16_t s1 = buf_ld<uint16_t, 3>(sd, (c & ~1u)+64u, r*512u);
+     const uint32_t half = wave >> 3, col = t & 511u;
++    // Issue two pairs together but keep only one pair live in LDS.
++    uint4 tile[2]; float scales[2];
+     // At most one extra pair for a check: request it before the first
+     // staging barrier, but don't double the LDS footprint.
+     uint4 next{};
+@@ -671,16 +673,27 @@
+         if (col < 256u) next_d = buf_ld<float>(ss, col*4u, m*(a.x_stride >> 3));
+     }
+     Q4_SCHED_BARRIER();
+-#pragma unroll 1
+-    for (uint32_t i = 0; i < TM && first+i < a.M; i += Stage) {
++#pragma unroll (Full ? 4 : 1)
++    for (uint32_t i = 0; i < TM && (Full || first+i < a.M); i += Stage) {
+         const uint32_t m = first + i;
++        if constexpr (Full) {
++            static_assert(TM == 8 && Stage == 2 && !Ahead);
++            if (!(i & 2u)) {
++#pragma unroll
++                for (uint32_t p = 0; p < 2; ++p) {
++                    tile[p] = buf_ld<uint4>(sx, col*16u, (i+2*p+half)*a.x_stride);
++                    if (col < 256u) scales[p] = buf_ld<float>(ss, col*4u, (i+2*p+half)*(a.x_stride >> 3));
++                }
++                Q4_SCHED_BARRIER();
++            }
++        }
+ #pragma unroll
+         for (uint32_t p = 0; p < Stage; p += 2) {
+             const uint32_t u = p + half;
+             const uint32_t token = m + (m+u < a.M ? u : 0u);
+             const bool prefetched = Ahead || (Stage == 2u && TM == 4u && i == 2u);
+-            const uint4 x = prefetched ? next : buf_ld<uint4>(sx, col*16u, token*a.x_stride);
+-            if (col < 256u) d[u][col] = prefetched ? next_d : buf_ld<float>(ss, col*4u, token*(a.x_stride >> 3));
++            const uint4 x = Full ? tile[(i/2)&1] : prefetched ? next : buf_ld<uint4>(sx, col*16u, token*a.x_stride);
++            if (col < 256u) d[u][col] = Full ? scales[(i/2)&1] : prefetched ? next_d : buf_ld<float>(ss, col*4u, token*(a.x_stride >> 3));
+             q[u][col] = x;
+         }
+         __syncthreads();
+@@ -709,6 +722,9 @@
+     }
+ }
+ 
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_down_full8(const GemvKA a) {
++    hc_down_tile<8, 2, false, true>(a);
++}
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_down_ahead8(const GemvKA a) {
+     hc_down_tile<8, 2, true>(a);
+ }
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -24,7 +24,7 @@
+ namespace vegajet::q4 {
+ 
+ struct KernelSet {
+-    vjhsa::Kernel hc_down_tile1, hc_down_tile8, hc_down_ahead8, hc_down_tile4, gemv_m1_q8, gemv_m1_q8_4w, gemv_m4_q8_4w, gemv_m1_q4, gemv_m4_q8, gemv_m8_q8, gemv_m16_q8, out8_pair, out16_pair, gemv_m4_q4;
++    vjhsa::Kernel hc_down_tile1, hc_down_tile8, down_full8, hc_down_ahead8, hc_down_tile4, gemv_m1_q8, gemv_m1_q8_4w, gemv_m4_q8_4w, gemv_m1_q4, gemv_m4_q8, gemv_m8_q8, gemv_m16_q8, out8_pair, out16_pair, gemv_m4_q4;
+     vjhsa::Kernel out1_full, out1_tile, set1_tile, set1_eight, set8_pair, set16_pair, gemv_set_m1_q8, gemv_set_m1_q4, gemv_set_m4_q8, gemv_set_m8_q8, gemv_set_m16_q8, gemv_set_m4_q4;
+     vjhsa::Kernel hc_full8, hc_down_quad4, draft_norm, norm_q8, hc_down_epi, hc_up_streams, hc_up_mix_q8, hc_up_mix_q4, hc_up_mix_m4_q8, hc_up_mix_m4_q4, hc_up_mix_m8_q8, hc_up_mix_m8_q4, hc_combine;
+     vjhsa::Kernel ple_gate, ple_conv, mtp_add_streams, lm_head_q8, lm_head_q4, lm_head_m4_q8, lm_head_m4_q4, lm_head_m8_q8, lm_head_m8_q4, argmax_final, allreduce;
+@@ -58,6 +58,7 @@
+         auto L = [&](const char* f, const char* sym) { return q.load(dir + "/" + f + ".co", sym, cache); };
+         gemv_m1_q8 = L("vj_q4_gemv", "vj_q4_gemv_m1_q8");
+         hc_down_tile1 = L("vj_q4_gemv", std::getenv("VJ_Q4_DOWN_STRIPE") ? "vj_q4_hc_down_stripe" : "vj_q4_hc_down_tile1");
++        down_full8 = L("vj_q4_gemv", "vj_q4_down_full8");
+         hc_down_ahead8 = L("vj_q4_gemv", "vj_q4_hc_down_ahead8");
+         hc_down_tile8 = L("vj_q4_gemv", std::getenv("VJ_Q4_DOWN_QUAD8") ? "vj_q4_hc_down_quad8" : "vj_q4_hc_down_tile8");
+         hc_down_tile4 = L("vj_q4_gemv", "vj_q4_hc_down_tile4");
+@@ -598,7 +599,9 @@
+             } else if (W.fmt == kWFmtQ8 && W.cols == 8192u && W.rows <= 512u && M >= 5u && M <= 8u && ahead8) {
+                 R.q.dispatch(R.k.hc_down_ahead8, ka, barrier, (W.rows+3u)/4u, 1, 1, 1024);
+             } else if (W.fmt == kWFmtQ8 && W.cols == 8192u && W.rows <= 512u && M >= 8u) {
+-                R.q.dispatch(R.k.hc_down_tile8, ka, barrier, (W.rows+3u)/4u, (M+7u)/8u, 1, 1024);
++                static const bool full = !std::getenv("VJ_Q4_OLD_DOWN_FULL8") && !std::getenv("VJ_Q4_DOWN_QUAD8");
++                R.q.dispatch(M == 8u && full ? R.k.down_full8 : R.k.hc_down_tile8,
++                             ka, barrier, (W.rows+3u)/4u, (M+7u)/8u, 1, 1024);
+             } else if (W.fmt == kWFmtQ8 && W.cols >= 4096u && W.rows <= 512u) {
+                 static const bool quad = !std::getenv("VJ_Q4_OLD_DOWN34");
+                 const bool tile = W.cols == 8192u && (M <= 2u || (quad && M <= 4u));
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -1419,6 +1419,11 @@
+         emu::launch((R+3)/4, 1, 1, 1024, [&] { vj_q4_hc_down_ahead8(k); });
+         assert(!std::memcmp(old.data(), many.data(), old.size()*sizeof(float)));
+     }
++    if (M == 8) {
++        std::fill(many.begin(), many.end(), NAN);
++        emu::launch((R+3)/4, 1, 1, 1024, [&] { vj_q4_down_full8(k); });
++        assert(!std::memcmp(one.data(), many.data(), many.size()*sizeof(float)));
++    }
+     std::printf("test_emu_mix_down_rows M=%u: BIT-EXACT PASS\n", M);
+ }
+ 

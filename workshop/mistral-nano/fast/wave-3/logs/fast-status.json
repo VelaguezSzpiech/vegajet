@@ -1,0 +1,1 @@
+{"id": "mistral-5-nano", "profile": "fast", "lanes": 4, "context_limits": {"1": 1048576, "2": 1048576, "3": 524288, "4": 262144}}

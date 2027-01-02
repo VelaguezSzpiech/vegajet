@@ -427,22 +427,30 @@ static const json::Value* cfg_lookup(const json::Value& cfg, const std::string& 
     return t && t->is_object() ? t->get(key) : nullptr;
 }
 
+const json::Value* SafetensorsSet::config_value(const std::string& key) const {
+    return has_config_ ? cfg_lookup(cfg_, key) : nullptr;
+}
+
 bool SafetensorsSet::config_num(const std::string& key, double& out) const {
-    const json::Value* v = has_config_ ? cfg_lookup(cfg_, key) : nullptr;
+    const json::Value* v = config_value(key);
     if (!v || !v->is_number()) return false;
     out = v->num;
     return true;
 }
 
 bool SafetensorsSet::config_int_array(const std::string& key, std::vector<int64_t>& out) const {
-    const json::Value* v = has_config_ ? cfg_lookup(cfg_, key) : nullptr;
+    const json::Value* v = config_value(key);
     if (!v || !v->is_array()) return false;
-    out.clear();
-    out.reserve(v->arr.size());
+    std::vector<int64_t> parsed;
+    parsed.reserve(v->arr.size());
     for (const auto& e : v->arr) {
-        if (!e.is_number()) return false;
-        out.push_back(static_cast<int64_t>(e.num));
+        // The JSON reader stores numbers as doubles. Never truncate a fractional layer ID or
+        // cast an out-of-range value; rejecting a bad late entry must not expose a partial map.
+        if (!e.is_number() || !std::isfinite(e.num) || std::trunc(e.num) != e.num ||
+            e.num < -0x1p63 || e.num >= 0x1p63) return false;
+        parsed.push_back(static_cast<int64_t>(e.num));
     }
+    out.swap(parsed);
     return true;
 }
 

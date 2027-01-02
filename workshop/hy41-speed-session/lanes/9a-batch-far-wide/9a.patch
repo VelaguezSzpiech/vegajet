@@ -1,0 +1,1451 @@
+diff --git a/core/hy41_synth_guard.hpp b/core/hy41_synth_guard.hpp
+index a7b744c..f064b95 100644
+--- a/core/hy41_synth_guard.hpp
++++ b/core/hy41_synth_guard.hpp
+@@ -24,7 +24,7 @@ namespace vegajet::hy41 {
+ class SynthGuard {
+     struct Allocation { uint64_t bytes; bool inbox; bool packed=false; };
+     std::map<uint64_t,Allocation> local[kCards];
+-    bool dense_layout=false;
++    bool dense_layout=false,far_layout=false;
+     std::deque<Launch> prefolded[kCards];
+     AttnBinding attention[kCards];
+     bool active[kCards]{};
+@@ -41,7 +41,7 @@ class SynthGuard {
+     }
+ public:
+     SynthGuard()=default;
+-    explicit SynthGuard(bool dense):dense_layout(dense) {}
++    explicit SynthGuard(bool dense,bool batch_far=wide::far_enabled(true)):dense_layout(dense),far_layout(batch_far) {}
+     void add(unsigned c,uint64_t va,uint64_t n,bool inbox=false) {
+         need(c<kCards && va && n && n<=UINT64_MAX-va && (!inbox || n>=kInboxBytes+4));
+         auto& m=local[c]; auto it=m.lower_bound(va);
+@@ -135,6 +135,35 @@ public:
+     // the expected layer/row count, not just the packet's own ABI fields.
+     void dispatch(unsigned c,const Launch& x,uint32_t rows) {
+         need(c<kCards && x.kernel && x.layer<kLayers);
++        if (wide::far_native(x.kernel)) {
++            need(far_layout);
++            const auto off=wide::far_at(dense_layout);
++            const auto bank=wide::far_bank(x.layer);
++            const bool merge=std::string_view(x.kernel)==wide::far_kernels[4];
++            far::WideMerge a{};
++            if (merge) {
++                need(rows_get(x,a));
++                const auto base=box(c,a.status);
++                need(a.status==base+kInboxBytes);
++                for (unsigned j=0;j<2;++j) need(a.rx[j]==base+off+far::box(0,bank,j+(j>=c)));
++            }
++            unsigned local_index=0,peer_row[3]{};
++            const auto local_span=[&](uint64_t va,uint64_t n){
++                span(c,va,n);
++                // Only status and rx (after list and sel) may be inbox spans.
++                auto it=local[c].upper_bound(va); --it;
++                need(it->second.inbox==(merge && local_index>=2));
++                ++local_index;
++                return true;
++            };
++            const auto peer=[&](unsigned p,uint64_t va,uint64_t n){
++                need(p<kCards && p!=c && n==far::kListBytes);
++                need(va==box(p,va)+off+far::box(peer_row[p]++,bank,c));
++                span(p,va,n); return true;
++            };
++            need(wide::spans(x,rows,local_span,c,peer));
++            return;
++        }
+         if (wide::attn_native(x.kernel)) {
+             const auto local_span=[&](uint64_t va,uint64_t n){span(c,va,n);return true;};
+             need(wide::spans(x,rows,local_span,c,[](unsigned,uint64_t,uint64_t){return false;}));
+@@ -544,7 +573,7 @@ public:
+                 constexpr uint64_t half=uint64_t(kRows)*kCells*sizeof(Cell);
+                 for (unsigned p=0;p<kCards;++p) if (p!=c) {
+                     const auto peer=box(p,scalar.tx[p]);
+-                    const auto at=wide::relay_at(dense_layout);
++                    const auto at=wide::relay_at(dense_layout,far_layout);
+                     span(p,peer,at+kRelayBytes); mem(own,at+kRelayBytes);
+                     need(scalar.tx[p]==peer+at+relay_box(c,p,a.pad) &&
+                          scalar.rx[p]==own+at+relay_box(p,c,a.pad));
+diff --git a/core/hy41_wide_far.hpp b/core/hy41_wide_far.hpp
+new file mode 100644
+index 0000000..e3b42f5
+--- /dev/null
++++ b/core/hy41_wide_far.hpp
+@@ -0,0 +1,230 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#pragma once
++#include "core/hy41_rows_step.hpp"
++#include "ops/kernels/vj_hy41_far_wide_abi.hpp"
++#include "ops/kernels/vj_hy41_rows_list_m12_abi.hpp"
++#include "ops/kernels/vj_hy41_wide_attn_abi.hpp"
++#include <string_view>
++
++namespace vegajet::hy41::wide {
++inline bool far_enabled(bool wide_spec) {
++    const auto* v=std::getenv("VJ_HY41_WIDE_FAR");
++    return wide_spec && v && !std::strcmp(v,"1");
++}
++inline constexpr const char* far_kernels[]={"vj_hy41_far_store_wide","vj_hy41_far_pack_wide",
++    "vj_hy41_far_query_wide","vj_hy41_far_direct_wide","vj_hy41_far_merge_wide","vj_hy41_far_gather_wide"};
++inline bool far_native(std::string_view k) {
++    if (!k.ends_with("_wide")) return false;
++    for (auto name:far_kernels) if (k==name) return true;
++    return false;
++}
++static_assert(kRmWideSlots==4 && kDr12MaxRows==12 && far::kWideBoxStep==far::box(1,0,0));
++constexpr uint64_t kFarExtra=far::box(kDr12MaxRows,0,0)-far::kInboxBytes;
++// One bank per sparse layer in *batched* issue order, not one per tile.
++constexpr unsigned far_bank(unsigned layer) { return layer ? (1+layer/4)&1 : 0; }
++
++template<class Need,class Peer>
++bool far_spans(const Launch& x,unsigned rows,Need need,unsigned card,Peer peer) {
++    using namespace far;
++    if (!x.kernel || x.layer>=kLayers || !is_sparse(x.layer) || rows<=4 || rows>kDr12MaxRows ||
++        x.gy<2 || x.gy>kRmWideSlots || card>kCards) return false;
++    const std::string_view k=x.kernel;
++    struct Span { uint64_t va,end; unsigned rank; } used[40];
++    unsigned count=0;
++    const auto span=[&](uint64_t va,uint64_t n,unsigned rank=kCards) {
++        if (!va || va%4 || !n || va>UINT64_MAX-n || count==std::size(used)) return false;
++        for (unsigned j=0;j<count;++j)
++            if (rank==used[j].rank && va<used[j].end && used[j].va<va+n) return false;
++        used[count++]={va,va+n,rank};
++        return rank==kCards ? need(va,n) : peer(rank,va,n);
++    };
++    const auto vec=[&](WideRows v,uint64_t n,unsigned alignment=4) {
++        return !v.pad && !((v.base|v.step)%alignment) && v.step>=n && span(v.base,uint64_t(rows-1)*v.step+n);
++    };
++    const auto grid=[&](auto& a,unsigned groups,unsigned block=256,bool per_row=false) {
++        if (!rows_get(x,a) || x.block!=block) return false;
++        unsigned first=0,maxk=0;
++        for (unsigned s=0;s<x.gy;++s) {
++            const auto t=a.slot[s];
++            if (t.first!=first || !t.k || t.k>kRowsMax) return false;
++            first+=t.k; maxk=std::max<unsigned>(maxk,t.k);
++        }
++        return first==rows && x.gx==groups*(per_row?maxk:1);
++    };
++    const auto rank_ok=[&](unsigned c){return c<kCards && (card==kCards || card==c);};
++    constexpr uint64_t d=4*kIdxDim;
++    if (k==far_kernels[0]) {
++        WideStore a;
++        if (!grid(a,1) || !rank_ok(a.card) || a.pad || !vec(a.ik,d) || !vec(a.rope,kRot*4) ||
++            !vec(a.sync,indep::sync_bytes) || !span(a.k_norm,d) || !span(a.value,d*kIdxDim) ||
++            !span(a.gate,d*kIdxDim) || !span(a.ape,d*kPool) || !span(a.c_norm,d)) return false;
++        for (unsigned s=0;s<x.gy;++s) {
++            if (!is_far(a.pos[s]) || a.pos[s]>kMaxContext-a.slot[s].k) return false;
++            const uint64_t tiles=key_row((a.pos[s]+a.slot[s].k-1)/kPool)+1;
++            if (!span(a.raw[s],kRawRing*512) || !span(a.keys[s],tiles*d) || !span(a.screen[s],tiles*kScreenBytes)) return false;
++        }
++        return true;
++    }
++    if (k==far_kernels[1]) {
++        WidePack a;
++        if (!grid(a,2)) return false;
++        for (unsigned s=0;s<x.gy;++s) {
++            const auto& p=a.tile[s];
++            if (p.row || p.rows!=a.slot[s].k || !is_far(p.pos) || p.pos>kMaxContext-p.rows || p.format>kFar5 ||
++                p.format!=a.tile[0].format || !span(p.stage,kStageBytes) || !span(p.packed,packed_bytes(p.pos+p.rows,p.format))) return false;
++        }
++        return true;
++    }
++    if (k==far_kernels[2]) {
++        WideQuery a;
++        return grid(a,kIdxHeads,1024,true) && span(a.proj,4ull*kIdxHeads*kDim) && span(a.norm,4*kQRank) &&
++            span(a.qb,kIdxHeads*kIdxDim*q8_stride(kQRank)) && vec(a.x,4*kDim) && vec(a.qa,4*kQRank) &&
++            vec(a.rope,4*kRot) && vec(a.tmp,4*attn::kXHead,16);
++    }
++    const auto exchange=[&](const auto& a) {
++        if (!rank_ok(a.card) || a.pad || !vec(a.list,kListBytes,16)) return false;
++        for (unsigned s=0;s<x.gy;++s) {
++            const auto t=a.slot[s];
++            for (unsigned j=0;j<s;++j) if (a.tag[j]==a.tag[s]) return false;
++            for (unsigned r=0;r<t.k;++r) {
++                const unsigned own=a.own[t.first+r];
++                if (!indep::exchange(a.card,a.tag[s],own) || own<a.own[t.first] || own>a.own[t.first]+1 ||
++                    (r && own<a.own[t.first+r-1])) return false;
++            }
++        }
++        return true;
++    };
++    if (k==far_kernels[3]) {
++        WideScan a;
++        if (!grid(a,attn::kIGroups) || !exchange(a) || !vec(a.sync,indep::sync_bytes)) return false;
++        uint64_t bytes=0;
++        for (unsigned s=0;s<x.gy;++s) {
++            uint64_t end=0;
++            for (unsigned j=0;j<a.slot[s].k;++j) {
++                const auto p=attn::scan_part(a.own[a.slot[s].first+j],a.card);
++                end=std::max<uint64_t>(end,p.n>p.n0 ? p.t1+p.n-p.n0 : p.t0+p.n);
++                bytes=std::max(bytes,4*attn::scan_tmp(p.n));
++            }
++            if (end>kCacheTiles || !span(a.keys[s],end*d)) return false;
++        }
++        if (!vec(a.tmp,bytes,16)) return false;
++        for (unsigned j=0;j<2;++j) for (unsigned m=0;m<rows;++m) {
++            const uint64_t off=uint64_t(m)*kWideBoxStep;
++            if (a.tx[j]%16 || a.tx[j]>UINT64_MAX-off || !span(a.tx[j]+off,kListBytes,j+(j>=a.card))) return false;
++        }
++        return true;
++    }
++    if (k==far_kernels[4]) {
++        WideMerge a;
++        if (!grid(a,1,256,true) || !exchange(a) || !vec(a.sel,indep::sel_bytes) || !span(a.status,4)) return false;
++        for (unsigned j=0;j<2;++j) for (unsigned m=0;m<rows;++m) {
++            const uint64_t off=uint64_t(m)*kWideBoxStep;
++            if (a.rx[j]%16 || a.rx[j]>UINT64_MAX-off || !span(a.rx[j]+off,kListBytes)) return false;
++        }
++        return true;
++    }
++    if (k==far_kernels[5]) {
++        WideGather a;
++        if (!grid(a,kGatherGroups,256,true) || a.format>kFar5 || !a.pools || a.pools>pools(kMaxContext) ||
++            !vec(a.sel,kTopPools*4) || !vec(a.region,kRegionBytes)) return false;
++        for (unsigned s=0;s<x.gy;++s)
++            if (!span(a.home[s],kFirstPool*kTileBytes) || !span(a.packed[s],uint64_t(a.pools)*record(a.format))) return false;
++        return true;
++    }
++    return false;
++}
++
++// Read all six sites together. Verify the actual producer/consumer edges,
++// including the original per-tile peer addresses, before changing any grid.
++template<class Work>
++bool far_packets(const Work& work,size_t i,uint64_t inbox_offset,Launch (&out)[6]) {
++    using namespace far;
++    WideStore st{}; WidePack pk{}; WideQuery qu{}; WideScan sc{}; WideMerge mg{}; WideGather ga{};
++    unsigned rows=0,maxk=0;
++    if (i<2 || work.used<2 || work.used>kRmWideSlots || work.tiles[0].rows.empty()) return false;
++    const auto& root=*work.tiles[0].rows[0];
++    if (i+6>=root.size()) return false;
++    const auto l=root[i].layer;
++    const auto bank=far_bank(l);
++    for (unsigned s=0;s<work.used;++s) {
++        const auto& t=work.tiles[s];
++        if (t.base!=rows || !t.n || t.n>kRowsMax || rows+t.n>kDr12MaxRows || t.rows.size()!=t.n) return false;
++        st.slot[s]=pk.slot[s]=qu.slot[s]=sc.slot[s]=mg.slot[s]=ga.slot[s]={uint16_t(rows),uint16_t(t.n)};
++        maxk=std::max(maxk,t.n);
++        for (unsigned j=0;j<t.n;++j,++rows) {
++            const auto& v=*t.rows[j];
++            if (i+6>=v.size()) return false;
++            const auto get=[&](unsigned n,auto& a,const char* name,unsigned gx,unsigned block=256) {
++                const auto& x=v[i+n];
++                return x.layer==l && x.gy==1 && x.gx==gx && x.block==block && !std::strcmp(x.kernel,name) && rows_get(x,a);
++            };
++            StoreKA u; PackKA p; far::QueryKA q; attn::IndexScanKA a; attn::IndexMergeKA b; far::GatherKA g;
++            LinInKA in; LinQkKA before; BesideKA after;
++            if (!get(0,u,"vj_hy41_far_store",1) || !get(1,p,"vj_hy41_far_pack",2) ||
++                !get(2,q,"vj_hy41_far_query",kIdxHeads,1024) || !get(3,a,"vj_hy41_stripe_scan",attn::kIGroups) ||
++                !get(4,b,"vj_hy41_far_merge",1) || !get(5,g,"vj_hy41_far_gather",kGatherGroups) ||
++                v[i-2].layer!=l || !rows_get(v[i-2],in) ||
++                v[i-1].layer!=l || std::strcmp(v[i-1].kernel,"vj_hy41_lin_qk") || !rows_get(v[i-1],before) ||
++                v[i+6].layer!=l || !is_lin_core(v[i+6].kernel) || !rows_get(v[i+6],after)) return false;
++            const auto& r=q.row[0];
++            if (!rows) {
++                st.k_norm=u.k_norm; st.value=u.value; st.gate=u.gate; st.ape=u.ape; st.c_norm=u.c_norm;
++                st.card=sc.card=mg.card=u.card; mg.status=b.status;
++                qu.proj=q.proj; qu.norm=q.norm; qu.qb=q.qb; ga.format=g.format; ga.pools=g.pools;
++            }
++            if (!j) {
++                st.pos[s]=u.pos; st.raw[s]=u.raw; st.keys[s]=sc.keys[s]=u.keys; st.screen[s]=u.screen;
++                pk.tile[s]=p; pk.tile[s].rows=t.n; ga.home[s]=g.home; ga.packed[s]=g.packed;
++                sc.tag[s]=mg.tag[s]=a.tag;
++            }
++            const auto step=[&](WideRows& z,uint64_t addr) {
++                if (!rows) z.base=addr;
++                if (rows==1) z.step=uint32_t(addr-z.base);
++                return wide_at(z,rows)==addr;
++            };
++            if (u.rows!=1 || u.nsync!=attn::kISync || u.card!=st.card || u.card>=kCards || u.pos!=st.pos[s]+j ||
++                u.raw!=st.raw[s] || u.keys!=st.keys[s] || u.screen!=st.screen[s] || u.k_norm!=st.k_norm ||
++                u.value!=st.value || u.gate!=st.gate || u.ape!=st.ape || u.c_norm!=st.c_norm ||
++                !step(st.ik,u.ik[0]) || !step(st.rope,u.pool_rope[0]) || !step(st.sync,u.reset[0]) ||
++                p.rows!=1 || p.row!=j || p.stage!=pk.tile[s].stage || p.pos!=u.pos || p.packed!=g.packed || p.format!=g.format ||
++                r.x!=in.in.x || r.qa!=in.in.y[0] || u.ik[0]!=in.in.y[2] || q.norm!=in.d ||
++                !before.sparse || before.cache!=p.stage || before.pos!=stage_pos(p.pos,j) || before.rope!=r.rope ||
++                q.proj!=qu.proj || q.norm!=qu.norm || q.qb!=qu.qb || !step(qu.x,r.x) || !step(qu.qa,r.qa) ||
++                !step(qu.rope,r.rope) || !step(qu.tmp,r.tmp)) return false;
++            const auto part=attn::scan_part(u.pos/kPool,u.card);
++            if (a.sel || a.sel_flag || a.epoch || a.norm_max!=16.f || a.card!=u.card || a.tag!=sc.tag[s] || a.keys!=u.keys || a.screen!=u.screen ||
++                a.n!=part.n || a.n0!=part.n0 || a.t0!=part.t0 || a.t1!=part.t1 || a.own!=u.pos/kPool ||
++                a.tmp!=r.tmp || a.qa!=r.qa || a.qa_norm!=q.norm || a.q_b!=q.qb || a.rope!=r.rope || a.sync!=u.reset[0] ||
++                !step(sc.list,a.list) || b.list!=a.list || b.tag!=a.tag || b.own!=a.own || b.card!=a.card || b.sel_flag || b.epoch ||
++                b.status!=mg.status || !step(mg.sel,b.sel) || b.sel!=g.sel || !step(ga.region,g.region) ||
++                g.home!=ga.home[s] || g.packed!=ga.packed[s] || g.format!=ga.format || g.pools!=ga.pools ||
++                g.pools<pools(u.pos+1) || !after.sparse || after.store || after.sel || after.cache!=g.region || after.pos!=near_pos(u.pos)) return false;
++            sc.own[rows]=mg.own[rows]=a.own;
++            if (b.status<hy41::kInboxBytes || b.status-hy41::kInboxBytes>UINT64_MAX-inbox_offset) return false;
++            const auto local=b.status-hy41::kInboxBytes+inbox_offset;
++            if (local>UINT64_MAX-far::kInboxBytes) return false;
++            const unsigned half=b.rx[0]==local+box(j,1,a.card==0 ? 1 : 0) ? 1 : 0;
++            for (unsigned z=0;z<2;++z) {
++                const auto sender=z+(z>=a.card);
++                if (b.rx[z]!=local+box(j,half,sender) || a.tx[z]<box(j,half,a.card)) return false;
++                const auto remote=a.tx[z]-box(j,half,a.card);
++                if (remote>UINT64_MAX-far::kInboxBytes) return false;
++                if (!rows) {
++                    sc.tx[z]=remote+box(0,bank,a.card);
++                    mg.rx[z]=local+box(0,bank,sender);
++                }
++                if (sc.tx[z]!=remote+box(0,bank,a.card)) return false;
++            }
++        }
++    }
++    sc.tmp=qu.tmp; sc.sync=st.sync; mg.list=sc.list; ga.sel=mg.sel;
++    const auto put=[&](unsigned n,const auto& a,unsigned gx,unsigned block=256) {
++        out[n]=rows_put(root[i+n],far_kernels[n],root[i+n].what,gx,block,a);
++        out[n].gy=work.used;
++        const auto valid=[](auto...){return true;};
++        return far_spans(out[n],rows,valid,st.card,valid);
++    };
++    return put(0,st,1) && put(1,pk,2) && put(2,qu,maxk*kIdxHeads,1024) && put(3,sc,attn::kIGroups) &&
++           put(4,mg,maxk) && put(5,ga,maxk*kGatherGroups);
++}
++} // namespace vegajet::hy41::wide
+diff --git a/core/hy41_wide_step.hpp b/core/hy41_wide_step.hpp
+index 6bdf4e1..dfc9f82 100644
+--- a/core/hy41_wide_step.hpp
++++ b/core/hy41_wide_step.hpp
+@@ -5,6 +5,7 @@
+ #include "core/hy41_rows_patch.hpp"
+ #include "core/hy41_wide_dense.hpp"
+ #include "core/hy41_wide_attn.hpp"
++#include "core/hy41_wide_far.hpp"
+ #include "ops/kernels/vj_hy41_gu_s64_m12_abi.hpp"
+ #include "ops/kernels/vj_hy41_down_rt_m12_abi.hpp"
+ #include <array>
+@@ -25,7 +26,9 @@ constexpr uint64_t align(uint64_t n,uint64_t a=256) { return (n+a-1)&~(a-1); }
+ // Split row zero and status never move. Round once before the far region;
+ // the dedicated relay banks immediately follow it in either layout.
+ constexpr uint64_t far_at(bool dense) { return align(dense ? kSplitM12InboxBytes : kRowsInboxBytes,4096); }
+-constexpr uint64_t relay_at(bool dense) { return far_at(dense)+far::kInboxBytes; }
++constexpr uint64_t relay_at(bool dense,bool batch_far=false) {
++    return far_at(dense)+far::kInboxBytes+(batch_far ? kFarExtra : 0);
++}
+ constexpr uint64_t kRelayAt=relay_at(false);
+ constexpr uint64_t kDenseBytes=far_at(true)-far_at(false);
+ static_assert(kSplitM12InboxBytes-kRowsInboxBytes==465920 && kDenseBytes==466944);
+@@ -72,10 +75,11 @@ inline uint64_t delta(uint32_t m,uint32_t card,const Switches& on) {
+ 
+ inline bool native(const Launch& x) {
+     const std::string_view k=x.kernel;
+-    return dense_native(k) || attn_native(k) || k=="vj_hy41_rows_list_m12" || k.starts_with("vj_hy41_gu_s64_m12_") || k.starts_with("vj_hy41_down_rt_m12_");
++    return dense_native(k) || attn_native(k) || far_native(k) || k=="vj_hy41_rows_list_m12" || k.starts_with("vj_hy41_gu_s64_m12_") || k.starts_with("vj_hy41_down_rt_m12_");
+ }
+ template<class Need,class Peer> bool spans(const Launch& x,uint32_t m,Need need,unsigned card,Peer peer) {
+     if (!x.kernel || x.layer>=kLayers || m<=4 || m>kDr12MaxRows || card>kCards) return false;
++    if (far_native(x.kernel)) return far_spans(x,m,need,card,peer);
+     if (attn_native(x.kernel)) return std::string_view(x.kernel)==attn_kernels[1] ?
+         attn_spans<RmSpWideKA>(x,m,need,card) : attn_spans<RmWinWideKA>(x,m,need,card);
+     if (x.gy!=1) return false;
+@@ -155,7 +159,7 @@ static_assert(2*window(true,true)+2 < 2048-64 && window(false,true)+1 < 2048-64)
+ // then one head per tile. The local site-sync counter remains per tile.
+ struct Schedule {
+     std::array<ExchangeOrder,kPool> tags{};
+-    void build(uint32_t first,uint32_t tiles,bool site_major=false,bool attention=false) {
++    void build(uint32_t first,uint32_t tiles,bool site_major=false,bool attention=false,bool batch_far=far_enabled(true)) {
+         static_assert(kExchangesPerLayer==2 && kPool==4);
+         if (!tiles || tiles>kPool || !first || first>65535) throw std::invalid_argument("wide schedule");
+         for (unsigned i=0;i<2*kLayers;) {
+@@ -164,7 +168,15 @@ struct Schedule {
+             // With attention alone, FFN0 and the opening of layer 1
+             // stay together between cores; later MoE cuts split every pair.
+             unsigned end=i+1;
+-            if (!site_major) end=attention ? std::max(end,2u) : i ? std::min(i+2,2*kLayers) : 3;
++            if (!site_major) {
++                end=attention ? std::max(end,2u) : i ? std::min(i+2,2*kLayers) : 3;
++                // A batched far writer cuts before exchange 2*l. Keep the
++                // following MoE cut even if there is no common core.
++                if (batch_far && !attention) {
++                    if (!i) end=2;
++                    else if (!(i&1) || is_sparse((i+1)/2)) end=i+1;
++                }
++            }
+             for (unsigned d=0;d<tiles;++d) for (unsigned j=i;j<end;++j) {
+                 tags[d][j]=first;
+                 first=tag_after(first,1);
+@@ -180,7 +192,7 @@ struct Workspace {
+     std::array<Tile,kPool> tiles;
+     std::vector<RowLaunch> engram;
+     unsigned used=0;
+-    bool relay=false,dense=false,attention=false;
++    bool relay=false,dense=false,attention=false,batch_far=false;
+     unsigned walk=0;
+ };
+ 
+@@ -191,9 +203,39 @@ inline bool assemble(const Lists& ls,const RowsExperts& e,const Workspace& work,
+     const auto fail=[&](const char* msg){why=msg;return false;};
+     const auto sites=ls[0]->size();
+     std::array<size_t,kPool> at{};
+-    unsigned layer=1,relays=0,cores=0;
++    unsigned layer=1,relays=0,cores=0,far_layers=0;
+     for (size_t i=0;i<=sites;++i) {
+         const bool tail=i==sites;
++        if (work.batch_far && !tail && !std::strcmp((*ls[0])[i].kernel,"vj_hy41_far_store")) {
++            Launch packet[6];
++            if (!far_packets(work,i,far_at(work.dense),packet)) return fail("wide far arguments");
++            ++far_layers;
++            for (unsigned s=0;s<work.used;++s) {
++                const auto& t=work.tiles[s];
++                auto& j=at[s];
++                const auto from=j;
++                while (j<t.q.size() && t.q[j].site<i) {
++                    auto q=t.q[j];
++                    if (j==from) q.barrier=true;
++                    if (!emit(q)) return false;
++                    ++j;
++                }
++                // DIRECT=2 may have split the scan into several packets.
++                for (unsigned n=0;n<6;++n) {
++                    unsigned row=t.base;
++                    while (j<t.q.size() && t.q[j].site==i+n) {
++                        const auto& q=t.q[j++];
++                        if (q.x.layer!=packet[n].layer || q.row!=row || !q.rows) return fail("wide far tile boundary");
++                        row+=q.rows;
++                    }
++                    if (row!=t.base+t.n) return fail("missing wide far tile");
++                }
++            }
++            for (unsigned n=0;n<6;++n)
++                if (!emit(RowLaunch{packet[n],true,uint8_t(ls.size()),0,uint32_t(i+n)})) return false;
++            i+=5;
++            continue;
++        }
+         const bool dense=work.dense && !tail && dense_site((*ls[0])[i]);
+         const bool core=work.attention && !tail && is_lin_core((*ls[0])[i].kernel);
+         if (dense || core || (work.relay && !tail && !std::strcmp((*ls[0])[i].kernel,"vj_hy41_site4_send"))) {
+@@ -207,7 +249,7 @@ inline bool assemble(const Lists& ls,const RowsExperts& e,const Workspace& work,
+                     return fail("wide attention arguments");
+             } else if (dense) {
+                 if (!dense_packet(work,i,x)) return fail("wide dense arguments");
+-            } else if (!site_relay_plan(x,ls.size(),relays++&1,relay_at(work.dense)) || !rows_get(x,root))
++            } else if (!site_relay_plan(x,ls.size(),relays++&1,relay_at(work.dense,work.batch_far)) || !rows_get(x,root))
+                 return fail("wide relay arguments");
+             for (unsigned tile=0;tile<work.used;++tile) {
+                 const auto& t=work.tiles[tile];
+@@ -274,7 +316,7 @@ inline bool assemble(const Lists& ls,const RowsExperts& e,const Workspace& work,
+         for (unsigned j=0;j<3;++j) if (!emit(RowLaunch{moe[j],true,uint8_t(ls.size()),0,uint32_t(i+(j==2))})) return false;
+         ++layer; ++i;
+     }
+-    return (layer==kLayers && (!work.relay || relays==79) && (!work.attention || cores==kLayers)) ||
++    return (layer==kLayers && (!work.batch_far || far_layers==kSparseLayers) && (!work.relay || relays==79) && (!work.attention || cores==kLayers)) ||
+            fail("incomplete wide model");
+ }
+ 
+@@ -283,12 +325,13 @@ inline bool assemble(const Lists& ls,const RowsExperts& e,const Workspace& work,
+ // requires all peers to have entered it, hence retired E before E+2 writes.
+ inline bool merge(const Lists& ls,const std::vector<uint8_t>& bar,RowsOpts opts,
+                   const std::array<uint32_t,4>& counts,std::vector<RowLaunch>& out,
+-                  Workspace& work,std::string& why,bool relay=false,bool dense=false,bool attention=false) {
++                  Workspace& work,std::string& why,bool relay=false,bool dense=false,bool attention=false,bool batch_far=far_enabled(true)) {
+     const auto fail=[&](const char* msg){why=msg;return false;};
+     const uint32_t k=ls.size();
+     if (k<=4 || k>kDr12MaxRows || !opts.independent || opts.striped_raw || !opts.experts || !opts.split)
+         return fail("wide mode");
+     for (auto v:ls) if (!v || v->size()!=bar.size()) return fail("wide scalar list");
++    work.batch_far=batch_far;
+     work.relay=relay; work.dense=dense; work.attention=attention; work.walk=opts.walk ? opts.walk : 16;
+     if (attention && (!opts.attn || opts.kgate)) return fail("wide attention mode");
+     if (dense && (!opts.attn || !opts.dense || opts.kgate || !split_walk_rows_ok(work.walk)))
+@@ -617,6 +660,19 @@ public:
+                 if (x.bytes!=sizeof(RmCoreKA) || y.bytes!=sizeof(BesideKA)) return false;
+                 copy(offsetof(BesideKA,first),offsetof(BesideKA,first),8);
+                 copy(offsetof(BesideKA,pos),offsetof(BesideKA,pos),4);
++            } else if (far_native(name)) {
++                if (!work.batch_far || q.row || q.rows!=ls.size() || x.gy!=work.used) return false;
++                using namespace far;
++                for (unsigned s=0;s<work.used;++s) {
++                    const auto base=work.tiles[s].base;
++                    if (name==far_kernels[0]) copy(offsetof(WideStore,pos)+4*s,offsetof(StoreKA,pos),4,base);
++                    else if (name==far_kernels[1]) copy(offsetof(WidePack,tile)+s*sizeof(PackKA)+offsetof(PackKA,pos),offsetof(PackKA,pos),4,base);
++                    else if (name==far_kernels[3]) copy(offsetof(WideScan,tag)+4*s,offsetof(attn::IndexScanKA,tag),4,base);
++                    else if (name==far_kernels[4]) copy(offsetof(WideMerge,tag)+4*s,offsetof(attn::IndexMergeKA,tag),4,base);
++                    else return false;
++                }
++                if (name==far_kernels[3]) positions(offsetof(WideScan,own),offsetof(attn::IndexScanKA,own));
++                if (name==far_kernels[4]) positions(offsetof(WideMerge,own),offsetof(attn::IndexMergeKA,own));
+             } else if (name=="vj_hy41_far_store") {
+                 if (x.bytes!=sizeof(far::StoreKA)) return false;
+                 copy(offsetof(far::StoreKA,pos),offsetof(far::StoreKA,pos),4);
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index 169c9fd..84d4f89 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1570,6 +1570,12 @@ vj_hy41_stripe_scan_indep stream
+ vj_hy41_far_direct_indep stream
+ vj_hy41_far_merge_indep stream
+ vj_hy41_far_query stream
++vj_hy41_far_store_wide stream
++vj_hy41_far_pack_wide stream
++vj_hy41_far_query_wide stream
++vj_hy41_far_direct_wide stream
++vj_hy41_far_merge_wide stream
++vj_hy41_far_gather_wide stream
+ vj_hy41_out tiled
+ vj_hy41_head_screen4 stream
+ vj_hy41_head_screen8 stream
+diff --git a/ops/kernels/vj_hy41_far.hip b/ops/kernels/vj_hy41_far.hip
+index ea2f756..0ed87f9 100644
+--- a/ops/kernels/vj_hy41_far.hip
++++ b/ops/kernels/vj_hy41_far.hip
+@@ -11,8 +11,15 @@ DI _Float16 half_of(uint32_t u) { return __builtin_bit_cast(_Float16, uint16_t(u
+ DI uint32_t bits_of(float x) { return __builtin_bit_cast(uint16_t, _Float16(x)); }
+ }  // namespace
+ 
++#ifndef VJ_WIDE_STORE
+ // Wave w takes the value groups w, w + 4, w + 8 of the nine; its lanes the 64 values of a group.
++#ifdef VJ_WIDE_PACK
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_pack_wide(far::WidePack) {
++    const Args<far::WidePack> batch;
++    const auto& a = batch->tile[__builtin_amdgcn_workgroup_id_y()];
++#else
+ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_pack(far::PackKA a) {
++#endif
+     const uint32_t t = __builtin_amdgcn_workitem_id_x(), lane = t & 63u, w = __builtin_amdgcn_readfirstlane(t >> 6), g = __builtin_amdgcn_workgroup_id_x();
+     const uint32_t first = a.pos % kPool, lo = g ? 0u : first, end = first + a.rows - g * kPool, hi = end < kPool ? end : kPool, tile = ((a.pos - a.row) % kPool + a.row) / kPool + g;
+     if (g * kPool >= first + a.rows) return;
+@@ -61,6 +68,8 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_pack(far::PackK
+     }
+ }
+ 
++#endif
++#if !defined(VJ_WIDE_STORE) && !defined(VJ_WIDE_PACK)
+ // Each wave copies two of the 512 pools, 64 values a lane step.
+ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_gather(far::GatherKA a) {
+     const uint32_t t = __builtin_amdgcn_workitem_id_x(), lane = t & 63u, w = __builtin_amdgcn_readfirstlane(t >> 6), g = __builtin_amdgcn_workgroup_id_x();
+@@ -105,8 +114,27 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_gather(far::Gat
+     }
+ }
+ 
++#endif
++#ifndef VJ_WIDE_PACK
++#ifdef VJ_WIDE_STORE
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_store_wide(far::WideStore) {
++    const Args<far::WideStore> b;
++    const uint32_t s = __builtin_amdgcn_workgroup_id_y(), first = b->slot[s].first;
++    far::StoreKA tile{};
++    tile.pos=b->pos[s]; tile.rows=b->slot[s].k; tile.card=b->card; tile.nsync=kISync;
++    tile.k_norm=b->k_norm; tile.value=b->value; tile.gate=b->gate; tile.ape=b->ape; tile.c_norm=b->c_norm;
++    tile.raw=b->raw[s]; tile.keys=b->keys[s]; tile.screen=b->screen[s];
++    UN for (uint32_t r=0; r<4; ++r) {
++        tile.ik[r]=far::wide_at(b->ik,first+r);
++        tile.reset[r]=far::wide_at(b->sync,first+r);
++    }
++    const auto* a=&tile;
++    const auto pool_rope=[&](uint32_t r) { return far::wide_at(b->rope,first+r); };
++#else
+ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_store(far::StoreKA) {
+     const Args<far::StoreKA> a;
++    const auto pool_rope=[&](uint32_t r) { return a->pool_rope[r]; };
++#endif
+     __shared__ float ik[4][128], part[4][4], pk[128];
+     __shared__ _Float16 own[4][256];
+     const uint32_t t = __builtin_amdgcn_workitem_id_x(), lane = t & 63u, w = __builtin_amdgcn_readfirstlane(t >> 6), c = t & 127u, pos = a->pos, rows = a->rows;
+@@ -149,8 +177,9 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_store(far::Stor
+     float k = 0.f;
+     if (low) {
+         k = pk[t];
+-        if (t >= 64u) { const uint32_t b = t & ~1u; const G<const float> cs = gp<const float>(a->pool_rope[e]) + (b - 64u); k = t & 1u ? pk[b + 1u] * cs[0] + pk[b] * cs[1] : pk[b] * cs[0] - pk[b + 1u] * cs[1]; }
++        if (t >= 64u) { const uint32_t b = t & ~1u; const G<const float> cs = gp<const float>(pool_rope(e)) + (b - 64u); k = t & 1u ? pk[b + 1u] * cs[0] + pk[b] * cs[1] : pk[b] * cs[0] - pk[b + 1u] * cs[1]; }
+         gp<float>(a->keys)[uint64_t(key_row((pos + e) / kPool)) * kIdxDim + t] = k;
+     }
+     far_screen(a->screen + uint64_t(key_row((pos + e) / kPool)) * kScreenBytes, k, t, w, part, pk);
+ }
++#endif
+diff --git a/ops/kernels/vj_hy41_far_query.hip b/ops/kernels/vj_hy41_far_query.hip
+index 417db89..9eea894 100644
+--- a/ops/kernels/vj_hy41_far_query.hip
++++ b/ops/kernels/vj_hy41_far_query.hip
+@@ -6,18 +6,31 @@
+ using namespace vegajet::hy41;
+ using namespace vegajet::hy41::attn;
+ 
++#ifdef VJ_WIDE_QUERY
++extern "C" __global__ __launch_bounds__(1024, 1) void vj_hy41_far_query_wide(far::WideQuery) {
++    const Args<far::WideQuery> a;
++#else
+ extern "C" __global__ __launch_bounds__(1024, 1) void vj_hy41_far_query(far::QueryKA) {
+-    static_assert(kDim == 3072 && kQRank == 1024 && kIdxHeads == 16 && kIdxDim == 128 && kBins == 1024);
+     const Args<far::QueryKA> a;
++#endif
++    static_assert(kDim == 3072 && kQRank == 1024 && kIdxHeads == 16 && kIdxDim == 128 && kBins == 1024);
+     const uint32_t id = __builtin_amdgcn_workgroup_id_x(), h = id % kIdxHeads, m = id / kIdxHeads;
+     const uint32_t t = __builtin_amdgcn_workitem_id_x(), w = __builtin_amdgcn_readfirstlane(t >> 6), lane = t & 63;
+     const uint32_t at = lane * 16;
+-    const uint64_t tmp = a->row[m].tmp;
++#ifdef VJ_WIDE_QUERY
++    const auto& slot=a->slot[__builtin_amdgcn_workgroup_id_y()];
++    if (m>=slot.k) return;
++    const uint32_t r=slot.first+m;
++    const far::QueryRow input{far::wide_at(a->x,r),far::wide_at(a->qa,r),far::wide_at(a->rope,r),far::wide_at(a->tmp,r)};
++#else
++    const auto& input=a->row[m];
++#endif
++    const uint64_t tmp = input.tmp;
+     __shared__ float norm[1024], part[4][128], weight;
+     if (!w) {
+         float x[16], ss = 0;
+         UN for (int j = 0; j < 4; ++j) {
+-            f4 y = ld<f4>(a->row[m].qa + 4 * at + 16 * j);
++            f4 y = ld<f4>(input.qa + 4 * at + 16 * j);
+             UN for (int i = 0; i < 4; ++i) { x[j*4+i] = y[i]; ss = __builtin_fmaf(y[i], y[i], ss); }
+         }
+         const float inv = 1.f / __builtin_sqrtf(wave_sum(ss) * (1.f / kQRank) + kRmsEps);
+@@ -26,7 +39,7 @@ extern "C" __global__ __launch_bounds__(1024, 1) void vj_hy41_far_query(far::Que
+     __syncthreads();
+     if (!w) {
+         // vj_hy41_dense FP32, including its ascending XOR tree (not wave_sum).
+-        const auto x = gp<const float>(a->row[m].x), p = gp<const float>(a->proj) + h*kDim;
++        const auto x = gp<const float>(input.x), p = gp<const float>(a->proj) + h*kDim;
+         float s = 0;
+         #pragma unroll 8
+         for (uint32_t i = lane; i < kDim; i += 64) s += p[i] * x[i];
+@@ -50,7 +63,7 @@ extern "C" __global__ __launch_bounds__(1024, 1) void vj_hy41_far_query(far::Que
+     if (h < 2) gp<uint32_t>(tmp)[(h ? kXHist : kXQr)+t] = 0;
+     if (!w) {
+         const auto sum = [&](uint32_t i) { return (part[0][i]+part[1][i]) + (part[2][i]+part[3][i]); };
+-        const float q0 = sum(lane), x = sum(64+lane), q1 = rotated(x, vjlane::xr<1>(x), a->row[m].rope, lane);
++        const float q0 = sum(lane), x = sum(64+lane), q1 = rotated(x, vjlane::xr<1>(x), input.rope, lane);
+         const uint32_t off = kXQ + h*kIdxDim + lane;
+         gp<float>(tmp)[off] = q0; gp<float>(tmp)[off+64] = q1;
+         const float top = wave_max(fmaxf(fabsf(q0), fabsf(q1))), scale = top > 0 ? top / 127.f : 1.f;
+diff --git a/ops/kernels/vj_hy41_far_wide.hip b/ops/kernels/vj_hy41_far_wide.hip
+new file mode 100644
+index 0000000..2a07da8
+--- /dev/null
++++ b/ops/kernels/vj_hy41_far_wide.hip
+@@ -0,0 +1,119 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Build one symbol per module (-DVJ_WIDE_<operation>). Share the actual
++// arithmetic with the causal writers, fused query and independent readers.
++#include "ops/kernels/vj_hy41_far_wide_abi.hpp"
++#if defined(VJ_WIDE_STORE) || defined(VJ_WIDE_PACK)
++#include "ops/kernels/vj_hy41_far.hip"
++#elif defined(VJ_WIDE_QUERY)
++#include "ops/kernels/vj_hy41_far_query.hip"
++#elif defined(VJ_WIDE_GATHER) || defined(VJ_WIDE_MERGE) || defined(VJ_WIDE_DIRECT)
++#include "ops/kernels/vj_hy41_indep_far.hip"
++#else
++#error Select one VJ_WIDE operation
++#endif
++
++#ifdef VJ_WIDE_DIRECT
++// One causal slot per y. Share each historical key across all live queries.
++// Scan the union in candidate order: the mirrored start can advance by one
++// at a pool crossing; the striped tail always begins at kMirroredPools.
++// Long rows also score exactly (no approximate pruning or grid rendezvous).
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_direct_wide(far::WideScan) {
++    const Args<far::WideScan> a;
++    const uint32_t s=__builtin_amdgcn_workgroup_id_y(), id=__builtin_amdgcn_workgroup_id_x();
++    const uint32_t t=__builtin_amdgcn_workitem_id_x(), h=t>>4, lane=t&15;
++    const uint32_t first=a->slot[s].first, rows=a->slot[s].k, card=a->card;
++    const auto part=[&](uint32_t m){return scan_part(a->own[m],card);};
++    const auto lo=part(first), hi=part(first+rows-1);
++    const uint32_t n=hi.n+hi.t0-lo.t0, mirror=hi.n0+hi.t0-lo.t0;
++    const auto tile=[&](uint32_t i){return i<mirror ? lo.t0+i : hi.t1+i-mirror;};
++    const auto emit=[&](uint32_t m,uint32_t j,uint32_t score,uint32_t pool){
++        const u4 v={score,pool,0,cell_check(score,pool,0,a->tag[s])};
++        gp<u4>(far::wide_at(a->list,m))[j]=v;
++        const uint64_t off=uint64_t(m)*far::kWideBoxStep+j*16;
++        send_cell(v,a->tx[0]+off,a->tx[1]+off);
++    };
++    __shared__ union {
++        struct { f4 keys[16][33]; float dot[16][16]; } work;
++        struct { uint32_t score[2048], hist[256]; } pick;
++    } lds;
++    auto& w=lds.work;
++    #pragma unroll 1
++    for (uint32_t base=id*16;base<n;base+=kIGroups*16) {
++        UN for (uint32_t j=0;j<16;j+=8) {
++            const uint32_t b=(t>>5)+j;
++            if (base+b<n) w.keys[b][t&31]=ld<f4>(a->keys[s]+tile(base+b)*512ull+(t&31)*16);
++        }
++        __syncthreads();
++        #pragma unroll 1
++        for (uint32_t m=first;m<first+rows;++m) {
++            const auto p=part(m);
++            const uint32_t i=base+lane-(p.t0-lo.t0);
++            const uint64_t tmp=far::wide_at(a->tmp,m);
++            float dot=0;
++            if (i<p.n) {
++                #pragma unroll 1
++                for (uint32_t d=0;d<32;d+=2) {
++                    f4 q[2], k[2];
++                    UN for (int j=0;j<2;++j) {
++                        q[j]=ld<f4>(tmp+kXQ*4ull+h*512+(d+j)*16);
++                        k[j]=w.keys[lane][d+j];
++                    }
++                    UN for (int j=0;j<8;++j) dot=__builtin_fmaf(k[j/4][j&3],q[j/4][j&3],dot);
++                }
++            }
++            w.dot[h][lane]=dot;
++            __syncthreads();
++            if (t<16 && i<p.n) {
++                const f16v wt=sc<f16v>(tmp+(kXP+kPW)*4ull);
++                float v[4]={};
++                UN for (int g=0;g<4;++g) UN for (int j=0;j<4;++j)
++                    v[g]=__builtin_fmaf(fmaxf(w.dot[4*g+j][lane],0.f),wt[4*g+j],v[g]);
++                const uint32_t u=order_bits((v[0]+v[1])+(v[2]+v[3]));
++                if (p.n<=kPick) emit(m,i,u,p.t0+i);
++                else gp<uint32_t>(tmp)[kXHead+i]=u;
++            }
++            __syncthreads();
++        }
++    }
++    if (lo.n<=kPick || hi.n<=kPick) {
++        for (uint32_t m=first;m<first+rows;++m) {
++            const uint32_t j=part(m).n+id*256+t;
++            if (j<kPick) emit(m,j,0,kNoPool);
++        }
++        if (lo.n<=kPick && hi.n<=kPick) return;
++    }
++    // A single last-arrival ticket per slot. Every other group retires;
++    // no waiting for a group which might not yet be resident.
++    __shared__ uint32_t ticket;
++    if (!t) ticket=__atomic_fetch_add(gp<uint32_t>(far::wide_at(a->sync,first))+2*kSyncStep,1u,__ATOMIC_ACQ_REL);
++    __syncthreads();
++    if (__builtin_amdgcn_readfirstlane(ticket)!=kIGroups-1) return;
++    __atomic_thread_fence(__ATOMIC_ACQUIRE);
++    #pragma unroll 1
++    for (uint32_t m=first;m<first+rows;++m) {
++        const auto p=part(m);
++        if (p.n<=kPick) continue;
++        const auto src=gp<const uint32_t>(far::wide_at(a->tmp,m))+kXHead;
++        auto& pick=lds.pick;
++        for (uint32_t i=t;i<p.n && i<2048;i+=256) pick.score[i]=src[i];
++        __syncthreads();
++        const auto score=[&](uint32_t i){return i<2048 ? pick.score[i] : src[i];};
++        uint32_t need,equal;
++        const uint32_t cut=rank511(score,p.n,t,pick.hist,need,equal);
++        uint32_t put=0,ties=0;
++        #pragma unroll 1
++        for (uint32_t b=0;b<p.n;b+=256) {
++            const uint32_t i=b+t, u=i<p.n ? score(i) : 0;
++            uint32_t nt=0,np;
++            const bool eq=i<p.n && u==cut;
++            const uint32_t before=equal==need ? 0 : prefix(eq,t,nt);
++            const bool on=i<p.n && (u>cut || (eq && ties+before<need));
++            const uint32_t j=put+prefix(on,t,np);
++            if (on) emit(m,j,u,pool_at(tile(i+p.t0-lo.t0),card));
++            put+=np; ties+=nt;
++        }
++        if (!t && put!=kPick) gp<uint32_t>(far::wide_at(a->sync,m))[kIStatus]=100;
++        __syncthreads();
++    }
++}
++#endif
+diff --git a/ops/kernels/vj_hy41_far_wide_abi.hpp b/ops/kernels/vj_hy41_far_wide_abi.hpp
+new file mode 100644
+index 0000000..c740902
+--- /dev/null
++++ b/ops/kernels/vj_hy41_far_wide_abi.hpp
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Grid y selects a private causal tile. first indexes RowAlloc, not the KV
++// home or a position. The x grid is padded only to the largest live k.
++#pragma once
++#include "core/hy41_far.hpp"
++namespace vegajet::hy41::far {
++struct WideSlot { uint16_t first, k; };
++struct WideRows {
++    uint64_t base;
++    uint32_t step, pad;
++};
++template<class R> HY41_HD inline uint64_t wide_at(const R& r, uint32_t m) { return r.base + uint64_t(m)*r.step; }
++struct WideStore {
++    WideSlot slot[4];
++    uint32_t pos[4], card, pad;
++    uint64_t k_norm, value, gate, ape, c_norm, raw[4], keys[4], screen[4];
++    WideRows ik, rope, sync;
++};
++struct WidePack {
++    WideSlot slot[4];
++    PackKA tile[4];
++};
++struct WideQuery {
++    WideSlot slot[4];
++    uint64_t proj, norm, qb;
++    WideRows x, qa, rope, tmp;
++};
++struct WideScan {
++    WideSlot slot[4];
++    uint32_t own[12], tag[4], card, pad;
++    uint64_t keys[4], tx[2]; // pass row 0, selected half, sender = card
++    WideRows tmp, sync, list;
++};
++struct WideMerge {
++    WideSlot slot[4];
++    uint32_t own[12], tag[4], card, pad;
++    uint64_t rx[2], status;
++    WideRows list, sel;
++};
++struct WideGather {
++    WideSlot slot[4];
++    uint64_t home[4], packed[4];
++    WideRows sel, region;
++    uint32_t format, pools;
++};
++// Same two banks and three sender positions as far::box, but indexed by
++// absolute pass row, never by the (repeated) row within a slot.
++constexpr uint32_t kWideBoxStep = 2*kCards*((attn::kPick*sizeof(Cell)+255u)&~255u);
++static_assert(sizeof(WideStore)==224 && sizeof(WidePack)==144 && sizeof(WideQuery)==104 &&
++              sizeof(WideScan)==184 && sizeof(WideMerge)==144 && sizeof(WideGather)==120);
++} // namespace vegajet::hy41::far
+diff --git a/ops/kernels/vj_hy41_indep_far.hip b/ops/kernels/vj_hy41_indep_far.hip
+index 2d373f4..43b2ceb 100644
+--- a/ops/kernels/vj_hy41_indep_far.hip
++++ b/ops/kernels/vj_hy41_indep_far.hip
+@@ -6,12 +6,14 @@
+ #include "ops/kernels/vj_hy41_far_screen.hiph"
+ using namespace vegajet::hy41;
+ using namespace vegajet::hy41::attn;
++#if !defined(VJ_WIDE_MERGE) && !defined(VJ_WIDE_DIRECT)
+ namespace {
+ typedef uint32_t w2 __attribute__((ext_vector_type(2), aligned(4)));
+ DI _Float16 half_of(uint32_t u) { return __builtin_bit_cast(_Float16, uint16_t(u)); }
+ DI uint32_t bits_of(float x) { return __builtin_bit_cast(uint16_t, _Float16(x)); }
+ }  // namespace
+ 
++#ifndef VJ_WIDE_GATHER
+ // Wave w takes the value groups w, w + 4, w + 8 of the nine; its lanes the 64 values of a group.
+ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_pack_indep(far::PackIndepKA) {
+     const Args<far::PackIndepKA> batch;
+@@ -65,12 +67,24 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_pack_indep(far:
+     }
+ }
+ 
++#endif
+ // Each wave copies two of the 512 pools, 64 values a lane step.
++#ifdef VJ_WIDE_GATHER
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_gather_wide(far::WideGather) {
++    const Args<far::WideGather> batch;
++    const uint32_t s=__builtin_amdgcn_workgroup_id_y(), id=__builtin_amdgcn_workgroup_id_x();
++    const uint32_t r=id/far::kGatherGroups, g=id%far::kGatherGroups;
++    if (r>=batch->slot[s].k) return;
++    const uint32_t m=batch->slot[s].first+r;
++    const far::GatherKA a{batch->home[s],batch->packed[s],far::wide_at(batch->sel,m),far::wide_at(batch->region,m),batch->format,batch->pools};
++    const uint32_t t=__builtin_amdgcn_workitem_id_x(), lane=t&63, w=__builtin_amdgcn_readfirstlane(t>>6);
++#else
+ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_gather_indep(far::GatherIndepKA) {
+     const Args<far::GatherIndepKA> batch;
+     const uint32_t m = __builtin_amdgcn_workgroup_id_y();
+     const far::GatherKA a{batch->home[m], batch->packed[m], batch->sel[m], batch->region[m], batch->format, batch->pools};
+     const uint32_t t = __builtin_amdgcn_workitem_id_x(), lane = t & 63u, w = __builtin_amdgcn_readfirstlane(t >> 6), g = __builtin_amdgcn_workgroup_id_x();
++#endif
+     #pragma unroll 1
+     for (uint32_t i = g * 8u + w * 2u, e = 0; e < 2u; e++) {
+         const uint32_t pool = sc<uint32_t>(a.sel + (i + e) * 4ull);
+@@ -109,6 +123,7 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_gather_indep(fa
+     }
+ }
+ 
++#ifndef VJ_WIDE_GATHER
+ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_store_indep(far::StoreIndepKA) {
+     const Args<far::StoreIndepKA> a;
+     const uint32_t m = __builtin_amdgcn_workgroup_id_x(), t = __builtin_amdgcn_workitem_id_x();
+@@ -162,6 +177,9 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_store_indep(far
+     far_screen(a->screen[m] + tile * kScreenBytes, k, t, w, part, pk);
+ }
+ 
++#endif
++#endif
++#ifndef VJ_WIDE_GATHER
+ namespace {
+ // Inclusive DPP scan in each 16-lane row. Only the row totals cross LDS.
+ DI uint32_t prefix(uint32_t x, uint32_t t, uint32_t& total) {
+@@ -215,9 +233,22 @@ template<class Get> DI uint32_t rank511(Get get, uint32_t n, uint32_t t, uint32_
+ }
+ } // namespace
+ 
++#ifndef VJ_WIDE_DIRECT
++#ifdef VJ_WIDE_MERGE
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_merge_wide(far::WideMerge) {
++    const Args<far::WideMerge> batch;
++    const uint32_t s=__builtin_amdgcn_workgroup_id_y(), r=__builtin_amdgcn_workgroup_id_x();
++    if (r>=batch->slot[s].k) return;
++    const uint32_t row=batch->slot[s].first+r, m=0, t=__builtin_amdgcn_workitem_id_x();
++    const uint64_t off=uint64_t(row)*far::kWideBoxStep;
++    const far::MergeIndepKA tile{far::wide_at(batch->list,row),{batch->rx[0]+off,batch->rx[1]+off},
++        far::wide_at(batch->sel,row),batch->status,0,0,0,{batch->own[row]},batch->tag[s],batch->card,1};
++    const auto* a=&tile;
++#else
+ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_merge_indep(far::MergeIndepKA) {
+     const Args<far::MergeIndepKA> a;
+     const uint32_t m = __builtin_amdgcn_workgroup_id_x(), t = __builtin_amdgcn_workitem_id_x();
++#endif
+     constexpr uint32_t all = 512 * kCards;
+     __shared__ uint32_t scores[all], hist[256], late;
+     if (!t) late = 0;
+@@ -227,7 +258,9 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_merge_indep(far
+     uint64_t from[6]; u4 v[6];
+     UN for (uint32_t b = 0; b < 6; ++b) {
+         const uint32_t c = b / 2, j = (b & 1) * 256 + t;
+-        const uint64_t base = c == a->card ? far::indep_at(a->list, a->list_step, m) : far::indep_at(a->rx[c - (c > a->card)], a->rx_step, m);
++        // Select scalars, not a dynamically indexed private array in WideMerge.
++        const uint64_t peer = (c - (c > a->card)) ? a->rx[1] : a->rx[0];
++        const uint64_t base = c == a->card ? far::indep_at(a->list, a->list_step, m) : far::indep_at(peer, a->rx_step, m);
+         from[b] = base + (j < kPick ? j : 0) * 16ull;
+     }
+     for (;;) {
+@@ -280,6 +313,8 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_merge_indep(far
+     }
+ }
+ 
++#endif
++#if !defined(VJ_WIDE_DIRECT) && !defined(VJ_WIDE_MERGE)
+ namespace {
+ // scan_part gives a card at most ceil(262144/3) candidates. scan_share
+ // distributes their 256-tile batches across 60 groups (six batches max).
+@@ -591,3 +626,5 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_stripe_scan_indep(f
+         if (put != (total < kPick ? total : kPick)) gp<uint32_t>(sync)[kIStatus] = 100;
+     }
+ }
++#endif
++#endif
+diff --git a/tests/test_hy41_wide_far.cpp b/tests/test_hy41_wide_far.cpp
+new file mode 100644
+index 0000000..d9962be
+--- /dev/null
++++ b/tests/test_hy41_wide_far.cpp
+@@ -0,0 +1,237 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// CPU only: clang++ -x c++ -std=c++20 -O2 -ffp-contract=off -DHY41_EMU
++// -Itests/hy41_hip_emu -I. -fsanitize=address,undefined -pthread
++#include <algorithm>
++#include <array>
++#include <cassert>
++#include <random>
++#include "core/hy41_indep_far.hpp"
++#include "ops/kernels/vj_hy41_far_wide_abi.hpp"
++#include "ops/kernels/vj_hy41_stripe_index.hip"
++#include "ops/kernels/vj_hy41_far.hip"
++#include "ops/kernels/vj_hy41_far_query.hip"
++namespace ref {
++#include "ops/kernels/vj_hy41_indep_far.hip"
++}
++// Exercise the real entries (one compilation unit per module on device).
++namespace store {
++#define VJ_WIDE_STORE
++#include "ops/kernels/vj_hy41_far_wide.hip"
++#undef VJ_WIDE_STORE
++}
++namespace pack {
++#define VJ_WIDE_PACK
++#include "ops/kernels/vj_hy41_far_wide.hip"
++#undef VJ_WIDE_PACK
++}
++namespace query {
++#define VJ_WIDE_QUERY
++#include "ops/kernels/vj_hy41_far_wide.hip"
++#undef VJ_WIDE_QUERY
++}
++namespace direct {
++#define VJ_WIDE_DIRECT
++#include "ops/kernels/vj_hy41_far_wide.hip"
++#undef VJ_WIDE_DIRECT
++}
++namespace merge {
++#define VJ_WIDE_MERGE
++#include "ops/kernels/vj_hy41_far_wide.hip"
++#undef VJ_WIDE_MERGE
++}
++namespace gather {
++#define VJ_WIDE_GATHER
++#include "ops/kernels/vj_hy41_far_wide.hip"
++#undef VJ_WIDE_GATHER
++}
++#undef DI
++#undef UN
++
++namespace {
++using namespace vegajet::hy41;
++using namespace vegajet::hy41::attn;
++using std::vector;
++using Shape=std::array<unsigned,4>;
++using U=uint32_t;
++constexpr U list_step=8192, sel_step=2064, sync_step=kISync*4;
++constexpr U limit=483328, tmp_step=4*scan_tmp(key_row(limit/4)+1);
++static_assert(tmp_step%64==0);
++// Reserve the full addressing range without committing unwritten KV pages.
++struct Memory {
++    size_t n; uint64_t va;
++    explicit Memory(size_t bytes):n(bytes),va(uint64_t(mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_ANONYMOUS|MAP_PRIVATE|MAP_NORESERVE,-1,0))) { assert(va!=UINT64_MAX); }
++    ~Memory(){munmap((void*)va,n);}
++    Memory(const Memory&)=delete;
++    far::WideRows rows(U step) const {return {va,step,0};}
++    U* at(size_t off=0) const {assert(off<n); return (U*)(va+off);}
++    void fill(int b) const {std::memset(at(),b,n);}
++    void same(const Memory& b) const {assert(n==b.n && !std::memcmp(at(),b.at(),n));}
++};
++// All wide grids must also make progress in reverse order with only one
++// resident workgroup. Only the *old* stripe scan needs concurrent groups.
++template<class F,class A> void run(F fn,A a,U gx,U gy=1,U block=256,bool concurrent=false) {
++    aemu::Kernel f=[fn]{ A args; std::memcpy(&args,aemu::g.args,sizeof args); fn(args); };
++    if (concurrent) {
++        size_t n=sizeof a;
++        void* cfg[]={HIP_LAUNCH_PARAM_BUFFER_POINTER,&a,HIP_LAUNCH_PARAM_BUFFER_SIZE,&n,HIP_LAUNCH_PARAM_END};
++        assert(!hipModuleLaunchKernel(&f,gx,gy,1,block,1,1,0,0,nullptr,cfg));
++    } else for (U y=gy;y--;) {
++        aemu::g_row=y;
++        for (U x=gx;x--;) aemu::group(f,x,block,&a,sizeof a);
++    }
++    aemu::g_row=0;
++}
++std::mt19937 rng(914);
++float sample(){return (int(rng()%2049)-1024)*0.0009765625f;}
++void random_f32(const Memory& m) { for (size_t j=0;j<m.n/4;++j) ((float*)m.va)[j]=sample(); }
++struct Home {
++    Memory stage{far::kStageBytes}, home{far::kRegionBytes}, raw{kRawRing*512}, keys{(key_row(limit/4)+1)*512ull},
++           screen{(key_row(limit/4)+1)*kScreenBytes}, packed{far::packed_bytes(limit,far::kFar8)};
++};
++void test(Shape counts,Shape starts,U card,U format) {
++    U slots=0,rows=0,maxk=0;
++    far::WideStore st{}; far::WidePack pk{}; far::WideQuery qu{}; far::WideScan sc{}; far::WideMerge mg{}; far::WideGather ga{};
++    for (U n:counts) if (n) {
++        const U s=slots++;
++        st.slot[s]=pk.slot[s]=qu.slot[s]=sc.slot[s]=mg.slot[s]=ga.slot[s]={uint16_t(rows),uint16_t(n)};
++        rows+=n; maxk=std::max(n,maxk);
++    }
++    Home h[4];
++    Memory norm(512),value(65536),gate(65536),ape(2048),cn(512),ik(rows*512),rope(rows*256),
++        proj(kIdxHeads*kDim*4),qn(kQRank*4),qb(kIdxHeads*kIdxDim*q8_stride(kQRank)),x(rows*kDim*4),qa(rows*kQRank*4);
++    for (auto v:{&norm,&value,&gate,&ape,&cn,&ik,&rope,&proj,&qn,&x,&qa}) random_f32(*v);
++    for (size_t j=0;j<qb.n;++j) ((uint8_t*)qb.va)[j]=rng();
++    for (size_t j=0;j<qb.n;j+=q8_stride(kQRank)) for (U d=0;d<kQRank/32;++d)
++        ((_Float16*)(qb.va+j+kQRank))[d]=_Float16(sample()*.01f);
++    Memory sync(rows*sync_step),tmp(rows*tmp_step),want(rows*tmp_step),list(rows*list_step),ref_list(rows*list_step),
++        tx0(rows*far::kWideBoxStep),tx1(tx0.n),ref0(tx0.n),ref1(tx0.n),sel(rows*sel_step),ref_sel(sel.n),
++        region(rows*far::kRegionBytes),ref_region(region.n);
++    for (auto v:{&sync,&tmp,&want,&list,&ref_list,&tx0,&tx1,&ref0,&ref1,&sel,&ref_sel,&region,&ref_region}) v->fill(0xa5);
++    st.ik=ik.rows(512); st.rope=rope.rows(256); st.sync=sc.sync=sync.rows(sync_step);
++    st.k_norm=norm.va; st.value=value.va; st.gate=gate.va; st.ape=ape.va; st.c_norm=cn.va;
++    qu.proj=proj.va; qu.norm=qn.va; qu.qb=qb.va; qu.x=x.rows(kDim*4); qu.qa=qa.rows(kQRank*4); qu.rope=st.rope;
++    sc.tmp=qu.tmp=tmp.rows(tmp_step); sc.list=mg.list=list.rows(list_step); mg.sel=ga.sel=sel.rows(sel_step);
++    mg.card=sc.card=st.card=card; mg.rx[0]=sc.tx[0]=tx0.va; mg.rx[1]=sc.tx[1]=tx1.va;
++    U status=0; mg.status=uint64_t(&status); ga.region=region.rows(far::kRegionBytes); ga.pools=far::pools(limit); ga.format=format;
++    // Capture scalar results, then restore every input byte before batching.
++    std::array<vector<U>,4> raw,key,screen,packed;
++    for (U s=0;s<slots;++s) {
++        auto& b=h[s]; const U pos=starts[s], n=counts[s], first=st.slot[s].first;
++        st.pos[s]=pos; st.keys[s]=sc.keys[s]=b.keys.va; st.screen[s]=b.screen.va; st.raw[s]=b.raw.va;
++        sc.tag[s]=mg.tag[s]=s ? 100+s : 65535;
++        ga.home[s]=b.home.va; ga.packed[s]=b.packed.va;
++        pk.tile[s]={b.stage.va,b.packed.va,pos,n,format,0};
++        for (auto v:{&b.stage,&b.home,&b.raw}) for (size_t j=0;j<v->n/2;++j) ((_Float16*)v->va)[j]=_Float16(sample());
++        far::StoreKA u{{},{},{},norm.va,value.va,gate.va,ape.va,cn.va,b.raw.va,b.keys.va,b.screen.va,pos,n,card,kISync};
++        far::QueryKA q{proj.va,qn.va,qb.va,{}};
++        for (U j=0;j<n;++j) {
++            const U m=first+j;
++            u.ik[j]=far::wide_at(st.ik,m); u.pool_rope[j]=far::wide_at(st.rope,m); u.reset[j]=far::wide_at(st.sync,m);
++            q.row[j]={far::wide_at(qu.x,m),far::wide_at(qu.qa,m),u.pool_rope[j],want.va+m*tmp_step};
++            sc.own[m]=mg.own[m]=(pos+j)/kPool;
++        }
++        const auto capture=[](vector<U>& v,U* p,size_t bytes){v.assign(p,p+bytes/4);};
++        const U tile=key_row(pos/kPool), rec=far::record(format), off=(pos/kPool-far::kFirstPool)*rec;
++        vector<U> initial; capture(initial,b.raw.at(),b.raw.n);
++        run(vj_hy41_far_store,u,1);
++        capture(raw[s],b.raw.at(),b.raw.n); std::memcpy(b.raw.at(),initial.data(),b.raw.n);
++        capture(key[s],b.keys.at(tile*512),512); std::memset(b.keys.at(tile*512),0,512);
++        capture(screen[s],b.screen.at(tile*kScreenBytes),kScreenBytes); std::memset(b.screen.at(tile*kScreenBytes),0,kScreenBytes);
++        std::memset(b.packed.at(off),0x33,2*rec);
++        run(vj_hy41_far_pack,pk.tile[s],2);
++        capture(packed[s],b.packed.at(off),2*rec); std::memset(b.packed.at(off),0x33,2*rec);
++        run(vj_hy41_far_query,q,n*kIdxHeads,1,1024);
++    }
++    sync.fill(0xa5);
++    run(store::vj_hy41_far_store_wide,st,1,slots);
++    run(pack::vj_hy41_far_pack_wide,pk,2,slots);
++    run(query::vj_hy41_far_query_wide,qu,kIdxHeads*maxk,slots,1024);
++    tmp.same(want);
++    for (U j=0;j<sync.n/4;++j) assert(!sync.at()[j]);
++    Memory ref_sync(sync.n);
++    for (U s=0;s<slots;++s) {
++        auto& b=h[s]; const U pos=starts[s], tile=key_row(pos/4), off=(pos/kPool-far::kFirstPool)*far::record(format);
++        const auto eq=[](const vector<U>& v,U* p){assert(!std::memcmp(v.data(),p,v.size()*4));};
++        eq(raw[s],b.raw.at()); eq(key[s],b.keys.at(tile*512)); eq(screen[s],b.screen.at(tile*kScreenBytes)); eq(packed[s],b.packed.at(off));
++        const U m=sc.slot[s].first,n=counts[s];
++        far::ScanIndepKA a{};
++        a.tmp=want.va+m*tmp_step; a.sync=ref_sync.va+m*sync_step; a.list=ref_list.va+m*list_step;
++        a.tx[0]=ref0.va+m*far::kWideBoxStep; a.tx[1]=ref1.va+m*far::kWideBoxStep;
++        a.tmp_step=tmp_step; a.sync_step=sync_step; a.list_step=list_step; a.tx_step=far::kWideBoxStep;
++        a.card=card; a.tag=sc.tag[s]; a.rows=n; a.norm_max=16;
++        const bool deep=!far::direct_depth(sc.own[m+n-1]);
++        // Exactly representable int8 keys with exact screen records. Include
++        // zero-score ties as well as a nontrivial tail on the striped card.
++        for (U j=0;j<n;++j) {
++            a.own[j]=sc.own[m+j]; a.keys[j]=b.keys.va; a.screen[j]=b.screen.va;
++            const auto part=scan_part(a.own[j],card);
++            for (U i=0;i<part.n;++i) {
++                const U at=i<part.n0 ? part.t0+i : part.t1+i-part.n0;
++                if (at==tile && far::holds_key(pos,card)) continue; // keep the newly closed pool
++                auto* keyp=(float*)b.keys.at(at*512); auto* screenp=b.screen.at(at*kScreenBytes);
++                float sum=0;
++                for (U d=0;d<128;++d) {
++                    const int8_t v=int(rng()%255)-127;
++                    ((int8_t*)screenp)[d]=v; keyp[d]=v/128.f; sum+=keyp[d]*keyp[d];
++                }
++                auto* f=(float*)(screenp+32); f[0]=1.f/128; f[1]=0; f[2]=std::sqrt(sum)*1.00001f; f[3]=0;
++            }
++        }
++        if (deep) run(ref::vj_hy41_stripe_scan_indep,a,kIGroups,n,256,true);
++        else if (s&1) run(ref::vj_hy41_far_direct_indep,a,kIGroups,n);
++        else {
++            DirectScanKA d{b.keys.va,a.sync,{},n,a.tag,card,0};
++            for (U j=0;j<n;++j) {
++                const auto p=scan_part(a.own[j],card);
++                d.row[j]={a.tmp+j*tmp_step,a.list+j*list_step,{a.tx[0]+j*a.tx_step,a.tx[1]+j*a.tx_step},p.t0,p.n};
++            }
++            run(vj_hy41_far_direct,d,kIGroups,1,256,true);
++        }
++        for (U j=0;j<n;++j) assert(!ref_sync.at((m+j)*sync_step)[kIStatus]);
++    }
++    run(direct::vj_hy41_far_direct_wide,sc,kIGroups,slots);
++    list.same(ref_list); tx0.same(ref0); tx1.same(ref1);
++    // Supply valid, different candidates from the two peers. Comparisons
++    // cover sender order, tie breaks, the own pool, padding and draft room.
++    for (U s=0;s<slots;++s) {
++        const U m=mg.slot[s].first,n=counts[s];
++        far::MergeIndepKA a{list.va+m*list_step,{tx0.va+m*far::kWideBoxStep,tx1.va+m*far::kWideBoxStep},
++            ref_sel.va+m*sel_step,mg.status,list_step,far::kWideBoxStep,sel_step,{},mg.tag[s],card,n};
++        for (U j=0;j<n;++j) {
++            a.own[j]=mg.own[m+j];
++            for (U z=0;z<2;++z) {
++                const U c=z+(z>=card); const auto p=scan_part(a.own[j],c);
++                for (U i=0;i<kPick;++i) {
++                    const U score=i<p.n ? 0x80000000u+(i%11) : 0;
++                    const U pool=i<p.n ? p.t0+i : kNoPool;
++                    ((u4*)(a.rx[z]+j*far::kWideBoxStep))[i]={score,pool,0,cell_check(score,pool,0,a.tag)};
++                }
++            }
++        }
++        if (s&1) run(ref::vj_hy41_far_merge_indep,a,n);
++        else for (U j=0;j<n;++j) run(vj_hy41_far_merge,IndexMergeKA{a.list+j*list_step,
++            {a.rx[0]+j*a.rx_step,a.rx[1]+j*a.rx_step},a.sel+j*sel_step,0,a.status,a.own[j],card,a.tag,0},1);
++        for (U j=0;j<n;++j) run(vj_hy41_far_gather,far::GatherKA{ga.home[s],ga.packed[s],ref_sel.va+(m+j)*sel_step,
++            ref_region.va+(m+j)*far::kRegionBytes,format,ga.pools},far::kGatherGroups);
++    }
++    run(merge::vj_hy41_far_merge_wide,mg,maxk,slots);
++    assert(!status); sel.same(ref_sel);
++    run(gather::vj_hy41_far_gather_wide,ga,maxk*far::kGatherGroups,slots);
++    region.same(ref_region);
++    printf("PASS 0 ULP: rank=%u shape=%u%u%u%u pos=%u/%u/%u/%u format=%u\n",card,counts[0],counts[1],counts[2],counts[3],starts[0],starts[1],starts[2],starts[3],format);
++    fflush(stdout);
++}
++}
++int main() {
++    test({4,4},{4096,6143},0,far::kFar5);
++    test({4,3},{8193,36862},1,far::kFar6);
++    test({4,1},{65530,483199},2,far::kFar8);
++    test({3,2,4},{65535,65540,8194},0,far::kFar5);
++    test({2,2,2,2},{2048,6141,483100,4099},1,far::kFar6);
++    test({4,4,4},{190463,65536,483101},0,far::kFar5);
++    // Cover every logical row in the two regression intervals, including
++    // the 16-bit rollover. Each lane still has its own cache and query.
++    test({4,4,3},{65530,65534,65538},2,far::kFar5);
++    for (U p=483100;p<483200;p+=12)
++        test({4,4,4},{p,p+4,p+8},((p-483100)/12)%3,far::kFar5);
++}
+diff --git a/tests/test_hy41_wide_step.cpp b/tests/test_hy41_wide_step.cpp
+index f9cdb1c..bcc2f5a 100644
+--- a/tests/test_hy41_wide_step.cpp
++++ b/tests/test_hy41_wide_step.cpp
+@@ -241,7 +241,7 @@ static void mailboxes(const std::vector<RowLaunch>& out,unsigned c,const uint64_
+                 for (unsigned j=0;j<2;++j) {
+                     auto p=other(j);
+                     auto box=[&](unsigned from,unsigned to) {
+-                        return peer[to]+far_at+far::kInboxBytes+(2*(from-(from>to))+(relays&1))*12*cell_row;
++                        return peer[to]+far_at+far::kInboxBytes+(wide::far_enabled(true)?wide::kFarExtra:0)+(2*(from-(from>to))+(relays&1))*12*cell_row;
+                     };
+                     assert(a.tx[p]==box(c,p) && a.rx[p]==box(p,c));
+                 }
+@@ -293,6 +293,24 @@ static void mailboxes(const std::vector<RowLaunch>& out,unsigned c,const uint64_
+                 for (unsigned j=0;j<2;++j) assert(a.rx[j]==peer[c]+split_r_box(splits+depths,other(j))+r*kSplitRowArea);
+             }
+             ++splits; split=0;
++        } else if (n==wide::far_kernels[3] || n==wide::far_kernels[4]) {
++            const bool tx=n==wide::far_kernels[3];
++            assert(q.barrier && !q.row && x.gy==depths && bool(scan)!=tx);
++            auto boxes=[&](const auto& a,const auto& addr) {
++                assert(a.card==c);
++                for (unsigned s=0;s<depths;++s) {
++                    const unsigned base=a.slot[s].first;
++                    assert(a.tag[s]==issue.at(base).at(2*x.layer));
++                    for (unsigned m=base;m<base+a.slot[s].k;++m) {
++                        assert(bases.at(m)==base);
++                        for (unsigned j=0;j<2;++j)
++                            assert(addr[j]+m*far::kWideBoxStep==peer[tx?other(j):c]+far_at+
++                                far::box(m,(scans/depths)&1,tx?c:other(j)));
++                    }
++                }
++            };
++            if (tx) { far::WideScan a; assert(rows_get(x,a)); boxes(a,a.tx); scan=1; }
++            else { far::WideMerge a; assert(rows_get(x,a)); boxes(a,a.rx); scan=0; scans+=depths; }
+         } else if (n=="vj_hy41_far_direct") {
+             attn::DirectScanKA a; assert(rows_get(x,a) && a.rows==q.rows && a.card==c && q.barrier);
+             const unsigned base=bases[q.row];
+@@ -390,7 +408,8 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+                            bool relay=false,Alternation* alt=nullptr,bool dense=false) {
+     const bool attention=wide::attn_enabled(true);
+     const uint32_t k=counts[0]+counts[1]+counts[2]+counts[3], cap=k<=8 ? 8 : 12;
+-    constexpr uint32_t context=298112;
++    const bool batch_far=wide::far_enabled(true);
++    const uint32_t context=batch_far ? 483328 : 298112;
+     Switches on{};
+     assert(parse_switches("ffn+dense+slice+site4+early+screen+q8attn+engram+grids+q8s+units+iq2+beside+lin+split_r2+gu64+downsl+engram3",on));
+     assert(wide::delta(cap,c,on)==(cap==8 ? 29902080+1711616 : 59804160+4206336));
+@@ -408,7 +427,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+     const auto far_at=wide::align(dense ? kSplitM12InboxBytes : kRowsInboxBytes,4096);
+     assert(far_at==(dense ? 4378624u : 3911680u));
+     for (unsigned p=0;p<kCards;++p) {
+-        peers[p]=uint64_t(p+1)<<30; guard.add(p,peers[p],far_at+far::kInboxBytes+(relay?kRelayBytes:0),true);
++        peers[p]=uint64_t(p+1)<<30; guard.add(p,peers[p],far_at+far::kInboxBytes+(batch_far?wide::kFarExtra:0)+(relay?kRelayBytes:0),true);
+     }
+     CardWeights w{}; FusedWeights fw{}; w.router_bf16=1; fw.units=fw.iq2=true;
+     En2Buffers en{};
+@@ -516,14 +535,35 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         return {};
+     }
+     if (!wide::merge(ls,bar,opts,counts,out,work,why,relay,dense,attention)) throw std::runtime_error(why);
++    if (batch_far) {
++        const auto first=std::find_if(out.begin(),out.end(),[](const auto& q){return wide::far_native(q.x.kernel);});
++        assert(first!=out.end() && std::count_if(out.begin(),out.end(),[](const auto& q){return wide::far_native(q.x.kernel);})==6*kSparseLayers);
++        // A valid but unrelated stage or peer address is not a legal input.
++        auto corrupt=[&](unsigned site,unsigned off) {
++            auto& byte=lists[k-1][site].ka[off];
++            byte^=64;
++            assert(!wide::assemble(ls,opts.e,work,[](const auto&){return true;},why));
++            byte^=64;
++        };
++        corrupt(first->site-1,offsetof(LinQkKA,cache));
++        corrupt(first->site+3,offsetof(attn::IndexScanKA,tx));
++        corrupt(first->site+5,offsetof(far::GatherKA,region));
++    } else if (std::getenv("VJ_HY41_WIDE_FAR")) {
++        unsetenv("VJ_HY41_WIDE_FAR");
++        std::vector<RowLaunch> baseline; wide::Workspace old;
++        assert(wide::merge(ls,bar,opts,counts,baseline,old,why,relay,dense,attention));
++        assert(baseline.size()==out.size());
++        for (size_t j=0;j<out.size();++j) assert(RowsPlan::same(baseline[j],out[j]));
++        setenv("VJ_HY41_WIDE_FAR","0",1);
++    }
+     const auto singles=std::count(counts.begin(),counts.end(),1u);
+     // One 507-packet non-expert body per tile; singletons keep the four
+     // unfused Engram sites. Unfused index W + query cost 2*n instead of 1.
+     const auto expected=123+507*depths+8*singles-(relay ? 79*(depths-1) : 0)+(fused ? 0 : kSparseLayers*(2*k-depths));
+     const auto saved_packets=dense ? (4*kLayers+1+3*(kLayers-1))*(depths-1) : 0;
+-    const auto before=expected-saved_packets;
++    const auto before=expected-saved_packets-(batch_far ? 6*kSparseLayers*(depths-1) : 0);
+     assert(out.size()==size_t(before-(attention ? kLayers*(depths-1) : 0)) && out.size()<4096 && tag==tag_after(65490,84*depths));
+-    if (attention && dense && relay && fused && !singles) {
++    if (!batch_far && attention && dense && relay && fused && !singles) {
+         std::vector<RowLaunch> baseline; wide::Workspace old;
+         assert(wide::merge(ls,bar,opts,counts,baseline,old,why,relay,dense));
+         assert(baseline.size()==size_t(before) && baseline.size()==766+136*(depths-2));
+@@ -598,7 +638,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+             assert(q.barrier && dense_counts[1]==x.layer+1u && dense_counts[2]==x.layer);
+             cores.at(x.layer)+=q.rows;
+         }
+-        if (counts[depth[q.row]]>1 && x.layer<kLayers && is_sparse(x.layer)) {
++        if (!batch_far && counts[depth[q.row]]>1 && x.layer<kLayers && is_sparse(x.layer)) {
+             if (name.starts_with("vj_hy41_rmq_k")) { assert(!phase); phase=1; }
+             if (name=="vj_hy41_far_store") { assert(phase==(dense ? 0u : 1u)); phase=2; }
+             if (name=="vj_hy41_far_pack") { assert(phase==2 && q.barrier); phase=3; }
+@@ -681,6 +721,39 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+             Launch bad=x; ++bad.gx; assert(!wide::spans(bad,k,need));
+             bad=x; --bad.bytes; assert(!wide::spans(bad,k,need));
+             assert(!wide::spans(x,k-1,need));
++            if (wide::far_native(name)) {
++                assert(batch_far && !q.row && x.gy==depths && name==wide::far_kernels[phase]);
++                phase=(phase+1)%6;
++                auto reject=[&](auto a) {
++                    auto y=x; std::memcpy(y.ka,&a,sizeof a);
++                    try {guard.dispatch(c,y,k);} catch (const std::runtime_error&) {return;}
++                    assert(false);
++                };
++                if (name==wide::far_kernels[0]) {
++                    far::WideStore a; assert(rows_get(x,a)); stores+=k;
++                    for (unsigned d=0;d<depths;++d) assert(a.pos[d]==positions[a.slot[d].first]);
++                    a.keys[1]=a.keys[0]+4; reject(a);
++                } else if (name==wide::far_kernels[1]) {
++                    far::WidePack a; assert(rows_get(x,a)); packs+=k;
++                    for (unsigned d=0;d<depths;++d) assert(a.tile[d].pos==positions[a.slot[d].first]);
++                    a.tile[1].packed=a.tile[0].packed; reject(a);
++                } else if (name==wide::far_kernels[2]) {
++                    far::WideQuery a; assert(rows_get(x,a)); queries+=k;
++                    a.tmp.step=4; reject(a);
++                } else if (name==wide::far_kernels[3]) {
++                    far::WideScan a; assert(rows_get(x,a));
++                    for (unsigned m=0;m<k;++m) assert(a.own[m]==positions[m]/kPool);
++                    a.tx[0]+=16; reject(a);
++                } else if (name==wide::far_kernels[4]) {
++                    far::WideMerge a; assert(rows_get(x,a));
++                    for (unsigned m=0;m<k;++m) assert(a.own[m]==positions[m]/kPool);
++                    a.rx[0]+=16; reject(a);
++                } else {
++                    far::WideGather a; assert(rows_get(x,a)); gathered.at(x.layer)+=k;
++                    a.region.base=UINT64_MAX-3; reject(a);
++                }
++                continue;
++            }
+             if (wide::attn_native(name)) {
+                 assert(attention && x.gy==depths && !cores.at(x.layer));
+                 if (dense) assert(dense_counts[1]==x.layer+1u && dense_counts[2]==x.layer);
+@@ -890,6 +963,14 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+             compare(p,p);
+         }
+     }
++    if (batch_far) {
++        direct=0;
++        for (auto p:{65530u,65535u,65536u,65540u,190463u,483100u,483197u,483199u}) compare(p,p);
++        if (counts[0]==3 && c==0 && relay) {
++            for (unsigned p=65530;p<=65540;++p) compare(p,p);
++            for (unsigned p=483100;p<=483199;++p) compare(p,p);
++        }
++    }
+     RankOrder order;
+     for (const auto& q:out) order.push_back({q.site,q.row,q.rows,q.x.layer});
+     return order;
+@@ -898,6 +979,7 @@ int main() {
+     setenv("VJ_HY41_INDEP_FAR","1",1); setenv("VJ_HY41_INDEP_ATTN","1",1);
+     unsetenv("HY41_PREFILL_CHUNK");
+     unsetenv("VJ_HY41_WIDE_ATTN"); assert(!wide::attn_enabled(true));
++    unsetenv("VJ_HY41_WIDE_FAR"); assert(!wide::far_enabled(true));
+     owner_test(); pipe_test(); draft_test();
+     for (unsigned c=0;c<kCards;++c) test_card(c,{2,1,1,0});
+     unsetenv("VJ_HY41_INDEP_FAR");
+@@ -978,5 +1060,15 @@ int main() {
+         const auto order=test_card(0,shape,5,false,true);
+         for (unsigned c=1;c<kCards;++c) assert(order==test_card(c,shape,5,false,true));
+     }
++    setenv("VJ_HY41_WIDE_FAR","0",1); assert(!wide::far_enabled(true));
++    test_card(0,{4,4},15,true,true,nullptr,true);
++    setenv("VJ_HY41_WIDE_FAR","1",1); assert(wide::far_enabled(true) && !wide::far_enabled(false));
++    test_card(0,{4,4},15,true);
++    setenv("VJ_HY41_WIDE_ATTN","1",1);
++    for (auto shape:std::array<std::array<unsigned,4>,6>{{{4,4},{4,3},{4,1},{3,2,4},{4,4,4},{2,2,2,2}}}) {
++        const auto order=test_card(0,shape,15,true,true,nullptr,true);
++        for (unsigned c=1;c<kCards;++c) assert(order==test_card(c,shape,15,true,true,nullptr,true));
++    }
++    test_card(0,{3,2,4},5,true,false,nullptr,true);
+     std::cout<<"PASS wide target, ownership, cancellation and rollback\n";
+ }
+diff --git a/tools/hy41_engine.cpp b/tools/hy41_engine.cpp
+index ac47841..5f0c437 100644
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -342,6 +342,8 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     const bool wide_relay=wide_spec && relay_env && !std::strcmp(relay_env,"1");
+     const bool wide_dense=wide::dense_enabled(wide_spec);
+     const bool wide_attn=wide::attn_enabled(wide_spec);
++    const bool wide_far=wide::far_enabled(wide_spec);
++    const uint64_t far_extra=wide_far ? wide::kFarExtra : 0;
+     const uint64_t dense_bytes=wide_dense ? wide::kDenseBytes : 0;
+     // The calibrated decode total includes a scalar trace / @mri dump.
+     // Private slots forbid both. Reclaim it only for dense mode, where
+@@ -390,6 +392,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     const char* fq = std::getenv("VJ_HY41_FAR_QUERY");
+     const bool fused_query = fq && !std::strcmp(fq, "1");
+     const bool far_ctx = context > kTopPositions && fused && on.lin && on.beside && on.q8s;      // positions from 2048 on: packed cache on every card (core/hy41_far.hpp)
++    if (wide_far && !far_ctx) die("wide far needs a packed cache");
+     if (wide_dense && (!far_ctx || !arms[0].many || !arms[0].attn || arms[0].early_win || arms[0].early_spr))
+         die("wide dense requires private far slots with @many and @attn, without early gate tiles");
+     if (wide_attn && (!far_ctx || !arms[0].attn || arms[0].early_win || arms[0].early_spr))
+@@ -520,6 +523,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+             if (wide_rows) room.add(c,"wide transient rows and experts",wide::delta(row_sets,c,on));
+             if (wide_relay) room.add(c,"wide relay inbox",relay_bytes);
+             if (wide_dense) room.add(c,"wide split inbox",dense_bytes);
++            if (wide_far) room.add(c,"wide far inbox",far_extra);
+             if (batch_slots) room.add(c,"wide DFly workspaces",draft::DraftBatch::bytes(batch_slots));
+         }
+         if (far_ctx) {      // what a longer context takes behind the weights, beyond the counted 2048: the same allocations against a counter
+@@ -536,7 +540,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     // Same 2 MiB alignment as Device::prepare_compute. Reject the complete
+     // loader, decode, prefill and private KV plan before KFD setup.
+     uint64_t raw_capacity = 0;
+-    const uint64_t public_bytes = stripe_store ? Stripes::peer_bytes : relay_bytes+dense_bytes;
++    const uint64_t public_bytes = stripe_store ? Stripes::peer_bytes : relay_bytes+dense_bytes+far_extra;
+     const auto raw_taken = [&](uint32_t c) {
+         return prompt_room->sum(c) + 526080ull;
+     };
+@@ -640,6 +644,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+             if (wide_relay) require("vj_hy41_site4_rows64_relay_m12");
+             if (wide_dense) for (auto name:wide::dense_kernels) require(name);
+             if (wide_attn) for (auto name:wide::attn_kernels) require(name);
++            if (wide_far) for (auto name:wide::far_kernels) require(name);
+             for (uint32_t l=1;l<kLayers;++l) {
+                 require(gu_s64_m12_kernel(gate_fmt(l),up_fmt(l)));
+                 require(down_rt_m12_kernel(down_fmt(l)));
+@@ -665,7 +670,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     const uint64_t near_inbox = row_sets > 1u || any_split ? split_inbox : inbox_base + 4096u;
+     const uint64_t far_inbox = far_ctx ? wide::align(near_inbox,4096) : near_inbox;
+     for (uint32_t c = 0; c < kCards; ++c)
+-        if (!dev.alloc_vram(c, far_inbox + (far_ctx ? far::kInboxBytes : 0u) + relay_bytes, KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT | KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED, inbox[c], true)) die("inbox");
++        if (!dev.alloc_vram(c, far_inbox + (far_ctx ? far::kInboxBytes : 0u) + far_extra + relay_bytes, KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT | KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED, inbox[c], true)) die("inbox");
+     std::vector<kfd::KfdBuffer> draft_box(kCards);
+     for (uint32_t c = 0; c < kCards && any_draft; ++c)
+         if (!dev.alloc_vram(c, draft::kDraftInboxBytes, KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT | KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED, draft_box[c], true)) die("draft inbox");
+@@ -753,7 +758,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     UploadGuard copies(kCards);
+ #endif
+                                                                 // every copy between host and card against the buffer it is meant for (lane core, after acc1)
+-    SynthGuard guard(wide_dense);                               // every address of every launch of a fused list against the allocations of its card, before the launch
++    SynthGuard guard(wide_dense,wide_far);                               // every address of every launch of a fused list against the allocations of its card, before the launch
+     const auto known = [&](uint32_t c, uint64_t va, uint64_t n, const char* what, bool weight, bool box = false) { copies.add(c, va, n, what, weight); bounds[c].add(va, n, what, weight); guard.add(c, va, n, box);
+ #ifdef HY41_WITH_PROMPT
+         if (weight) prompt_weights[c].push_back({va, n});
+@@ -1426,7 +1431,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+             const bool independent = raw_batch && depths == 1;
+             if (independent) slots::separate_inbox(fb, m - tile_base);
+             const uint32_t local = independent ? 0u : m - tile_base;
+-            if (const std::string e = far::patch(plist, w[c], bs, fb, c, true_pos, local, layers, fused_query, depth, depths, (wide_relay || wide_dense || wide_attn) && depths>1); !e.empty()) die("position " + std::to_string(true_pos) + ", card " + std::to_string(c) + ": " + e);
++            if (const std::string e = far::patch(plist, w[c], bs, fb, c, true_pos, local, layers, fused_query || (wide_far && depths>1), depth, depths, (wide_relay || wide_dense || wide_attn) && depths>1); !e.empty()) die("position " + std::to_string(true_pos) + ", card " + std::to_string(c) + ": " + e);
+         }
+     };
+     const auto check_list = [&](uint32_t c, uint32_t pos, const std::vector<Launch>& list, const std::vector<uint8_t>& barrier) {
+diff --git a/tools/hy41_engine_rows.inc b/tools/hy41_engine_rows.inc
+index cb66f2d..d0167f9 100644
+--- a/tools/hy41_engine_rows.inc
++++ b/tools/hy41_engine_rows.inc
+@@ -64,9 +64,9 @@
+             guard.dispatch(c, "vj_hy41_copy", uint32_t((k.words + 255u) / 256u), 1, 256, &k, sizeof k);
+             fill0(c, k.dst, k.words * 4u);
+             if (wide_rows) {
+-                guard.span(c,inbox[c].va+far_inbox,far::kInboxBytes+relay_bytes);
++                guard.span(c,inbox[c].va+far_inbox,far::kInboxBytes+far_extra+relay_bytes);
+                 guard.span(c,fused_b[c].sync,row_sets*kSiteSyncBytes);
+-                fill0(c,inbox[c].va+far_inbox,far::kInboxBytes+relay_bytes);
++                fill0(c,inbox[c].va+far_inbox,far::kInboxBytes+far_extra+relay_bytes);
+                 fill0(c,fused_b[c].sync,row_sets*kSiteSyncBytes);
+             }
+             if (A.on.engram3) fill0(c, en2[c].sync, row_sets * kEn2SyncBytes);      // sums between the groups: their tags come round too
+@@ -179,7 +179,7 @@
+                 ++tiles;
+             }
+             if (m!=k || tiles!=slot_owner->width()) die("wide tile count");
+-            schedule.build(tag,tiles,wide_relay || wide_dense,wide_attn);
++            schedule.build(tag,tiles,wide_relay || wide_dense,wide_attn,wide_far);
+             wide_key=SlotListCache::wide_key({active.data(),k},{tile_base.data(),k},direct,A.relay && one_age>=500u,true);
+         }
+         std::array<uint32_t,4> end_tags{};
+@@ -249,7 +249,7 @@
+                 end_tags=end;
+                 if (fresh_list || !selected || !selected->patch(wide_key,ls,out_k[c])) {
+                     const auto& first_row=row_list(0);
+-                    if (!wide::merge(ls,first_row.barrier,merge_opts(c),slot_owner->tile_counts(),out_k[c],wide_work,why,wide_relay,wide_dense,wide_attn))
++                    if (!wide::merge(ls,first_row.barrier,merge_opts(c),slot_owner->tile_counts(),out_k[c],wide_work,why,wide_relay,wide_dense,wide_attn,wide_far))
+                         die("wide rows, card "+std::to_string(c)+": "+why);
+                     // A fixed index window must not leave one rank waiting
+                     // for a peer exchange in the following window.
+diff --git a/tools/hy41_ffn_build.sh b/tools/hy41_ffn_build.sh
+index 338fe1d..97d0b1b 100755
+--- a/tools/hy41_ffn_build.sh
++++ b/tools/hy41_ffn_build.sh
+@@ -90,6 +90,10 @@ for what in "$@"; do case $what in
+ emu) while IFS='|' read -r n s f; do [ -n "$n" ] || continue; [ -n "$ONLY" ] && [ "$ONLY" != $n ] || g++ -std=c++20 -O2 -w -DHY41_EMU -I. $f -x c++ -c $s -o $O/emu/$n.o; done <<< "$V"
+     g++ -std=c++20 -O2 -w -DHY41_EMU -I. -c tests/test_hy41_ffn_emu.cpp -o $O/emu/test.o; g++ -o $O/ffn_emu $O/emu/*.o;;
+ kernels) R=${VJ_HY_ROCM:-/opt/rocm-6.4.1}; export ROCM_PATH=$R PATH=$R/bin:$R/llvm/bin:$PATH
++    for op in store pack query direct merge gather; do
++        V="$V
++vj_hy41_far_${op}_wide|ops/kernels/vj_hy41_far_wide.hip|-ffp-contract=off -mllvm -disable-machine-licm -DVJ_WIDE_${op^^}"
++    done
+     printf 'step|ops/kernels/vj_hy41_step.hip|-ffp-contract=off\nbase|ops/kernels/vj_kfd_base.hip|-ffp-contract=off\n%s\n' "$V" | while IFS='|' read -r n s f; do
+         [ -n "$ONLY" ] && [ "$ONLY" != $n ] && continue
+         T=$R; case $n in step|base|site4_rows64_duo|site4_rows64_relay|site4_rows64_relay_m12|site4_send64_duo|site4_send64_mix|site4_send64_mix_poll1|site_in4|vj_hy41_engram|vj_hy41_core2_*|vj_hy41_gu_s64_*) T=/srv/dev/opt/therock-7.12;; esac      # core builds its two modules with this one (the other needs scratch for hc_site)

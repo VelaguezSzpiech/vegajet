@@ -1,0 +1,482 @@
+From d3f541f537fe0750d586ae1838ec195d5423ba49 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 15:21:40 +0100
+Subject: [PATCH] Hy41: fuse exact mirrored scan and per-row local top-511
+ across up to four queries
+
+---
+ core/hy41_attn_layout.hpp            |   9 +++
+ core/hy41_far_step.hpp               |  50 +++++++++++-
+ core/hy41_rows_patch.hpp             |  12 ++-
+ core/hy41_rows_step.hpp              |   9 +++
+ ops/kernels/hsaco_gates.txt          |   1 +
+ ops/kernels/vj_hy41_direct_scan.hiph |  79 +++++++++++++++++++
+ ops/kernels/vj_hy41_stripe_index.hip |   1 +
+ tests/test_hy41_direct.cpp           | 114 +++++++++++++++++++++++++++
+ tests/test_hy41_direct_plan.cpp      |  70 ++++++++++++++++
+ 9 files changed, 342 insertions(+), 3 deletions(-)
+ create mode 100644 ops/kernels/vj_hy41_direct_scan.hiph
+ create mode 100644 tests/test_hy41_direct.cpp
+ create mode 100644 tests/test_hy41_direct_plan.cpp
+
+diff --git a/core/hy41_attn_layout.hpp b/core/hy41_attn_layout.hpp
+index b62abb78..a2bb05d5 100644
+--- a/core/hy41_attn_layout.hpp
++++ b/core/hy41_attn_layout.hpp
+@@ -82,6 +82,15 @@ struct IndexScanKA {
+     uint32_t t0, n0, t1, card, tag, pad;    // candidate i is tile i < n0 ? t0 + i : t1 + i - n0
+ };
+ static_assert(sizeof(IndexScanKA) == 152);
++// Direct scan of a short, contiguous (mirrored) interval. Each row has its
++// own interval: even its first tile can move when the next pool closes.
++constexpr uint32_t kDirectTiles = 3072;
++struct DirectScanKA {
++    uint64_t keys, sync;
++    struct Row { uint64_t tmp, list, tx[2]; uint32_t first, n; } row[4];
++    uint32_t rows, tag, card, pad;
++};
++static_assert(sizeof(DirectScanKA) == 192);
+ struct IndexAppendKA {
+     uint64_t ik, k_norm, value, gate, ape, c_norm;   // f32[128] raw indexer.attn_k product; F32 matrices [128][128]; ape [4][128]
+     uint64_t rope;                                   // cos, sin of the FIRST position of the pool
+diff --git a/core/hy41_far_step.hpp b/core/hy41_far_step.hpp
+index cc63ca47..3f082c27 100644
+--- a/core/hy41_far_step.hpp
++++ b/core/hy41_far_step.hpp
+@@ -9,6 +9,7 @@
+ #include "core/hy41_far.hpp"
+ #include "core/hy41_lin.hpp"
+ #include <string>
++#include <cstdlib>
+ namespace vegajet::hy41::far {
+ constexpr uint64_t kListBytes = (uint64_t(attn::kPick) * sizeof(Cell) + 255u) & ~255ull;
+ constexpr uint64_t kInboxBytes = uint64_t(kRowsMax) * 2u * kCards * kListBytes;              // candidates of the other cards, by row, half and sender
+@@ -32,7 +33,7 @@ inline Buffers alloc(const Alloc& get, uint32_t context, uint32_t format, uint32
+ // Fields that depend on the position and on the exchange tag.
+ inline void move(attn::IndexScanKA& s, uint32_t pos, uint32_t row, uint32_t tag, uint32_t half, const uint64_t inbox[kCards]) {
+     const attn::ScanPart p = attn::scan_part(pos / kPool, s.card);
+-    s.n = p.n, s.t0 = p.t0, s.n0 = p.n0, s.t1 = p.t1, s.tag = tag;
++    s.n = p.n, s.t0 = p.t0, s.n0 = p.n0, s.t1 = p.t1, s.tag = tag, s.own = pos / kPool;
+     if (inbox) for (uint32_t q = 0; q < kCards; ++q) if (q != s.card) s.tx[q - (q > s.card)] = inbox[q] + box(row, half, s.card);
+ }
+ HY41_HD constexpr uint32_t stage_pos(uint32_t pos, uint32_t row) { return (pos - row) % kPool + row; }
+@@ -90,10 +91,57 @@ inline std::string patch(std::vector<Placed>& list, const CardWeights& w, const
+     list = std::move(out);
+     return {};
+ }
++// Opt-in: use the maximum global pool count, not the local count, to
++// change list lengths at exactly the same position on all three cards.
++inline uint32_t direct_width() {
++    static const uint32_t width = [] {
++        const char* s = std::getenv("VJ_HY41_DIRECT");
++        return s && !std::strcmp(s, "4") ? 4u : s && !std::strcmp(s, "2") ? 2u : 0u;
++    }();
++    return width;
++}
++using ScanRows = std::vector<const std::vector<Launch>*>;
++inline bool direct_shape(const ScanRows& ls, size_t i) {
++    if (!direct_width() || ls.empty() || ls.size() > kRowsMax) return false;
++    const Launch& x = (*ls.back())[i];
++    if (x.bytes != sizeof(attn::IndexScanKA) || std::strcmp(x.kernel, "vj_hy41_stripe_scan")) return false;
++    attn::IndexScanKA s; std::memcpy(&s, x.ka, sizeof s);
++    static_assert(attn::kDirectTiles * kCards <= kMirroredPools);
++    return s.own >= kFirstPool && s.own <= attn::kDirectTiles * kCards;
++}
++inline bool direct_launch(const ScanRows& ls, size_t i, uint32_t row, uint32_t count, Launch& out) {
++    if (!count || count > kRowsMax || row + count > ls.size() || !direct_shape(ls, i)) return false;
++    attn::DirectScanKA d{}; d.rows = count;
++    for (uint32_t r = 0; r < count; ++r) {
++        const Launch& x = (*ls[row + r])[i];
++        if (x.bytes != sizeof(attn::IndexScanKA) || std::strcmp(x.kernel, "vj_hy41_stripe_scan")) return false;
++        attn::IndexScanKA s; std::memcpy(&s, x.ka, sizeof s);
++        if (!r) d.keys = s.keys, d.sync = s.sync, d.tag = s.tag, d.card = s.card;
++        if (s.keys != d.keys || s.tag != d.tag || s.card != d.card || s.epoch || s.n != s.n0 || !s.n || s.n > attn::kDirectTiles) return false;
++        if (r && (s.t0 < d.row[r-1].first || s.t0 + s.n < d.row[r-1].first + d.row[r-1].n)) return false;
++        d.row[r] = {s.tmp, s.list, {s.tx[0], s.tx[1]}, s.t0, s.n};
++    }
++    out = (*ls[row])[i]; out.kernel = "vj_hy41_far_direct"; out.bytes = sizeof d;
++    std::memcpy(out.ka, &d, sizeof d);
++    return true;
++}
+ // Every place the launches read or write. have(va, bytes); there(card, va, bytes): in the inbox of another card. False: not one of them, or a wrong grid or number.
+ template <class Have, class There> inline bool spans(const Launch& x, Have have, There there) {
+     const auto is = [&](const char* k) { return !std::strcmp(x.kernel, k); };
+     if (x.gy != 1u || x.block != 256u) return false;
++    if (is("vj_hy41_far_direct")) {
++        attn::DirectScanKA a; if (x.bytes != sizeof a) return false; std::memcpy(&a, x.ka, sizeof a);
++        if (x.gx != attn::kIGroups || a.card >= kCards || !a.rows || a.rows > kRowsMax || !a.tag || a.tag > 65535u) return false;
++        have(a.sync, attn::kISync * 4ull);
++        for (uint32_t r = 0; r < a.rows; ++r) {
++            const auto& q = a.row[r];
++            if (!q.n || q.n > attn::kDirectTiles || q.first > kMirroredPools - q.n) return false;
++            if (r && (q.first < a.row[r-1].first || q.first + q.n < a.row[r-1].first + a.row[r-1].n)) return false;
++            have(a.keys, uint64_t(q.first + q.n) * kIdxDim * 4u); have(q.tmp, 4u * attn::scan_tmp(q.n)); have(q.list, kListBytes);
++            there(a.card == 0u ? 1u : 0u, q.tx[0], kListBytes); there(a.card == 2u ? 1u : 2u, q.tx[1], kListBytes);
++        }
++        return true;
++    }
+     if (is("vj_hy41_far_pack")) {
+         PackKA a; if (x.bytes != sizeof a) return false; std::memcpy(&a, x.ka, sizeof a);
+         if (x.gx != 2u || !is_far(a.pos) || a.pos + a.rows > kMaxContext || !a.rows || a.row + a.rows > kRowsMax || a.format > kFar5 || a.pos < a.row + kTopPositions) return false;
+diff --git a/core/hy41_rows_patch.hpp b/core/hy41_rows_patch.hpp
+index fd258898..3e7747e2 100644
+--- a/core/hy41_rows_patch.hpp
++++ b/core/hy41_rows_patch.hpp
+@@ -10,7 +10,7 @@
+ #include <functional>
+ namespace vegajet::hy41 {
+ class RowsPlan {
+-    enum Kind : uint8_t { kWord, kHalf, kWhole, kCore, kPlus };
++    enum Kind : uint8_t { kWord, kHalf, kWhole, kCore, kPlus, kDirect };
+     struct Move { uint16_t to, from; uint8_t word, of, row; Kind kind; uint32_t add = 0; };    // kHalf: word counts 16-bit units; kWhole: arguments and groups of a launch as they are; kCore: position fields of an attention core; kPlus: a word plus a constant (boxes moved by site_one_plan)
+     std::vector<Move> moves_;
+     uint32_t k_ = 0;
+@@ -65,6 +65,9 @@ public:
+             const auto fail = [&](const std::string& s) { why = std::string(a.x.kernel) + ": " + s; return false; };
+             if (a.site >= n || a.row >= k) return fail("place in the plain list");
+             if (is_core(a.x.kernel)) { moves_.push_back({uint16_t(j), uint16_t(a.site), 0, 0, 0, kCore}); continue; }
++            if (!std::strcmp(a.x.kernel, "vj_hy41_far_direct")) {
++                moves_.push_back({uint16_t(j), uint16_t(a.site), a.rows, 0, a.row, kDirect}); continue;
++            }
+             if (moving[a.site]) {
+                 for (size_t s = 0; s < S; ++s) { const Launch &x = out[s][j].x, &y = src[s][a.row][a.site]; if (std::strcmp(x.kernel, y.kernel) || x.bytes != y.bytes || x.gx != y.gx || x.gy != y.gy || std::memcmp(x.ka, y.ka, x.bytes)) return fail("position fields without a rule"); }
+                 moves_.push_back({uint16_t(j), uint16_t(a.site), 0, 0, a.row, kWhole}); continue;
+@@ -116,7 +119,12 @@ public:
+             if (m.kind == kWord) std::memcpy(x.ka + 4u * m.word, y.ka + 4u * m.of, 4);
+             else if (m.kind == kHalf) std::memcpy(x.ka + 2u * m.word, y.ka + 2u * m.of, 2);
+             else if (m.kind == kPlus) { const uint32_t v = word(y, m.of) + m.add; std::memcpy(x.ka + 4u * m.word, &v, 4); }
+-            else if (m.kind == kWhole) std::memcpy(x.ka, y.ka, x.bytes), x.gx = y.gx, x.gy = y.gy;
++            else if (m.kind == kDirect) {
++                if (!far::direct_launch(rows, m.from, m.row, m.word, x)) return false;
++            } else if (m.kind == kWhole) {
++                if (!std::strcmp(y.kernel, "vj_hy41_stripe_scan") && far::direct_shape(rows, m.from)) return false;
++                std::memcpy(x.ka, y.ka, x.bytes), x.gx = y.gx, x.gy = y.gy;
++            }
+             else if (!core(x, y, k_, rmc_)) return false;
+         }
+         return true;
+diff --git a/core/hy41_rows_step.hpp b/core/hy41_rows_step.hpp
+index a96c0142..ab30ccde 100644
+--- a/core/hy41_rows_step.hpp
++++ b/core/hy41_rows_step.hpp
+@@ -579,6 +579,15 @@ inline bool rows_merge(const std::vector<const std::vector<Launch>*>& lists, con
+             continue;
+         }
+         if (far::rows_pack(lists, i, many[0])) { out.push_back({many[0], barrier[i] != 0, uint8_t(k), 0, uint32_t(i)}); continue; }
++        if (!std::strcmp(a.kernel, "vj_hy41_stripe_scan") && far::direct_shape(lists, i)) {
++            for (uint32_t m = 0; m < k; m += far::direct_width()) {
++                const uint32_t count = std::min(k - m, far::direct_width());
++                Launch x;
++                if (!far::direct_launch(lists, i, m, count, x)) return fail("direct scan arguments");
++                out.push_back({x, true, uint8_t(count), uint8_t(m), uint32_t(i)});
++            }
++            continue;
++        }
+         const bool order = o.serial || rows_in_order(a);
+         for (uint32_t m = 0; m < k; ++m) {
+             Launch x = (*lists[m])[i];
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index 9ccec93c..f46d28fc 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1555,6 +1555,7 @@ vj_hy41_index_merge tiled
+ vj_hy41_index_scan tiled
+ vj_hy41_stripe_query tiled
+ vj_hy41_stripe_scan tiled
++vj_hy41_far_direct tiled
+ vj_hy41_far_merge tiled
+ vj_hy41_far_pack tiled
+ vj_hy41_far_store tiled
+diff --git a/ops/kernels/vj_hy41_direct_scan.hiph b/ops/kernels/vj_hy41_direct_scan.hiph
+new file mode 100644
+index 00000000..359bf2e5
+--- /dev/null
++++ b/ops/kernels/vj_hy41_direct_scan.hiph
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// One load per historical key for all queries. 16 keys x 16 heads per group.
++// Direct FP32 bypasses the screen, not the global 511-way choice.
++#pragma once
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_direct(DirectScanKA) {
++    const Args<DirectScanKA> a;
++    const uint32_t id = __builtin_amdgcn_workgroup_id_x(), t = __builtin_amdgcn_workitem_id_x();
++    const uint32_t h = t >> 4, lane = t & 15, first = a->row[0].first;
++    const uint32_t last = a->rows - 1, end = a->row[last].first + a->row[last].n;
++    __shared__ union { f4 keys[16][33]; uint32_t hist[2048]; } stage;
++    __shared__ float dots[16][16];
++    __shared__ uint32_t score[kDirectTiles], leave;
++    #pragma unroll 1
++    for (uint32_t base = first + id * 16; base < end; base += kIGroups * 16) {
++        const uint32_t tile = base + (t >> 5);
++        UN for (uint32_t i = 0; i < 16; i += 8) {
++            if (tile + i < end) stage.keys[(t >> 5) + i][t & 31] = ld<f4>(a->keys + (tile + i) * 512ull + (t & 31) * 16);
++        }
++        __syncthreads();
++        #pragma unroll 1
++        for (uint32_t r = 0; r < a->rows; ++r) {
++            const uint64_t tmp = a->row[r].tmp;
++            const uint32_t i = base + lane - a->row[r].first;
++            float x = 0;
++            if (i < a->row[r].n) {
++                #pragma unroll 1
++                for (uint32_t d = 0; d < 32; d += 4) {
++                    f4 q[4], k[4];
++                    UN for (uint32_t j = 0; j < 4; ++j) {
++                        q[j] = ld<f4>(tmp + kXQ * 4ull + h * 512 + (d + j) * 16);
++                        k[j] = stage.keys[lane][d + j];
++                    }
++                    UN for (int j = 0; j < 16; ++j) x = __builtin_fmaf(k[j / 4][j & 3], q[j / 4][j & 3], x);
++                }
++            }
++            dots[h][lane] = x;
++            __syncthreads();
++            if (t < 16 && i < a->row[r].n) {
++                const f16v wt = sc<f16v>(tmp + (kXP + kPW) * 4ull);
++                float p[4];
++                UN for (int g = 0; g < 4; ++g) {
++                    p[g] = 0;
++                    UN for (int j = 0; j < 4; ++j) p[g] = __builtin_fmaf(fmaxf(dots[4*g+j][lane], 0.f), wt[4*g+j], p[g]);
++                }
++                gp<uint32_t>(tmp)[kXHead + i] = ordered((p[0] + p[1]) + (p[2] + p[3]));
++            }
++            __syncthreads();
++        }
++    }
++    if (meet_or_leave(a->sync, 2, kIGroups, 0, &leave) || id >= a->rows) return;
++    const uint32_t n = a->row[id].n;
++    const auto emit = [&](uint32_t j, uint32_t u, uint32_t pool) {
++        const u4 c = {u, pool, 0u, cell_check(u, pool, 0u, a->tag)};
++        gp<u4>(a->row[id].list)[j] = c;
++        send_cell(c, a->row[id].tx[0] + j * 16ull, a->row[id].tx[1] + j * 16ull);
++    };
++    const auto src = gp<const uint32_t>(a->row[id].tmp) + kXHead;
++    if (n <= kPick) {
++        UN for (uint32_t j = t; j < kPick; j += 256) emit(j, j < n ? src[j] : 0, j < n ? a->row[id].first + j : kNoPool);
++        return;
++    }
++    for (uint32_t i = t; i < n; i += 256) score[i] = src[i];
++    __syncthreads();
++    uint32_t need = kPick, equal;
++    const uint32_t cut = kth_best([&](uint32_t i) { return score[i]; }, n, need, equal, stage.hist);
++    uint32_t put = 0, ties = 0;
++    #pragma unroll 1
++    for (uint32_t b = 0; b < n; b += 256) {
++        const uint32_t i = b + t, u = i < n ? score[i] : 0;
++        uint32_t nt, np;
++        const bool eq = i < n && u == cut;
++        const uint32_t before = prefix256(eq, t, nt);
++        const bool on = i < n && (u > cut || (eq && ties + before < need));
++        const uint32_t j = prefix256(on, t, np);
++        if (on) emit(put + j, u, a->row[id].first + i);
++        ties += nt; put += np;
++    }
++    if (!t && put != kPick) gp<uint32_t>(a->sync)[kIStatus] = 100;
++}
+diff --git a/ops/kernels/vj_hy41_stripe_index.hip b/ops/kernels/vj_hy41_stripe_index.hip
+index 4a652aab..ac99f656 100644
+--- a/ops/kernels/vj_hy41_stripe_index.hip
++++ b/ops/kernels/vj_hy41_stripe_index.hip
+@@ -2,3 +2,4 @@
+ // Alternative module to vj_hy41_index, not to be loaded alongside it.
+ #define VJ_HY41_STRIPE_INDEX
+ #include "ops/kernels/vj_hy41_index.hip"
++#include "ops/kernels/vj_hy41_direct_scan.hiph"
+diff --git a/tests/test_hy41_direct.cpp b/tests/test_hy41_direct.cpp
+new file mode 100644
+index 00000000..4c8d363c
+--- /dev/null
++++ b/tests/test_hy41_direct.cpp
+@@ -0,0 +1,114 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// CPU emulator: actual direct scan and far merge vs exhaustive FP32, junk
++// scratch, both peer copies, causal boundary crossings and rejected rows.
++#include "ops/kernels/vj_hy41_stripe_index.hip"
++#undef DI
++#undef UN
++#include <algorithm>
++#include <array>
++#include <cassert>
++#include <cmath>
++#include <random>
++#include <vector>
++
++template<class KA, class F> static void run(F f, KA a, uint32_t groups) {
++    aemu::Kernel k = [f] { KA x; memcpy(&x, aemu::g.args, sizeof x); f(x); };
++    size_t n = sizeof a;
++    void* cfg[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER, &a, HIP_LAUNCH_PARAM_BUFFER_SIZE, &n, HIP_LAUNCH_PARAM_END};
++    if (hipModuleLaunchKernel(&k, groups, 1, 1, 256, 1, 1, 0, 0, nullptr, cfg)) std::abort();
++}
++using Pick = std::pair<uint32_t, uint32_t>;
++static void rank(std::vector<Pick>& s) {
++    std::sort(s.begin(), s.end(), [](Pick a, Pick b) { return a.first == b.first ? a.second < b.second : a.first > b.first; });
++    if (s.size() > kPick) s.resize(kPick);
++    std::sort(s.begin(), s.end(), [](Pick a, Pick b) { return a.second < b.second; });
++}
++static uint32_t oracle(const float* key, const float* q, const float* wt) {
++    float p[4] = {};
++    for (int h = 0; h < 16; ++h) {
++        float dot = 0;
++        for (int d = 0; d < 128; ++d) dot = std::fma(key[d], q[h*128+d], dot);
++        p[h/4] = std::fma(std::fmax(0.f, dot), wt[h], p[h/4]);
++    }
++    float x = (p[0] + p[1]) + (p[2] + p[3]);
++    uint32_t u; memcpy(&u, &x, 4);
++    return (u >> 31) ? ~u : (u ^ 0x80000000u);
++}
++int main() {
++    std::mt19937 gen(190464);
++    const auto sample = [&] { return float(int(gen() % 10001) - 5000) / 3456.f; };
++    constexpr uint32_t junk = 0xa5a5a5a5;
++    alignas(16) uint32_t lists[4][3][3][512][4]; // row, source, destination, cell, word
++    std::vector<float> keys(kDirectTiles * 3 * 128);
++    for (float& x : keys) x = sample();
++    // Match the device allocator's alignment for vector query loads.
++    alignas(256) std::array<float, scan_tmp(kDirectTiles)> tmp[4];
++    uint32_t tag = 0, checked = 0;
++    const auto check = [&](uint32_t pos, uint32_t rows, uint32_t width, bool tied) {
++        ++tag;
++        assert((pos + rows - 1) / 4 <= 3 * kDirectTiles);
++        memset(lists, 0xa5, sizeof lists);
++        std::vector<Pick> full[4];
++        for (uint32_t r = 0; r < rows; ++r) {
++            float* t = tmp[r].data();
++            memset(t, 0xa5, tmp[r].size() * 4);
++            for (int j = 0; j < 2048; ++j) t[kXQ+j] = sample();
++            for (int j = 0; j < 16; ++j) t[kXP+kPW+j] = tied ? 0.f : sample();
++            for (uint32_t i = 0; i < (pos + r) / 4; ++i)
++                full[r].emplace_back(oracle(&keys[i*128], t+kXQ, t+kXP+kPW), i);
++        }
++        for (uint32_t c = 0; c < 3; ++c) for (uint32_t m = 0; m < rows; m += width) {
++            uint32_t sync[kISync] = {};
++            DirectScanKA a{}; a.keys = uint64_t(keys.data()); a.sync = uint64_t(sync); a.rows = std::min(rows-m, width); a.tag = tag; a.card = c;
++            for (uint32_t j = 0; j < a.rows; ++j) {
++                const uint32_t r = m+j;
++                const auto s = scan_part((pos+r)/4, c);
++                auto& row = a.row[j]; row.first = s.t0; row.n = s.n;
++                row.tmp = uint64_t(tmp[r].data()); row.list = uint64_t(lists[r][c][c]);
++                for (uint32_t q = 0; q < 3; ++q) if (q != c) row.tx[q-(q>c)] = uint64_t(lists[r][c][q]);
++                memset(tmp[r].data()+kXHead, 0xa5, (tmp[r].size()-kXHead)*4);
++            }
++            run(vj_hy41_far_direct, a, kIGroups);
++            assert(!sync[kIStatus]);
++            for (uint32_t j = 0; j < a.rows; ++j) {
++                const uint32_t r = m+j; const auto& row = a.row[j];
++                std::vector<Pick> part(full[r].begin()+row.first, full[r].begin()+row.first+row.n);
++                for (size_t i = 0; i < tmp[r].size()-kXHead; ++i) {
++                    uint32_t u; memcpy(&u, &tmp[r][kXHead+i], 4);
++                    assert(u == (i < row.n ? part[i].first : junk));
++                }
++                rank(part);
++                for (uint32_t q = 0; q < 3; ++q) {
++                    for (uint32_t i = 0; i < kPick; ++i) {
++                        const auto* cell = lists[r][c][q][i]; const auto p = i < part.size() ? part[i] : Pick{0, kNoPool};
++                        assert(cell[0] == p.first && cell[1] == p.second && !cell[2] && cell[3] == cell_check(p.first,p.second,0,tag));
++                    }
++                    for (auto u : lists[r][c][q][kPick]) assert(u == junk);
++                }
++            }
++        }
++        for (uint32_t r = 0; r < rows; ++r) {
++            rank(full[r]);
++            for (uint32_t c = 0; c < 3; ++c) {
++                uint32_t sel[515], status = 0; memset(sel, 0xa5, sizeof sel);
++                IndexMergeKA a{}; a.own = (pos+r)/4; a.tag = tag; a.card = c; a.status = uint64_t(&status); a.sel = uint64_t(sel);
++                a.list = uint64_t(lists[r][c][c]);
++                for (uint32_t q = 0; q < 3; ++q) if (q != c) a.rx[q-(q>c)] = uint64_t(lists[r][q][c]);
++                run(vj_hy41_far_merge, a, 1);
++                assert(!status && sel[511] == a.own && sel[512] == 512 && sel[513] == 1 && sel[514] == junk);
++                for (uint32_t i = 0; i < kPick; ++i) assert(sel[i] == full[r][i].second);
++                ++checked;
++            }
++        }
++    };
++    for (uint32_t w : {2u,4u}) {
++        for (uint32_t k = 1; k <= 4; ++k) check(2047 + k, k, w, false);
++        for (uint32_t p : {6131u,6135u,6143u,8191u,24575u,36860u}) check(p, 4, w, p == 6143 || p == 8191);
++        for (uint32_t k = 1; k <= 4; ++k) check(2048 + gen() % 33000, k, w, false);
++        check(8191, 4, w, false);
++        for (int i = 0; i < 128; ++i) keys[2047*128+i] = sample(); // rejected suffix replaced
++        check(8191, 3, w, false);
++        check(8188, 1, w, false);
++    }
++    printf("PASS direct scan: %u merged card rows, 2/4 query groups, exact scores, cells and merge\n", checked);
++}
+diff --git a/tests/test_hy41_direct_plan.cpp b/tests/test_hy41_direct_plan.cpp
+new file mode 100644
+index 00000000..a4fb840c
+--- /dev/null
++++ b/tests/test_hy41_direct_plan.cpp
+@@ -0,0 +1,70 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// No cards. Check dispatch, address ranges, @keep across rewinds and form changes.
++#include "core/hy41_rows_patch.hpp"
++#include <cassert>
++#include <cstdio>
++using namespace vegajet::hy41;
++int main() {
++    assert(!far::is_far(2047) && far::is_far(2048) && far::is_far(2049));
++    const uint32_t width = far::direct_width();
++    unsigned checked = 0;
++    for (uint32_t c = 0; c < kCards; ++c) for (uint32_t k = 1; k <= 4; ++k) {
++        std::vector<Launch> l[4]; RowsPlan::Rows rows;
++        for (uint32_t r = 0; r < k; ++r) {
++            Launch x{}; x.kernel = "vj_hy41_stripe_scan"; x.what = "index scan";
++            x.gx = attn::kIGroups; x.gy = 1; x.block = 256; x.bytes = sizeof(attn::IndexScanKA);
++            l[r].push_back(x); rows.push_back(&l[r]);
++        }
++        const auto build = [&](uint32_t pos, std::vector<RowLaunch>& out) {
++            for (uint32_t r = 0; r < k; ++r) {
++                attn::IndexScanKA a{}; a.card = c; a.tmp = 100+r; a.sync = 200+r; a.list = 300+r; a.keys = 400;
++                const uint64_t inbox[3] = {100000,200000,300000};
++                far::move(a, pos+r, r, pos%65535+1, 0, inbox);
++                memcpy(l[r][0].ka, &a, sizeof a);
++            }
++            std::string why;
++            assert(rows_merge(rows, {1}, {}, out, &why));
++            const bool direct = width && (pos+k-1)/4 <= attn::kDirectTiles*kCards;
++            assert(out.size() == (direct ? (k+width-1)/width : k));
++            uint32_t n = 0;
++            for (auto& v : out) {
++                assert(v.row == n);
++                if (direct) {
++                    attn::DirectScanKA a{}; assert(rows_get(v.x,a));
++                    assert(v.barrier && a.rows == v.rows && a.card == c && a.sync == 200+n && a.tag == pos%65535+1);
++                    unsigned peer = 0;
++                    assert(far::spans(v.x, [](uint64_t va, uint64_t bytes){ assert(va && bytes); return true; },
++                        [&](uint32_t to, uint64_t va, uint64_t bytes) {
++                            assert(to != c && va == 100000*(1+to) + far::box(n+peer/2,0,c) && bytes == far::kListBytes);
++                            ++peer; return true;
++                        }));
++                    assert(peer == 2*a.rows);
++                    for (uint32_t j = 0; j < a.rows; ++j) {
++                        const auto p = attn::scan_part((pos+n+j)/4,c);
++                        assert(a.row[j].first == p.t0 && a.row[j].n == p.n && a.row[j].tmp == 100+n+j && a.row[j].list == 300+n+j);
++                    }
++                } else assert(!strcmp(v.x.kernel, "vj_hy41_stripe_scan"));
++                n += v.rows;
++            }
++            assert(n == k);
++        };
++        for (uint32_t base : {2048u, 190464u}) {
++            RowsPlan plan;
++            assert(plan.learn(k,false,{{0,0,kPatchFarScan}},[&](uint32_t j, RowsPlan::Rows& r, std::vector<RowLaunch>& out) {
++                if (j == 9) return false;
++                r = rows; build(base+997*j,out); return true;
++            }));
++            for (uint32_t p : {2048u,2049u,6129u,6143u,8191u,24575u,36862u,36864u,36867u,36868u,190463u,980144u,1048572u,8192u,8191u}) {
++                std::vector<RowLaunch> out; build(p,out);
++                const bool patched = plan.patch_list(rows);
++                assert(patched == (!width || ((base == 2048) == ((p+k-1)/4 <= attn::kDirectTiles*kCards))));
++                if (patched) {
++                    assert(out.size() == plan.list.size());
++                    for (size_t j = 0; j < out.size(); ++j) assert(RowsPlan::same(out[j],plan.list[j]));
++                }
++                ++checked;
++            }
++        }
++    }
++    printf("PASS direct width %u: %u plan cases\n",width,checked);
++}
+-- 
+2.43.0
+
