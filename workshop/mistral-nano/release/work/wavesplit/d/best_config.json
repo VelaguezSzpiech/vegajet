@@ -1,0 +1,14 @@
+{
+  "id": "v000",
+  "macros": {
+    "SPLIT": 4,
+    "AUX": 3
+  },
+  "ok": true,
+  "hsaco": "/srv/dev-bulk/builds/m5n/release/work/wavesplit/d/v000.hsaco",
+  "compile_ms": 1452.1,
+  "vgpr": 21,
+  "lds": 20480,
+  "text": 1888,
+  "x4_per_wait": 0.0
+}

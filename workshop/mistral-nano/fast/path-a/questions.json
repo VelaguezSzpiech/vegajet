@@ -1,0 +1,18 @@
+[
+  [
+    "Write a Python function compact_ranges(ids) that converts sorted unique integer IDs to a list of inclusive (start, end) tuples for consecutive runs. Handle empty input and a single ID. Return only the function and two example assertions in a Python code block."
+  ],
+  [
+    "I need a minimal change in a Python 3 pagination helper.",
+    "Please send the function and the failing test output.",
+    "In paging.py:\ndef page_count(n, size):\n    return n // size + 1\n$ pytest -q\nFAILED test_pages - assert page_count(20, 10) == 2  # got 3\nFix the off-by-one for nonnegative n and positive size with integer arithmetic. Return only a unified diff, including the zero-items case in a new assertion in test_pages.py."
+  ],
+  [
+    "Implement stable_unique(items) in Python. Return the first occurrence of each hashable item in input order. Input may be a generator. Include two assertions covering duplicate and empty inputs. Return only a Python code block."
+  ],
+  [
+    "Please patch a time range check in our Python reservation service.",
+    "I need the relevant code and one failing test.",
+    "In calendar_slot.py:\ndef overlaps(a, b, c, d):\n    return a <= d and c <= b\n$ pytest -q\nFAILED test_adjoining - overlaps(10, 15, 15, 17) returned True.\nAll intervals have positive length and are half-open. Give only a unified diff fixing the boundary and adding one regression test in test_slot.py."
+  ]
+]

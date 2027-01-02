@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 import io
 import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -115,11 +116,121 @@ def test_onboard(tmp_path, gguf):
     assert str(tmp_path) not in json.dumps([entry, profile, report])
 
 
-GOOD = dict(token_matches=630, token_total=640, mean_kl=0.0019, needle_hits=3,
+def split_fixture(root, *, index=1, total=2, count=2, name='output.weight', arch=None):
+    paths = [root / f'model-{i:05d}-of-00002.gguf' for i in (1, 2)]
+    for i, path in enumerate(paths):
+        fields = {'split.no': index if i else 0, 'split.count': count if i else 2,
+                  'split.tensors.count': total if i else 2}
+        if not i:
+            fields.update({'general.architecture': 'demo', 'demo.block_count': 3,
+                           'demo.embedding_length': 1024, 'demo.context_length': 262144,
+                           'demo.attention.head_count': [8, 0, 16],
+                           'demo.attention.head_count_kv': [4, 0, 2]})
+        elif arch:
+            fields['general.architecture'] = arch
+        blob = struct.pack('<4sIQQ', b'GGUF', 3, 1, len(fields))
+        for k, v in fields.items():
+            blob += string(k)
+            if isinstance(v, str):
+                blob += struct.pack('<I', 8) + string(v)
+            elif isinstance(v, list):
+                blob += struct.pack('<IIQ3I', 9, 4, len(v), *v)
+            else:
+                blob += struct.pack('<II', 4, v)
+        blob += string(name if i else 'token_embd.weight') + struct.pack('<IQIQ', 1, 8, 0, 0)
+        path.write_bytes(blob + bytes(-len(blob) % 32 + 32))
+    return paths
+
+
+def test_split_order_and_hybrid_heads(tmp_path):
+    paths = split_fixture(tmp_path)
+    results = [cli('vegajet_onboard.py', 'plan', p, '--json') for p in paths]
+    assert results[0] == results[1]
+    report = results[0]
+    assert report['weight_bytes'] == report['disk_bytes'] == sum(p.stat().st_size for p in paths)
+    assert report['tensor_count'] == 2
+    assert report['kv_bytes_per_token_per_card'] == (2 * 256 + 128) * 3 // 4
+    cli('vegajet_onboard.py', 'onboard', paths[1], '--json', '--out-dir', tmp_path, '--name', 'demo')
+    entry = json.loads((tmp_path / 'engine_entry.json').read_text())['demo']
+    assert entry['gguf_shards'] == [p.name for p in paths]
+    meta, shards = onboard.load_gguf(paths[0])
+    with pytest.raises(ValueError, match='complete split'):
+        onboard.plan_vram(meta, paths[0].stat().st_size)
+    meta['demo.attention.head_count_kv'] = [4, 2]
+    with pytest.raises(ValueError, match='per-layer'):
+        onboard.plan_vram(meta, report['disk_bytes'], shards=shards)
+
+
+@pytest.mark.parametrize('bad,reason', [({'index': 0}, 'split.no'), ({'count': 3}, 'split.count'),
+    ({'total': 3}, 'split.tensors.count'), ({'name': 'token_embd.weight'}, 'duplicate tensor'),
+    ({'arch': 'different'}, 'architecture'), ('missing', 'No such file'), ('short', 'truncated'),
+    ('duplicate', 'split.no'), ('wrong_total', 'aggregate tensor count')])
+def test_bad_split_no_profile(tmp_path, bad, reason):
+    first, last = split_fixture(tmp_path, **(bad if isinstance(bad, dict) else {}))
+    if bad == 'missing':
+        last.unlink()
+    elif bad == 'short':
+        last.write_bytes(last.read_bytes()[:-1])
+    elif bad == 'duplicate':
+        last.write_bytes(first.read_bytes())
+    elif bad == 'wrong_total':
+        key = string('split.tensors.count')
+        for p in (first, last):
+            p.write_bytes(p.read_bytes().replace(key + struct.pack('<II', 4, 2), key + struct.pack('<II', 4, 3)))
+    out = tmp_path / 'out'
+    for args in (['plan', first], ['onboard', first, '--name', 'demo', '--out-dir', out]):
+        proc = subprocess.run([REPO / 'vegajet-run', *args], capture_output=True, text=True)
+        assert proc.returncode == 2 and reason in proc.stderr, proc.stderr
+    assert not out.exists()
+
+
+def test_hy41_cache_records():
+    short = onboard.hy_cache(262144, 'q8')
+    assert short == dict(record_bytes=2376, index_tiles=53590, replicated_packed_bytes=1853964288,
+                         index_bytes=421862400, local_bytes=64269312, private_bytes=2340096000)
+    deep = onboard.hy_cache(1048576, 'q5')
+    assert deep['record_bytes'] == 1608 and deep['private_bytes'] == 6050482176
+    assert onboard.hy_cache(190464, 'q8')['index_tiles'] == 47616
+    assert onboard.hy_cache(190476, 'q8')['index_tiles'] == 47617
+    assert onboard.hy_cache(190480, 'q8')['index_tiles'] == 47618
+
+
+@pytest.mark.skipif(not os.environ.get('VJ_HY41_TEST_GGUF'), reason='optional real IQ3_S split GGUF')
+def test_hy41_unified_real(tmp_path):
+    path = Path(os.environ['VJ_HY41_TEST_GGUF'])
+
+    def run(*args):
+        proc = subprocess.run([REPO / 'vegajet-run', *args, '--json'], text=True, capture_output=True, check=True)
+        return json.loads(proc.stdout)
+
+    report = run('plan', path, '--slots', '1', '--ctx', '262144')
+    assert report['family'] == 'hy41/engram' and report['tensor_count'] == 1380
+    assert report['weight_bytes'] + report['host_engram_shard_bytes'] == report['disk_bytes']
+    assert report['host_engram_bytes'] == 35640346464
+    assert report['requested']['arena_bytes_per_rank'] == [28554136576, 28487334144, 28455893248]
+    assert report['single']['arena_bytes_per_rank'] == [32010937344, 31944134912, 31912694016]
+    assert report['single']['spare_bytes_per_card'] == 46128128
+    assert report['swarm']['2']['memory_fits'] and not report['swarm']['2']['feasible']
+    assert not report['swarm']['4']['memory_fits']
+    assert report['swarm']['4']['kv_format'] == 'q8'
+    for ctx in (1024, 262145, 1048704):
+        assert not run('plan', path, '--ctx', str(ctx))['requested']['feasible']
+    entry_report = run('onboard', path, '--name', 'demo', '--out-dir', tmp_path)
+    entry = json.loads((tmp_path / 'engine_entry.json').read_text())['demo']
+    assert entry['active_slots'] == entry['max_chats'] == 1
+    assert entry['ctx_per_slot'] == entry['max_ctx'] == 1048576
+    assert entry['disk_gb'] == 108 and entry_report['kv_format'] == 'q5'
+    assert entry['gguf_shards'] == [s['name'] for s in report['shards']]
+
+
+GOOD = dict(token_matches=640, token_total=640, mean_kl=0, needle_hits=3,
             needle_total=3, tool_call_json='{"value":42}')
 
 
 @pytest.mark.parametrize('change,failed', [({}, None), ({'token_matches': 600}, 'token_parity'),
+    ({'token_matches': 630, 'mean_kl': .001}, None), ({'token_matches': 629}, 'token_parity'),
+    ({'tool_call_json': {'value': 42.0}}, 'tool_call_json'),
+    ({'tool_call_json': {'function': {'name': 'other', 'arguments': {'value': 42}}}}, 'tool_call_json'),
     ({'token_total': 639}, 'token_parity'), ({'mean_kl': 0.01}, 'mean_kl'),
     ({'mean_kl': .002}, 'mean_kl'), ({'mean_kl': -1}, 'mean_kl'),
     ({'tool_call_json': 'oops'}, 'tool_call_json'), ({'tool_call_json': '[]'}, 'tool_call_json'),
@@ -148,7 +259,7 @@ def test_live(monkeypatch, capsys, tmp_path):
 
     monkeypatch.setattr(verify.urllib.request, 'urlopen', respond)
     metrics = tmp_path / 'metrics.json'
-    metrics.write_text(json.dumps(GOOD))
+    metrics.write_text(json.dumps(dict(GOOD, model='test')))
     for flags, rc in [([], 6), (['--smoke-only'], 0), (['--metrics', str(metrics)], 0)]:
         monkeypatch.setattr(sys, 'argv', ['verify', '--endpoint', 'https://example.invalid/v1',
                                          '--model', 'test', *flags])
@@ -188,6 +299,10 @@ def test_broken_response(monkeypatch, capsys):
 def test_profiles():
     profiles = json.loads((REPO / 'engines' / 'vegajet_profiles.json').read_text())
     expected = {'coding-single': 1, 'swarm-10': 10, 'swarm-30': 30, 'long-1m': 1, 'turbo-swarm': 10}
+    for name, ctx in [('hy41-long-256k', 262144), ('hy41-long-512k', 524288), ('hy41-long-1m', 1048576)]:
+        p = profiles.pop(name)
+        assert p['ctx'] == ctx and p['chats'] == 1 and p['temperature'] == 0
+        assert p['reasoning_effort'] == 'high' and 'max_thinking_tokens' not in p
     assert profiles.keys() == expected.keys()
     for name, p in profiles.items():
         assert set(p) == set('ctx chats reasoning_effort max_thinking_tokens temperature top_p min_p turbo park_gb'.split())

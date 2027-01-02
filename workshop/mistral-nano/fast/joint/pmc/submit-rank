@@ -1,0 +1,11 @@
+set -eu
+cd "$B/joint/pmc"
+card=$1
+name=$2
+shift 2
+[[ $card =~ ^[012]$ && $name =~ ^[a-zA-Z0-9._-]+$ && ! -e results/$name.log ]]
+bash "$B/protect" "before $name card $card"
+gpuq explain --cards "$card" >"results/$name.queue" || exit 75
+python3 -IB "$B/early-vrmem"
+gpuq run --cards "$card" --power-cap 175 --max-sec 120 --wait 30 --stop-on-disconnect --purpose nano-fast-screen --desc "Cold-cache Q8 $name, focused architecture counter collection and parity on real Nano data." -- python3 -IB "$PWD/watch.py" "$card" "$PWD/results/$name.jsonl" bash "$PWD/card-rank" "$name" "$@" >"results/$name.log" 2>&1 || { tail -5 "results/$name.log";exit 1; }
+tail -2 "results/$name.log"

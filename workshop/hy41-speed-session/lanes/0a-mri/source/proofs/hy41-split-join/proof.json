@@ -1,0 +1,92 @@
+{
+ "claim": "Expert gate/up and expert down of one row in ONE launch (join64): down groups are numbered behind gate/up and wait only for the activations of their own expert. Same bits.",
+ "mechanism": "share_read",
+ "baseline_us": 1441.9,
+ "forecast_us": 1188.2,
+ "baseline_note": "both launches of the plain step, 41 layers, SIMULATED, without the gap between two launches",
+ "inputs": [
+  {
+   "value": [
+    [
+     32.93,
+     30.18,
+     12
+    ],
+    [
+     34.76,
+     27.94,
+     11
+    ],
+    [
+     36.36,
+     29.21,
+     7
+    ],
+    [
+     38.4,
+     29.07,
+     2
+    ],
+    [
+     37.44,
+     28.85,
+     3
+    ],
+    [
+     36.81,
+     27.9,
+     5
+    ],
+    [
+     36.73,
+     30.07,
+     1
+    ]
+   ],
+   "label": "ESTIMATE",
+   "source": "simulator 3d90b9a1ce3b, us two launches, us joined, layers, per pair gate/down 23/23, 21/23, 22/21, 22/18, 18/21, 16/18, 22+18/21; split/work/rows/join-check.log"
+  }
+ ],
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.254",
+   "--accepted",
+   "1.0",
+   "--target-tok-s",
+   "100"
+  ]
+ ],
+ "iron_rule_note": "plain step, one token",
+ "impact": {
+  "rows": 1,
+  "note": "us per plain step",
+  "parts": [
+   {
+    "op": "expert gate/up + expert down",
+    "layers": 41,
+    "delta_us": 6.19
+   }
+  ],
+  "step_us_saved": 253.7
+ },
+ "refuted_if": "in one load the arm +down64+join64 is less than 80 us a plain step faster (median, en and code) than the base arm, or one token or one best logit differs",
+ "cpu_check": {
+  "log": "split/work/rows/join-check.log"
+ },
+ "not_claimed": {
+  "what": "the full 254 us on the cards; about 95 us of it come from down in tiles of 64 rows alone (arm +down64)",
+  "why": "never on a card; the simulator does not count repeated polls, its waiting groups were never checked against a card, and simulated gains from idle units did not arrive in raw2"
+ },
+ "simulator": {
+  "version": "3d90b9a1ce3b",
+  "log": "split/work/rows/join-check.log"
+ }
+}

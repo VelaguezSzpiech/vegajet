@@ -1,0 +1,4 @@
+set -eu
+gpuq verify
+./ringbench
+exec env QUICK=1 ./splaybench ../wavesplit/group_1536x3072*bin ../wavesplit/group_3072x1536*bin

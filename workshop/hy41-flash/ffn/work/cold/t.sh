@@ -1,0 +1,1 @@
+cd /srv/dev-bulk/builds/hy41/ffn/trips2; for d in 560 450; do PAR=dram=$d python3 -B /srv/dev/projects/hy41-flash/ffn/work/cold/q.py vj_hy41_q8_row1_nb8 - hand48/mod/vj_hy41_out_t.hsaco tl30.hsaco tl40.hsaco tl70.hsaco tl41.hsaco tl71.hsaco tl42.hsaco tl72.hsaco | sed 's/(start[^)]*)//g'; done

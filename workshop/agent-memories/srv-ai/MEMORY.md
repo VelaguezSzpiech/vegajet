@@ -1,0 +1,32 @@
+- [Mistral 5 Nano port](m5n-port.md) — locations, goals, measured speeds, four-chat branch
+- [Muse Glimmer 1.5 port](glimmer15-port.md) — RETIRED 2026-12-22, do not resume unasked; handoff path
+- [Qwen4 engine race](qwen4-race.md) — FINISHED 2026-12-23, live as `vegajet-qwen4`, do not resume speed work unasked
+- [DeepSeek IQ1 RAM-offload engine](ds41-iq1m-engine.md) — PARKED 2026-12-26, IQ1_S, brief path; current state in the project HANDOFF.md
+- [VegaJet public release](vegajet-public-release.md) — all engines on public main since 2026-12-23, release clone path, how to update
+- [DeepSeek: ignore the pruned pack](ds41-drop-pruned.md) — user rule 2026-12-23, IQ1 with all experts only, 200-300 tok/s goal
+- [Hy4.1 daily server](hy41-production.md) — DONE 2026-12-27, command `vegajet-hy41`, 1M context, uncensored default; no more speed work unasked
+- [Hy4.1 Flash engine](hy41-flash-engine.md) — older goals and history; state now in hy41-production
+- [Models to keep](models-to-keep.md) — user wants only DeepSeek IQ1_S, Nano, Qwen4, Hy4.1; list and OK before deleting
+- [Agent workflow lessons](agent-workflow-lessons.md) — audit 2026-12-24: merges first, combined runs, short briefs, preflight, few lanes
+- [IronGate loop skill and handoff](irongate-loop-skill.md) — skill `irongate-loop`, new coordinator session since 2026-12-25, HANDOFF.md path
+- [No small GPU tests](no-small-gpu-tests.md) — user rule 2026-12-25, whole-model runs first, one-card tests only for 200 us per step or more
+- [IQ1_S pruning dropped](iq1s-no-pruning.md) — CLOSED 2026-12-25, prefer VRAM experts instead of dropping, report path
+- [GPU queue speedups](gpuq-speedups.md) — fans, web page, grouping, load-once batching: where they live, how to switch off, no tiny tests on the cards
+- [Card fault guard](card-fault-guard.md) — freezes come from full card resets; lane blocking and reset block live, agents unlock without the user
+- [Hung card: reset it alone](single-card-reset.md) — user order 2026-12-25, automatic tool `gpuq-card-reset`, no PC restart, no asking
+- [Hy4.1 prefill may use 8/16-bit math](hy41-prefill-int8-ok.md) — user yes 2026-12-25, prefill only, decode unchanged
+- [Kernel simulator](irongate-simulator.md) — forecasts any MI50 kernel on the CPU, path, accuracy, use before every card run
+- [Hy4.1 draft may use Q8](hy41-draft-q8-ok.md) — user yes 2026-12-25, draft model weights only, main model unchanged
+- [Decide technical questions alone](decide-technical-questions.md) — user order 2026-12-25, no more expert questions, decide and report; Hy4.1 rule = median of eight nudges
+- [Qwen4 swarm 120K](qwen4-swarm-120k.md) — sprint FINISHED 2026-12-27, do not resume unasked; strict quality floor for lossy speed switches; only abliterated weights; /srv/dev/projects/qwen4-race/HANDOFF.md
+- [DeepSeek prefill: precise 8-bit version](ds41-prefill8-precise.md) — user choice 2026-12-25, largest part in two planes (`1fe`), only this variant
+- [DeepSeek agent orders](ds41-agent-orders.md) — PARKED by the user 2026-12-26 20:11, do not resume unasked; about 76 tok/s real prose with drafts at 1M, HANDOFF.md path
+- [Hy4.1 agent orders](hy41-agent-orders.md) — older orders, standing approvals, lessons
+- [Shared agent layer](shared-agent-layer.md) — one rules file and skill set for Claude, Codex, agy, pi
+- [Hillclimb loop](hillclimb-loop.md) — skill `hillclimb`, user liked the Nano/Qwen4 sprint pace, no score program yet at 2026-12-26
+- [DeepSeek prefill retired](ds41-prefill-retired.md) — user order 2026-12-26, goal reached and merged into the test version, no more work or reports on it, decode only
+- [Hy4.1 sprint 12-27 b](hy41-sprint-1227b.md) — installed bab54646, rollback 8c872fe2, reading and multi-session work open
+- [Heat limits stay at 88/71](heat-limits-88-71.md) — user decision 2026-12-28, cooling counts as solved
+- [One workflow: vj](vj-shared-workflow.md) — shared command for all engines since 2026-12-28, extend it, next is Hy4.1 at 1M
+- [Shared engine parts](vegajet-shared-parts.md) — local branch `shared/engines-base` since 2026-12-28, live Qwen4 uses it since 12-29; Sonnet subagents welcome
+- [Nano loop skill](nano-loop-skill.md) — free local workers in checked loops, built 2026-12-28 for all harnesses, first real run still open

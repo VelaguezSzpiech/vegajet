@@ -32374,6 +32374,9 @@ serve::GenerateResult VmEngine::generate_impl(const serve::GenerateRequest& requ
                      depth_gov.draft_ms(), depth_gov_cfg.hysteresis, depth_gov_cfg.reprobe_every,
                      depth_gov_cfg.force_probe ? ", forced DSpark probe" : "",
                      depth_gov_cfg.fixed_cost ? ", fixed cost" : "");
+    // Unlike DSPARK_TRACE this aggregate contains no token IDs, prompts, probabilities or paths.
+    if (depth_gov.config().recover_stale)
+        std::fprintf(stderr, "[vegajet] ds41 recovery armed: bounded paid probes (measured linear smart-v2)\n");
     dspark_smart::DepthBackoff depth_backoff;
     if (smart_v2) std::fprintf(stderr, "[vegajet] dspark smart exit v2: one-cycle M=2/M=6 depth backoff%s\n",
         depth_gov.config().smart_v2 ? ", paid-root model, max 2 skipped proposals" : "");
@@ -32566,6 +32569,7 @@ serve::GenerateResult VmEngine::generate_impl(const serve::GenerateRequest& requ
         async_spec::StepTicket<vmds41::EngramHost> draft_root;
         // A zero-pinned step skips the proposal; the target path is chosen at depth_gov_after_verify.
         bool depth_gov_raw = false;
+        bool recovery_probe = false;
         int32_t depth_gov_guess = -1;  // free M=2 draft for a k=0 verify row (probe top-1 / suffix continuation)
         double depth_gov_draft_ms = 0.0, depth_gov_verify_ms = 0.0;
         // DFly2-B6: one block of B-1 drafts per verify, all of them from the tap of the row that predicted `next`.
@@ -32819,6 +32823,7 @@ serve::GenerateResult VmEngine::generate_impl(const serve::GenerateRequest& requ
                         const float* probs_ptr = (n_conf > 0u) ? draft_probs.data() : nullptr;
                         auto gd = root_policy.on ? spec_cascade::DepthGovDecision{} : depth_gov.choose(gov_cap, probs_ptr, n_conf);
                         if (root_policy.on) root_policy.at(pos), gd.k = root_policy.choose(gov_cap, probs_ptr, n_conf);
+                        recovery_probe = gd.recovery;
                         if (dspark_trace) {
                             // Include the discarded slots: the post-verify window alone cannot explain a cut.
                             std::fprintf(stderr, "[dspark-depth] pos=%u gov=%u probe=%d candidates=", pos, gd.k, int(gd.probe));
@@ -32889,7 +32894,8 @@ serve::GenerateResult VmEngine::generate_impl(const serve::GenerateRequest& requ
                         if (std::FILE* f = std::fopen(cap_file, "r")) { if (std::fscanf(f, "%u", &cap) != 1) cap = 0; std::fclose(f); }
                         if (cap && K > cap) K = cap;
                     }
-                    bool smart_stop = smart && !prose_tree && (K < n_conf || !exit_policy.extend(draft_probs.data(), K));
+                    // The recovery experiment measures a linear neural prefix, never an extended or rewritten one.
+                    bool smart_stop = recovery_probe || (smart && !prose_tree && (K < n_conf || !exit_policy.extend(draft_probs.data(), K)));
                     const uint32_t chain = m12_chain && K && n_conf == K && tap.ready(pos) && tap.predicted == anchor
                         ? ds41tree::chain_take(pos, context_capacity(), room, K, draft_probs[K - 1]) : 0u;
                     if (chain || (dloop_on && !smart_stop && !dspark_conf_cut && K == dsparkdloop::kWidth && neural_room > K)) {
@@ -33015,7 +33021,7 @@ serve::GenerateResult VmEngine::generate_impl(const serve::GenerateRequest& requ
                 }
                 // After smart exit/backoff, try a variable-length phrase per
                 // slot. Keep stock splices and never index confidence past K.
-                if (phrase_cap > K && dspark_draft && !spliced && draft_probs_n && draft_probs_n <= K) {
+                if (!recovery_probe && phrase_cap > K && dspark_draft && !spliced && draft_probs_n && draft_probs_n <= K) {
                     auto longer = phrase::expand(cascade.index(), dd.data(), draft_probs.data(), draft_probs_n,
                                                  phrase_cap, phrase_valid);
                     if (longer.n > K && std::equal(dd.begin(), dd.begin() + K, longer.ids.begin())) {
@@ -33052,7 +33058,7 @@ serve::GenerateResult VmEngine::generate_impl(const serve::GenerateRequest& requ
                 // W88: hand branch B to step_batch only when the verified chain is exactly the neural a1..a3 the
                 // top-2 / dual Markov twins ran on (no DLoop, splice or suffix rewrite of those rows).
                 r.tree_b = {{-1, -1}};
-                if (dspark_draft && root_rescue && !spliced && !loop_start) {
+                if (!recovery_probe && dspark_draft && root_rescue && !spliced && !loop_start) {
                     r.prose_proposal = ds41tree::make_root_rescue(next, dd, tree_b[0], draft_probs[0], room);
                     rescue_attempts += r.prose_proposal.M != 0;
                 } else if (dspark_draft && m12_tree) {
@@ -33176,7 +33182,8 @@ serve::GenerateResult VmEngine::generate_impl(const serve::GenerateRequest& requ
                         // A two-sibling pass has one attainable acceptance but M=3
                         // tree latency. Don't train either linear timing bin on it.
                         depth_gov.observe_cycle(false, K, static_cast<uint32_t>(acc),
-                                                rescued_tree ? 0.0 : depth_gov_verify_ms, depth_gov_draft_ms);
+                                                rescued_tree ? 0.0 : depth_gov_verify_ms, depth_gov_draft_ms, 0u,
+                                                r.last_verify_batched && !rescued_tree && !spliced && !moe_live_rows);
                         if (depth_gov.config().smart_v2 && exit_policy.take_cooldown()) depth_gov.note_weak_misses();
                         depth_gov_verify_sum_ms += depth_gov_verify_ms;
                         ++depth_gov_verify_n;
@@ -34008,6 +34015,11 @@ serve::GenerateResult VmEngine::generate_impl(const serve::GenerateRequest& requ
                      static_cast<unsigned long long>(cg.probes()), cg.acceptance(), int(cg.enabled()));
     }
     if (depth_gov_on && (depth_gov_raw_steps || depth_gov_probe_steps || depth_gov_verify_n)) {
+        if (depth_gov.config().recover_stale)
+            std::fprintf(stderr, "[vegajet] ds41 recovery: attempted=%llu measured=%llu profitable=%llu\n",
+                         static_cast<unsigned long long>(depth_gov.recovery_attempts()),
+                         static_cast<unsigned long long>(depth_gov.recovery_measured()),
+                         static_cast<unsigned long long>(depth_gov.recovery_profitable()));
         if (depth_gov.config().smart_v2)
             std::fprintf(stderr, "[vegajet] smart_v2: verify_ms M1=%.3f M2=%.3f M3=%.3f M4=%.3f draft=%.3f\n",
                          depth_gov.verify_ms(1), depth_gov.verify_ms(2), depth_gov.verify_ms(3),

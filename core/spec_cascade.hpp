@@ -454,6 +454,7 @@ struct DepthGovDecision {
     bool     probe = false;    // this decision came from a re-probe (confidence sampled)
     double   expected = 1.0, cost_ms = 9.37, rate = 0.0;
     std::vector<DepthGovRow> table;
+    bool recovery = false;     // actually overriding a zero decision, not an ordinary confidence probe
 };
 class CostAwareDepthGovernor {
 public:
@@ -475,7 +476,7 @@ public:
     void observe_verify(uint32_t m, double ms);
     void observe_accept(uint32_t proposed, uint32_t accepted);
     void observe_cycle(bool raw_step, uint32_t k_proposed, uint32_t accepted, double verify_ms,
-                       double draft_ms, uint32_t suffix_match_len = 0);
+                       double draft_ms, uint32_t suffix_match_len = 0, bool comparable_verify = true);
     // Cheap regime signals: a long suffix match or an accepted suffix cycle un-pins zero for one probe.
     void note_suffix_match(uint32_t match_len);
     void note_easy_cycle(uint32_t accepted);
@@ -490,6 +491,9 @@ public:
     uint64_t raw_steps() const { return raw_steps_; }
     uint64_t probe_steps() const { return probe_steps_; }
     uint64_t reprobes() const { return reprobes_; }
+    uint64_t recovery_attempts() const { return recovery_attempts_; }
+    uint64_t recovery_measured() const { return recovery_measured_; }
+    uint64_t recovery_profitable() const { return recovery_profitable_; }
     const DepthCostConfig& config() const { return cfg_; }
 private:
     // Only completed verifies count: a raw step is not a rejected draft.
@@ -516,8 +520,9 @@ private:
     uint64_t raw_steps_ = 0, probe_steps_ = 0, reprobes_ = 0;
     uint64_t decision_step_ = 0, verify_step_[13] = {}, last_recovery_ = 0;
     uint32_t recovery_interval_ = 0, pending_recovery_m_ = 0;
+    uint64_t recovery_attempts_ = 0, recovery_measured_ = 0, recovery_profitable_ = 0;
 };
-// Parse VJ_DS41_DEPTH_GOV (+ REPROBE / HYST / PROBE / PROBE_K / RAW_MS / RAW_STEP / FIXED_COST). Off unless set; the
+// Parse VJ_DS41_DEPTH_GOV (+ REPROBE / HYST / PROBE / PROBE_K / RECOVERY / RAW_MS / RAW_STEP / FIXED_COST). Off unless set; the
 // zero-flag DS4.1 defaults promote VJ_DS41_DEPTH_GOV=1 under VJ_DS41_DSPARK=1 (explicit 0 still wins).
 DepthCostConfig depth_gov_from_env(DepthCostConfig base = {}, std::string* note = nullptr);
 ds41round::Config round_config(const DepthCostConfig& cfg, uint32_t giga_width = 0);

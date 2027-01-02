@@ -493,7 +493,7 @@ CostAwareDepthGovernor::CostAwareDepthGovernor(DepthCostConfig cfg) : cfg_(cfg) 
     if (cfg_.suffix_probe_match == 0u) cfg_.suffix_probe_match = 8u;
     if (cfg_.fixed_cost) seed_fixed_costs(cfg_);
     cfg_.smart_v2 = cfg_.smart_v2 && cfg_.k0_verify_row && cfg_.k0_m1 && !cfg_.raw_step && !cfg_.fixed_cost;
-    cfg_.recover_stale = cfg_.recover_stale && cfg_.smart_v2;
+    cfg_.recover_stale = cfg_.enabled && cfg_.recover_stale && cfg_.smart_v2;
     if (cfg_.smart_v2) {
         // A verify root is not the scalar 9.37 ms plan. Use the existing
         // verify calibration until the first M=1 observation replaces it.
@@ -529,6 +529,7 @@ void CostAwareDepthGovernor::reset() {
     since_reprobe_ = 0;
     raw_steps_ = probe_steps_ = reprobes_ = 0;
     decision_step_ = last_recovery_ = 0;
+    recovery_attempts_ = recovery_measured_ = recovery_profitable_ = 0;
     for (uint64_t& step : verify_step_) step = 0;
     recovery_interval_ = std::max(8u, cfg_.reprobe_every);
     pending_recovery_m_ = 0;
@@ -548,7 +549,7 @@ void CostAwareDepthGovernor::observe_verify(uint32_t m, double ms) {
         ver_ms_[m] = (1.0 - cfg_.ema) * ver_ms_[m] + cfg_.ema * ms;
     }
     if (ver_n_[m] < 0xFFFFFFFFu) ++ver_n_[m];
-    verify_step_[m] = decision_step_;
+    if (cfg_.recover_stale) verify_step_[m] = decision_step_;
 }
 
 double CostAwareDepthGovernor::verify_ms(uint32_t m) const {
@@ -636,8 +637,7 @@ DepthGovDecision CostAwareDepthGovernor::evaluate(uint32_t cap, const float* pro
 }
 
 DepthGovDecision CostAwareDepthGovernor::choose(uint32_t cap, const float* probs, uint32_t n_probs) {
-    ++decision_step_;
-    pending_recovery_m_ = 0;
+    if (cfg_.recover_stale) { ++decision_step_; pending_recovery_m_ = 0; }
     DepthGovDecision d = evaluate(cap, probs, n_probs, cfg_.smart_v2);
     const bool was_probe = probe_due_;
     if (was_probe) { probe_due_ = false; ++probe_steps_; }
@@ -678,13 +678,15 @@ DepthGovDecision CostAwareDepthGovernor::choose(uint32_t cap, const float* probs
     // A confidence-only probe can pay for proposals repeatedly without ever
     // obtaining new speculative timing evidence. On a confident paid probe,
     // occasionally verify a bounded real prefix even if the old table says zero.
-    if (cfg_.recover_stale && was_probe && pick == 0u && d.table.size() > 1u &&
-        probs && n_probs && std::isfinite(probs[0]) && probs[0] >= 0.8f &&
+    if (cfg_.recover_stale && ver_n_[1] && was_probe && pick == 0u && d.table.size() > 1u &&
+        probs && n_probs && std::isfinite(probs[0]) && probs[0] >= 0.8f && probs[0] <= 1.0f &&
         decision_step_ - last_recovery_ >= recovery_interval_) {
         const uint32_t k = std::min({std::max(1u, cfg_.probe_k), 3u, uint32_t(d.table.size() - 1u)});
         const uint32_t m = k + 1u;
         if (!ver_n_[m] || decision_step_ - verify_step_[m] >= recovery_interval_) {
             pick = k;
+            d.recovery = true;
+            ++recovery_attempts_;
             pending_recovery_m_ = m;
             last_recovery_ = decision_step_;
         }
@@ -720,8 +722,7 @@ void CostAwareDepthGovernor::note_weak_misses() {
 }
 
 DepthGovDecision CostAwareDepthGovernor::choose_raw() {
-    ++decision_step_;
-    pending_recovery_m_ = 0;
+    if (cfg_.recover_stale) { ++decision_step_; pending_recovery_m_ = 0; }
     ++raw_steps_;
     ++zero_streak_;
     ++since_reprobe_;
@@ -768,7 +769,7 @@ void CostAwareDepthGovernor::observe_accept(uint32_t proposed, uint32_t accepted
 
 void CostAwareDepthGovernor::observe_cycle(bool raw_step, uint32_t k_proposed, uint32_t accepted,
                                             double verify_ms_obs, double draft_ms,
-                                            uint32_t suffix_match_len) {
+                                            uint32_t suffix_match_len, bool comparable_verify) {
     if (suffix_match_len) note_suffix_match(suffix_match_len);
     if (!cfg_.fixed_cost && draft_ms > 0.0 && std::isfinite(draft_ms) && (!raw_step || k_proposed == 0u)) {
         draft_ms_ = cfg_.smart_v2 && !draft_n_ ? draft_ms : (1.0 - cfg_.ema) * draft_ms_ + cfg_.ema * draft_ms;
@@ -776,16 +777,24 @@ void CostAwareDepthGovernor::observe_cycle(bool raw_step, uint32_t k_proposed, u
     }
     if (raw_step) return;  // C(0) stays the seeded raw M=1 step cost
     observe_accept(k_proposed, accepted);
-    if (k_proposed <= cfg_.k_max && verify_ms_obs > 0.0) {
-        observe_verify(k_proposed + 1u, verify_ms_obs);
-        if (cfg_.recover_stale && pending_recovery_m_ == k_proposed + 1u && std::isfinite(verify_ms_obs)) {
-            const double cost = verify_ms_obs + std::max(0.0, draft_ms);
-            const bool profitable = cost < (1.0 + std::min(k_proposed, accepted)) * cycle_cost_ms(0u);
-            const uint32_t base = std::max(8u, cfg_.reprobe_every);
-            // Do not thrash during genuinely persistent slow verification.
-            recovery_interval_ = profitable ? base : std::max(base, std::min(256u, 2u * std::min(256u, recovery_interval_)));
-            pending_recovery_m_ = 0;
+    if (pending_recovery_m_) {
+        // A shorter smart-exit width, a serial fallback, a tree or a missing timer is not
+        // a measurement of the requested linear batch. Never refresh the stale bin from it.
+        const bool observed = comparable_verify && k_proposed + 1u == pending_recovery_m_ &&
+            verify_ms_obs > 0.0 && std::isfinite(verify_ms_obs) && draft_ms > 0.0 && std::isfinite(draft_ms);
+        bool profitable = false;
+        if (observed) {
+            observe_verify(pending_recovery_m_, verify_ms_obs);
+            ++recovery_measured_;
+            const double cost = verify_ms_obs + draft_ms;
+            profitable = cost < (1.0 + std::min(k_proposed, accepted)) * cycle_cost_ms(0u);
+            if (profitable) ++recovery_profitable_;
         }
+        const uint32_t base = std::max(8u, cfg_.reprobe_every);
+        recovery_interval_ = profitable ? base : std::max(base, std::min(256u, 2u * std::min(256u, recovery_interval_)));
+        pending_recovery_m_ = 0;
+    } else if (k_proposed <= cfg_.k_max && verify_ms_obs > 0.0) {
+        observe_verify(k_proposed + 1u, verify_ms_obs);
     }
 }
 

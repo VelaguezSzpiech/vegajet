@@ -4,7 +4,7 @@
 // alone and has three norms in a row. Here each of kSiteGroups groups loads its part of fn while it waits for the peers, and the groups meet
 // once: with yg = y * post_norm and x' = x + (inv * post) yg everything follows from sums over x and yg:
 //   fn_k . x' = A_k + inv B_k,   |x'|^2 = sum_c G_cc + 2 a_c X_c + a_c^2 Y,   |sum_c pre_c x'_c|^2 = sum_cd pre_c pre_d <x'_c, x'_d>.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #ifdef HY41_EMU
 #include "tests/hy41_emu_amd.hpp"
 #define GP(T, v) reinterpret_cast<T*>(v)
@@ -13,9 +13,9 @@
 #define GP(T, v) VJ_GLOBAL_PTR(T, v)
 #endif
 #include "core/hy41_ffn_abi.hpp"
-#include "ops/kernels/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
 #ifdef VJ_HY_SITE_AHEAD
-#include "ops/kernels/vj_hy41_ahead_role.hiph"
+#include "ops/kernels/hy41/vj_hy41_ahead_role.hiph"
 #endif
 using namespace vegajet::hy41;
 // A value that all threads of the group share decides about later barriers: take it from the first lane, or the compiler may keep lanes apart
@@ -27,7 +27,7 @@ using namespace vegajet::hy41;
 #define HY_SAME(v) __builtin_amdgcn_readfirstlane(v)
 #endif
 #ifdef VJ_HY_SITE_LINES       // with VJ_HY_SITE_SEND: 64-byte lines instead of 16-byte cells between the cards, 13 KB instead of 16
-#include "ops/kernels/vj_hy41_lines.hiph"
+#include "ops/kernels/hy41/vj_hy41_lines.hiph"
 #endif
 #ifdef VJ_HY_SITE_SEND
 #define VJ_HY_TEAMS 2u          // two teams of 128 threads load half of the matrices each: two rounds of loads instead of four

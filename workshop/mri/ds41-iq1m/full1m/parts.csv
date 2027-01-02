@@ -1,0 +1,358 @@
+text,rows,steps,part,ms_a_step,above_minimum_ms
+pn1m@1047744,1,94,"RAM copy, no card works",0.423,0.423
+pn1m@1047744,1,94,attention core,1.123,0.8017
+pn1m@1047744,1,94,attention matrices,2.3279,0.6097
+pn1m@1047744,1,94,"copies, pushes, waits",1.0318,0.3252
+pn1m@1047744,1,94,draft: body,1.5173,
+pn1m@1047744,1,94,draft: copies,0.0475,
+pn1m@1047744,1,94,draft: head,0.6682,
+pn1m@1047744,1,94,front q_a+KV,0.8188,0.2318
+pn1m@1047744,1,94,host: around,0.112,0.112
+pn1m@1047744,1,94,host: draft part,0.1256,0.1256
+pn1m@1047744,1,94,host: main model,0.3182,0.3182
+pn1m@1047744,1,94,index,1.029,0.8491
+pn1m@1047744,1,94,"posts, state mix, prepare",1.9356,1.413
+pn1m@1047744,1,94,routed Down,1.4572,0.9329
+pn1m@1047744,1,94,routed gate/up,1.6964,1.0146
+pn1m@1047744,1,94,"router, head, Engram, other",0.8729,0.7465
+pn1m@1047744,1,94,shared expert,1.1799,0.545
+pn1m@1047744,2,37,"RAM copy, no card works",0.4668,0.4668
+pn1m@1047744,2,37,attention core,1.6982,1.182
+pn1m@1047744,2,37,attention matrices,3.4522,1.7298
+pn1m@1047744,2,37,"copies, pushes, waits",1.0679,0.3775
+pn1m@1047744,2,37,draft: body,1.5455,
+pn1m@1047744,2,37,draft: copies,0.0495,
+pn1m@1047744,2,37,draft: head,0.6498,
+pn1m@1047744,2,37,front q_a+KV,0.8897,0.3026
+pn1m@1047744,2,37,host: around,0.1417,0.1417
+pn1m@1047744,2,37,host: draft part,0.1305,0.1305
+pn1m@1047744,2,37,host: main model,0.5346,0.5346
+pn1m@1047744,2,37,index,1.444,1.2357
+pn1m@1047744,2,37,"posts, state mix, prepare",3.1189,2.2535
+pn1m@1047744,2,37,routed Down,1.8954,1.3146
+pn1m@1047744,2,37,routed gate/up,2.6487,1.7965
+pn1m@1047744,2,37,"router, head, Engram, other",1.0496,0.9066
+pn1m@1047744,2,37,shared expert,1.7023,1.0688
+pn1m@1047744,3,16,"RAM copy, no card works",0.8723,0.8723
+pn1m@1047744,3,16,attention core,1.966,1.254
+pn1m@1047744,3,16,attention matrices,3.5409,1.8224
+pn1m@1047744,3,16,"copies, pushes, waits",1.1577,0.4399
+pn1m@1047744,3,16,draft: body,1.5255,
+pn1m@1047744,3,16,draft: copies,0.0481,
+pn1m@1047744,3,16,draft: head,0.6217,
+pn1m@1047744,3,16,front q_a+KV,0.9507,0.3637
+pn1m@1047744,3,16,host: around,0.1518,0.1518
+pn1m@1047744,3,16,host: draft part,0.1217,0.1217
+pn1m@1047744,3,16,host: main model,0.9735,0.9735
+pn1m@1047744,3,16,index,1.7697,1.5625
+pn1m@1047744,3,16,"posts, state mix, prepare",3.3653,2.3803
+pn1m@1047744,3,16,routed Down,2.5824,1.8356
+pn1m@1047744,3,16,routed gate/up,3.9049,2.6018
+pn1m@1047744,3,16,"router, head, Engram, other",1.0941,0.9496
+pn1m@1047744,3,16,shared expert,1.8383,1.205
+pn1m@1047744,4,3,"RAM copy, no card works",0.4921,0.4921
+pn1m@1047744,4,3,attention core,3.0712,2.1632
+pn1m@1047744,4,3,attention matrices,3.7653,2.0496
+pn1m@1047744,4,3,"copies, pushes, waits",1.1526,0.4475
+pn1m@1047744,4,3,draft: body,1.5741,
+pn1m@1047744,4,3,draft: copies,0.0432,
+pn1m@1047744,4,3,draft: head,0.6185,
+pn1m@1047744,4,3,front q_a+KV,1.0296,0.4426
+pn1m@1047744,4,3,host: around,0.2154,0.2154
+pn1m@1047744,4,3,host: draft part,0.0989,0.0989
+pn1m@1047744,4,3,host: main model,0.7237,0.7237
+pn1m@1047744,4,3,index,2.3024,2.0965
+pn1m@1047744,4,3,"posts, state mix, prepare",3.735,2.6304
+pn1m@1047744,4,3,routed Down,3.1748,2.3051
+pn1m@1047744,4,3,routed gate/up,4.6076,3.1086
+pn1m@1047744,4,3,"router, head, Engram, other",1.1786,1.034
+pn1m@1047744,4,3,shared expert,2.0484,1.4139
+p1m@1047744,3,26,"RAM copy, no card works",0.6184,0.6184
+p1m@1047744,3,26,attention core,1.9608,1.2487
+p1m@1047744,3,26,attention matrices,3.5519,1.8331
+p1m@1047744,3,26,"copies, pushes, waits",1.1693,0.4488
+p1m@1047744,3,26,draft: body,1.5662,
+p1m@1047744,3,26,draft: copies,0.0554,
+p1m@1047744,3,26,draft: head,0.557,
+p1m@1047744,3,26,front q_a+KV,0.9543,0.3672
+p1m@1047744,3,26,host: around,0.1684,0.1684
+p1m@1047744,3,26,host: draft part,0.1429,0.1429
+p1m@1047744,3,26,host: main model,0.927,0.927
+p1m@1047744,3,26,index,1.7452,1.539
+p1m@1047744,3,26,"posts, state mix, prepare",3.3894,2.4044
+p1m@1047744,3,26,routed Down,2.6586,1.9038
+p1m@1047744,3,26,routed gate/up,4.029,2.7142
+p1m@1047744,3,26,"router, head, Engram, other",1.0934,0.9494
+p1m@1047744,3,26,shared expert,1.8378,1.2046
+p1m@1047744,1,32,"RAM copy, no card works",0.5168,0.5168
+p1m@1047744,1,32,attention core,1.1274,0.8048
+p1m@1047744,1,32,attention matrices,2.3328,0.6103
+p1m@1047744,1,32,"copies, pushes, waits",1.0412,0.3217
+p1m@1047744,1,32,draft: body,1.4147,
+p1m@1047744,1,32,draft: copies,0.049,
+p1m@1047744,1,32,draft: head,0.5089,
+p1m@1047744,1,32,front q_a+KV,0.8184,0.2313
+p1m@1047744,1,32,host: around,0.1247,0.1247
+p1m@1047744,1,32,host: draft part,0.1281,0.1281
+p1m@1047744,1,32,host: main model,0.3596,0.3596
+p1m@1047744,1,32,index,1.0215,0.8421
+p1m@1047744,1,32,"posts, state mix, prepare",1.9854,1.4628
+p1m@1047744,1,32,routed Down,1.5026,0.9683
+p1m@1047744,1,32,routed gate/up,1.7015,1.026
+p1m@1047744,1,32,"router, head, Engram, other",0.8766,0.7491
+p1m@1047744,1,32,shared expert,1.1804,0.5455
+p1m@1047744,4,17,"RAM copy, no card works",0.3556,0.3556
+p1m@1047744,4,17,attention core,3.08,2.172
+p1m@1047744,4,17,attention matrices,3.7877,2.0654
+p1m@1047744,4,17,"copies, pushes, waits",1.2319,0.5029
+p1m@1047744,4,17,draft: body,1.5853,
+p1m@1047744,4,17,draft: copies,0.0589,
+p1m@1047744,4,17,draft: head,0.5513,
+p1m@1047744,4,17,front q_a+KV,1.0333,0.4462
+p1m@1047744,4,17,host: around,0.2109,0.2109
+p1m@1047744,4,17,host: draft part,0.1495,0.1495
+p1m@1047744,4,17,host: main model,1.064,1.064
+p1m@1047744,4,17,index,2.2281,2.0204
+p1m@1047744,4,17,"posts, state mix, prepare",3.8015,2.6969
+p1m@1047744,4,17,routed Down,3.2412,2.3347
+p1m@1047744,4,17,routed gate/up,5.0083,3.4008
+p1m@1047744,4,17,"router, head, Engram, other",1.2005,1.0554
+p1m@1047744,4,17,shared expert,2.0449,1.4116
+p1m@1047744,2,8,"RAM copy, no card works",0.6941,0.6941
+p1m@1047744,2,8,attention core,1.6882,1.1722
+p1m@1047744,2,8,attention matrices,3.46,1.7307
+p1m@1047744,2,8,"copies, pushes, waits",1.0476,0.3541
+p1m@1047744,2,8,draft: body,1.6289,
+p1m@1047744,2,8,draft: copies,0.0491,
+p1m@1047744,2,8,draft: head,0.5575,
+p1m@1047744,2,8,front q_a+KV,0.8887,0.3016
+p1m@1047744,2,8,host: around,0.1487,0.1487
+p1m@1047744,2,8,host: draft part,0.1286,0.1286
+p1m@1047744,2,8,host: main model,0.585,0.585
+p1m@1047744,2,8,index,1.443,1.2346
+p1m@1047744,2,8,"posts, state mix, prepare",3.1954,2.33
+p1m@1047744,2,8,routed Down,1.8779,1.305
+p1m@1047744,2,8,routed gate/up,2.8046,1.9038
+p1m@1047744,2,8,"router, head, Engram, other",1.041,0.8982
+p1m@1047744,2,8,shared expert,1.6984,1.0651
+p1m@1047744,6,4,"RAM copy, no card works",0.5622,0.5622
+p1m@1047744,6,4,attention core,3.5462,2.2462
+p1m@1047744,6,4,attention matrices,4.8407,2.9701
+p1m@1047744,6,4,"copies, pushes, waits",1.59,0.7833
+p1m@1047744,6,4,draft: body,1.9476,
+p1m@1047744,6,4,draft: copies,0.0765,
+p1m@1047744,6,4,draft: head,0.5511,
+p1m@1047744,6,4,front q_a+KV,1.42,0.8329
+p1m@1047744,6,4,host: around,0.3588,0.3588
+p1m@1047744,6,4,host: draft part,0.1751,0.1751
+p1m@1047744,6,4,host: main model,1.505,1.505
+p1m@1047744,6,4,index,3.0015,2.7943
+p1m@1047744,6,4,"posts, state mix, prepare",4.007,2.7872
+p1m@1047744,6,4,routed Down,4.5073,3.3503
+p1m@1047744,6,4,routed gate/up,7.9435,5.4436
+p1m@1047744,6,4,"router, head, Engram, other",1.4139,1.2686
+p1m@1047744,6,4,shared expert,2.4346,1.75
+p1m@1047744,5,2,"RAM copy, no card works",0.4804,0.4804
+p1m@1047744,5,2,attention core,3.1191,2.0151
+p1m@1047744,5,2,attention matrices,4.7299,3.0061
+p1m@1047744,5,2,"copies, pushes, waits",1.3063,0.5696
+p1m@1047744,5,2,draft: body,1.6527,
+p1m@1047744,5,2,draft: copies,0.0492,
+p1m@1047744,5,2,draft: head,0.5499,
+p1m@1047744,5,2,front q_a+KV,1.2302,0.6432
+p1m@1047744,5,2,host: around,0.2124,0.2124
+p1m@1047744,5,2,host: draft part,0.1171,0.1171
+p1m@1047744,5,2,host: main model,1.2944,1.2944
+p1m@1047744,5,2,index,2.5614,2.3565
+p1m@1047744,5,2,"posts, state mix, prepare",4.2473,3.0231
+p1m@1047744,5,2,routed Down,3.795,2.7853
+p1m@1047744,5,2,routed gate/up,5.9174,4.0091
+p1m@1047744,5,2,"router, head, Engram, other",1.3523,1.2076
+p1m@1047744,5,2,shared expert,2.3217,1.6882
+p-anne@1200,1,82,"RAM copy, no card works",0.86,0.86
+p-anne@1200,1,82,attention core,1.1297,0.8097
+p-anne@1200,1,82,attention matrices,2.2005,0.5489
+p-anne@1200,1,82,"copies, pushes, waits",0.908,0.2363
+p-anne@1200,1,82,draft: body,1.5206,
+p-anne@1200,1,82,draft: copies,0.0483,
+p-anne@1200,1,82,draft: head,0.7208,
+p-anne@1200,1,82,front q_a+KV,0.8507,0.2636
+p-anne@1200,1,82,host: around,0.1328,0.1328
+p-anne@1200,1,82,host: draft part,0.1367,0.1367
+p-anne@1200,1,82,host: main model,0.6346,0.6346
+p-anne@1200,1,82,index,0.2393,0.1143
+p-anne@1200,1,82,"posts, state mix, prepare",1.7413,1.2187
+p-anne@1200,1,82,routed Down,1.6578,1.1471
+p-anne@1200,1,82,routed gate/up,1.9888,1.2528
+p-anne@1200,1,82,"router, head, Engram, other",0.8583,0.7332
+p-anne@1200,1,82,shared expert,1.1635,0.5264
+p-anne@1200,3,19,"RAM copy, no card works",0.7968,0.7968
+p-anne@1200,3,19,attention core,1.9662,1.2542
+p-anne@1200,3,19,attention matrices,3.3882,1.7377
+p-anne@1200,3,19,"copies, pushes, waits",1.0357,0.3555
+p-anne@1200,3,19,draft: body,1.5337,
+p-anne@1200,3,19,draft: copies,0.0489,
+p-anne@1200,3,19,draft: head,0.6978,
+p-anne@1200,3,19,front q_a+KV,0.9473,0.3602
+p-anne@1200,3,19,host: around,0.2099,0.2099
+p-anne@1200,3,19,host: draft part,0.131,0.131
+p-anne@1200,3,19,host: main model,1.3203,1.3203
+p-anne@1200,3,19,index,0.3428,0.1876
+p-anne@1200,3,19,"posts, state mix, prepare",3.126,2.1162
+p-anne@1200,3,19,routed Down,2.8703,2.1265
+p-anne@1200,3,19,routed gate/up,4.1161,2.7731
+p-anne@1200,3,19,"router, head, Engram, other",1.0608,0.9186
+p-anne@1200,3,19,shared expert,1.8437,1.2096
+p-anne@1200,2,35,"RAM copy, no card works",0.7708,0.7708
+p-anne@1200,2,35,attention core,1.6787,1.1627
+p-anne@1200,2,35,attention matrices,3.2867,1.636
+p-anne@1200,2,35,"copies, pushes, waits",0.9502,0.2944
+p-anne@1200,2,35,draft: body,1.5316,
+p-anne@1200,2,35,draft: copies,0.0487,
+p-anne@1200,2,35,draft: head,0.7152,
+p-anne@1200,2,35,front q_a+KV,0.881,0.2939
+p-anne@1200,2,35,host: around,0.1508,0.1508
+p-anne@1200,2,35,host: draft part,0.1436,0.1436
+p-anne@1200,2,35,host: main model,0.7674,0.7674
+p-anne@1200,2,35,index,0.3373,0.1823
+p-anne@1200,2,35,"posts, state mix, prepare",2.9618,2.0716
+p-anne@1200,2,35,routed Down,2.1732,1.5863
+p-anne@1200,2,35,routed gate/up,2.8605,1.9595
+p-anne@1200,2,35,"router, head, Engram, other",1.0225,0.8816
+p-anne@1200,2,35,shared expert,1.7087,1.0749
+p-anne@1200,4,3,"RAM copy, no card works",1.6184,1.6184
+p-anne@1200,4,3,attention core,3.1257,2.2177
+p-anne@1200,4,3,attention matrices,3.6051,1.9546
+p-anne@1200,4,3,"copies, pushes, waits",1.0921,0.3924
+p-anne@1200,4,3,draft: body,1.5383,
+p-anne@1200,4,3,draft: copies,0.0523,
+p-anne@1200,4,3,draft: head,0.615,
+p-anne@1200,4,3,front q_a+KV,1.0217,0.4346
+p-anne@1200,4,3,host: around,0.1656,0.1656
+p-anne@1200,4,3,host: draft part,0.1382,0.1382
+p-anne@1200,4,3,host: main model,1.1521,1.1521
+p-anne@1200,4,3,index,0.3442,0.189
+p-anne@1200,4,3,"posts, state mix, prepare",3.4454,2.316
+p-anne@1200,4,3,routed Down,3.5371,2.6305
+p-anne@1200,4,3,routed gate/up,5.2822,3.5705
+p-anne@1200,4,3,"router, head, Engram, other",1.1867,1.0434
+p-anne@1200,4,3,shared expert,2.0493,1.416
+p-anne@1200,5,1,"RAM copy, no card works",1.2796,1.2796
+p-anne@1200,5,1,attention core,3.0489,1.9449
+p-anne@1200,5,1,attention matrices,4.5001,2.8495
+p-anne@1200,5,1,"copies, pushes, waits",1.2932,0.5515
+p-anne@1200,5,1,draft: body,1.5815,
+p-anne@1200,5,1,draft: copies,0.045,
+p-anne@1200,5,1,draft: head,0.7849,
+p-anne@1200,5,1,front q_a+KV,1.2221,0.635
+p-anne@1200,5,1,host: around,0.1517,0.1517
+p-anne@1200,5,1,host: draft part,0.1304,0.1304
+p-anne@1200,5,1,host: main model,2.4566,2.4566
+p-anne@1200,5,1,index,0.3663,0.2111
+p-anne@1200,5,1,"posts, state mix, prepare",4.0099,2.7609
+p-anne@1200,5,1,routed Down,4.1054,3.0358
+p-anne@1200,5,1,routed gate/up,6.6828,4.5407
+p-anne@1200,5,1,"router, head, Engram, other",1.3719,1.2284
+p-anne@1200,5,1,shared expert,2.3329,1.6997
+p-trial@1200,3,24,"RAM copy, no card works",0.2669,0.2669
+p-trial@1200,3,24,attention core,1.901,1.189
+p-trial@1200,3,24,attention matrices,3.3906,1.7398
+p-trial@1200,3,24,"copies, pushes, waits",0.9319,0.2845
+p-trial@1200,3,24,draft: body,1.5555,
+p-trial@1200,3,24,draft: copies,0.0568,
+p-trial@1200,3,24,draft: head,0.6141,
+p-trial@1200,3,24,front q_a+KV,0.9482,0.3612
+p-trial@1200,3,24,host: around,0.1707,0.1707
+p-trial@1200,3,24,host: draft part,0.1452,0.1452
+p-trial@1200,3,24,host: main model,0.9972,0.9972
+p-trial@1200,3,24,index,0.3375,0.1823
+p-trial@1200,3,24,"posts, state mix, prepare",3.2707,2.2609
+p-trial@1200,3,24,routed Down,2.6282,1.914
+p-trial@1200,3,24,routed gate/up,3.7332,2.5338
+p-trial@1200,3,24,"router, head, Engram, other",1.073,0.9306
+p-trial@1200,3,24,shared expert,1.8423,1.209
+p-trial@1200,1,7,"RAM copy, no card works",0.2871,0.2871
+p-trial@1200,1,7,attention core,1.0968,0.7768
+p-trial@1200,1,7,attention matrices,2.2035,0.5517
+p-trial@1200,1,7,"copies, pushes, waits",0.8551,0.2014
+p-trial@1200,1,7,draft: body,1.5445,
+p-trial@1200,1,7,draft: copies,0.0549,
+p-trial@1200,1,7,draft: head,0.6313,
+p-trial@1200,1,7,front q_a+KV,0.8513,0.2642
+p-trial@1200,1,7,host: around,0.1138,0.1138
+p-trial@1200,1,7,host: draft part,0.1478,0.1478
+p-trial@1200,1,7,host: main model,0.5299,0.5299
+p-trial@1200,1,7,index,0.2352,0.109
+p-trial@1200,1,7,"posts, state mix, prepare",1.8715,1.3489
+p-trial@1200,1,7,routed Down,1.6554,1.1268
+p-trial@1200,1,7,routed gate/up,1.7587,1.0998
+p-trial@1200,1,7,"router, head, Engram, other",0.8689,0.7407
+p-trial@1200,1,7,shared expert,1.1593,0.526
+p-trial@1200,2,10,"RAM copy, no card works",0.3829,0.3829
+p-trial@1200,2,10,attention core,1.6367,1.1207
+p-trial@1200,2,10,attention matrices,3.2862,1.6355
+p-trial@1200,2,10,"copies, pushes, waits",0.8928,0.2566
+p-trial@1200,2,10,draft: body,1.5296,
+p-trial@1200,2,10,draft: copies,0.0536,
+p-trial@1200,2,10,draft: head,0.6225,
+p-trial@1200,2,10,front q_a+KV,0.8812,0.2941
+p-trial@1200,2,10,host: around,0.1435,0.1435
+p-trial@1200,2,10,host: draft part,0.1457,0.1457
+p-trial@1200,2,10,host: main model,0.6959,0.6959
+p-trial@1200,2,10,index,0.3326,0.1776
+p-trial@1200,2,10,"posts, state mix, prepare",3.0881,2.1979
+p-trial@1200,2,10,routed Down,1.934,1.3692
+p-trial@1200,2,10,routed gate/up,2.5976,1.7696
+p-trial@1200,2,10,"router, head, Engram, other",1.0331,0.8919
+p-trial@1200,2,10,shared expert,1.7061,1.0728
+p-trial@1200,4,4,"RAM copy, no card works",0.2413,0.2413
+p-trial@1200,4,4,attention core,3.0292,2.1212
+p-trial@1200,4,4,attention matrices,3.6025,1.9519
+p-trial@1200,4,4,"copies, pushes, waits",1.015,0.3595
+p-trial@1200,4,4,draft: body,1.646,
+p-trial@1200,4,4,draft: copies,0.0691,
+p-trial@1200,4,4,draft: head,0.5898,
+p-trial@1200,4,4,front q_a+KV,1.0286,0.4416
+p-trial@1200,4,4,host: around,0.1861,0.1861
+p-trial@1200,4,4,host: draft part,0.1687,0.1687
+p-trial@1200,4,4,host: main model,0.8997,0.8997
+p-trial@1200,4,4,index,0.3459,0.1907
+p-trial@1200,4,4,"posts, state mix, prepare",3.6883,2.5589
+p-trial@1200,4,4,routed Down,3.2248,2.3532
+p-trial@1200,4,4,routed gate/up,4.481,3.0676
+p-trial@1200,4,4,"router, head, Engram, other",1.1687,1.0254
+p-trial@1200,4,4,shared expert,2.0479,1.4146
+p-trial@1200,5,8,"RAM copy, no card works",0.1176,0.1176
+p-trial@1200,5,8,attention core,3.0744,1.9704
+p-trial@1200,5,8,attention matrices,4.5081,2.8576
+p-trial@1200,5,8,"copies, pushes, waits",1.1119,0.4409
+p-trial@1200,5,8,draft: body,1.4845,
+p-trial@1200,5,8,draft: copies,0.0377,
+p-trial@1200,5,8,draft: head,0.5516,
+p-trial@1200,5,8,front q_a+KV,1.2257,0.6386
+p-trial@1200,5,8,host: around,0.2307,0.2307
+p-trial@1200,5,8,host: draft part,0.1127,0.1127
+p-trial@1200,5,8,host: main model,0.9273,0.9273
+p-trial@1200,5,8,index,0.3656,0.2104
+p-trial@1200,5,8,"posts, state mix, prepare",4.1532,2.9042
+p-trial@1200,5,8,routed Down,3.6541,2.675
+p-trial@1200,5,8,routed gate/up,5.4645,3.7096
+p-trial@1200,5,8,"router, head, Engram, other",1.3397,1.1962
+p-trial@1200,5,8,shared expert,2.3313,1.698
+p-trial@1200,6,12,"RAM copy, no card works",0.2305,0.2305
+p-trial@1200,6,12,attention core,3.9418,2.6418
+p-trial@1200,6,12,attention matrices,4.6268,2.8365
+p-trial@1200,6,12,"copies, pushes, waits",1.2704,0.5564
+p-trial@1200,6,12,draft: body,1.8694,
+p-trial@1200,6,12,draft: copies,0.0649,
+p-trial@1200,6,12,draft: head,0.552,
+p-trial@1200,6,12,front q_a+KV,1.4207,0.8336
+p-trial@1200,6,12,host: around,0.3709,0.3709
+p-trial@1200,6,12,host: draft part,0.1565,0.1565
+p-trial@1200,6,12,host: main model,1.0348,1.0348
+p-trial@1200,6,12,index,0.37,0.2148
+p-trial@1200,6,12,"posts, state mix, prepare",3.7338,2.4892
+p-trial@1200,6,12,routed Down,4.2502,3.1498
+p-trial@1200,6,12,routed gate/up,7.4529,5.1062
+p-trial@1200,6,12,"router, head, Engram, other",1.4008,1.2565
+p-trial@1200,6,12,shared expert,2.4158,1.7349

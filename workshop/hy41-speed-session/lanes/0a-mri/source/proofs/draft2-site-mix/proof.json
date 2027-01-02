@@ -1,0 +1,85 @@
+{
+ "claim": "One-row mixing site on the kernel of @duo in which 4 of the 16 waves of columns go the relay way: sent only to the card that adds them (2 on card 0, 2 on card 2), which sends the sum; the other 12 go directly as today. The x8 link of card 1 carries 1.75 instead of 2 rows of lines each way. Relayed parts leave card 1 first. Card order of the additions, so every bit is equal.",
+ "baseline_us": 7550,
+ "forecast_us": 7417,
+ "baseline_note": "7550 MEASURED (walk1, one-row step). The 133 us are 94 of the duo form and 39 of the relayed quarter. Do not add ffn's forecast for @duo to it.",
+ "inputs": [
+  {
+   "name": "mixing sites with exchange per step",
+   "value": "79 changed of 80",
+   "label": "MEASURED",
+   "source": "list of the plain arm, work/site/lists.log"
+  },
+  {
+   "name": "peer writes, x8 card and between the x16 cards, GB/s",
+   "value": [
+    6.85,
+    12.98
+   ],
+   "label": "MEASURED",
+   "source": "tools/hy41_site_link.py"
+  },
+  {
+   "name": "one trip over the link, us",
+   "value": [
+    1.1,
+    2.0
+   ],
+   "label": "DERIVED",
+   "source": "raw clocks of real20/21, plain/work/NOTES.md"
+  },
+  {
+   "name": "own part ready, today and new, us after the first group",
+   "value": [
+    4.55,
+    2.35
+   ],
+   "label": "ESTIMATE",
+   "source": "SIMULATED, 3d90b9a1ce3b, one simulator thread, draft2/work/site/stage.py"
+  },
+  {
+   "name": "poll that finds the last line to the end of the launch, today and new, us",
+   "value": [
+    4.28,
+    3.45
+   ],
+   "label": "ESTIMATE",
+   "source": "SIMULATED, same"
+  },
+  {
+   "name": "adding step of the hub, us",
+   "value": 0.8,
+   "label": "DERIVED",
+   "source": "0.47 simulated plus a poll, plain/work/NOTES.md"
+  }
+ ],
+ "refuted_if": "in one load the arm with @mix is less than 70 us a step faster than the base, or less than 15 us faster than @duo if that arm is there, or a token or a best logit bit differs",
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.133",
+   "--accepted",
+   "1.0",
+   "--target-tok-s",
+   "134"
+  ]
+ ],
+ "cpu_check": {
+  "log": "draft2/work/site/mix-check.log"
+ },
+ "simulator": {
+  "version": "3d90b9a1ce3b",
+  "log": "draft2/work/site/mix-check.log"
+ },
+ "impact": {
+  "step_us_saved": 133
+ },
+ "derivation": "draft2/work/site/model.py: end of a site = max(own part, last line) + rest. Trip 1.4 us: 10.67 today, 9.84 duo, 9.35 mix; the saving of the mix over duo is 38 to 39 us for trips of 1.1 to 2.0 us. duo: 66 sites that the link decides x 0.83 us + 13 that the own part decides x 3.0 us (split MEASURED, real21clocks) = 94 us, ESTIMATE; lane plain got 118 with other stage times. The simulator has no link: whether the relayed parts really leave card 1 first is the weakest input; if they mix evenly the gain is 28 to 39 us at trips up to 1.4 and a loss of 20 at 2.0."
+}

@@ -1,0 +1,4 @@
+set -eu
+gpuq verify
+export QUICK=1 LIST=caxislist
+exec ./cbench ../wavesplit/group_*.bin

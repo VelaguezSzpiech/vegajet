@@ -1,0 +1,78 @@
+test_empty_inputs (test_config_merge.MergeTests.test_empty_inputs) ... ok
+test_falsy_overrides_are_values (test_config_merge.MergeTests.test_falsy_overrides_are_values) ... FAIL
+test_lists_replace_instead_of_concatenating (test_config_merge.MergeTests.test_lists_replace_instead_of_concatenating) ... ok
+test_mapping_replaces_scalar (test_config_merge.MergeTests.test_mapping_replaces_scalar) ... ok
+test_neither_input_changes (test_config_merge.MergeTests.test_neither_input_changes) ... FAIL
+test_none_is_an_override (test_config_merge.MergeTests.test_none_is_an_override) ... FAIL
+test_recursive_merge_preserves_nested_keys (test_config_merge.MergeTests.test_recursive_merge_preserves_nested_keys) ... FAIL
+test_result_does_not_alias_inputs (test_config_merge.MergeTests.test_result_does_not_alias_inputs) ... FAIL
+
+======================================================================
+FAIL: test_falsy_overrides_are_values (test_config_merge.MergeTests.test_falsy_overrides_are_values)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "$MNT/coding/projects/castagna-qwen27b/real-use-workspace/tests/test_config_merge.py", line 8, in test_falsy_overrides_are_values
+    self.assertEqual(merge_config({"enabled": True, "count": 4, "name": "old", "items": [1]}, {"enabled": False, "count": 0, "name": "", "items": []}), {"enabled": False, "count": 0, "name": "", "items": []})
+AssertionError: {'enabled': True, 'count': 4, 'name': 'old', 'items': [1]} != {'enabled': False, 'count': 0, 'name': '', 'items': []}
+- {'count': 4, 'enabled': True, 'items': [1], 'name': 'old'}
+?           ^             ^^^             -            ---
+
++ {'count': 0, 'enabled': False, 'items': [], 'name': ''}
+?           ^             ^^^^
+
+
+======================================================================
+FAIL: test_neither_input_changes (test_config_merge.MergeTests.test_neither_input_changes)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "$MNT/coding/projects/castagna-qwen27b/real-use-workspace/tests/test_config_merge.py", line 18, in test_neither_input_changes
+    self.assertEqual((a, b), before)
+AssertionError: Tuples differ: ({'nested': {'x': 1, 'y': 2}, 'list': [1]}, {'nested': {'y': 2}, 'other': [3]}) != ({'nested': {'x': 1}, 'list': [1]}, {'nested': {'y': 2}, 'other': [3]})
+
+First differing element 0:
+{'nested': {'x': 1, 'y': 2}, 'list': [1]}
+{'nested': {'x': 1}, 'list': [1]}
+
+- ({'list': [1], 'nested': {'x': 1, 'y': 2}}, {'nested': {'y': 2}, 'other': [3]})
+?                                 --------
+
++ ({'list': [1], 'nested': {'x': 1}}, {'nested': {'y': 2}, 'other': [3]})
+
+======================================================================
+FAIL: test_none_is_an_override (test_config_merge.MergeTests.test_none_is_an_override)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "$MNT/coding/projects/castagna-qwen27b/real-use-workspace/tests/test_config_merge.py", line 33, in test_none_is_an_override
+    self.assertEqual(merge_config({"a": 1}, {"a": None}), {"a": None})
+AssertionError: {'a': 1} != {'a': None}
+- {'a': 1}
++ {'a': None}
+
+======================================================================
+FAIL: test_recursive_merge_preserves_nested_keys (test_config_merge.MergeTests.test_recursive_merge_preserves_nested_keys)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "$MNT/coding/projects/castagna-qwen27b/real-use-workspace/tests/test_config_merge.py", line 11, in test_recursive_merge_preserves_nested_keys
+    self.assertEqual(merge_config({"a": {"b": {"keep": 1, "change": 2}}}, {"a": {"b": {"change": 3}}}), {"a": {"b": {"keep": 1, "change": 3}}})
+AssertionError: {'a': {'b': {'change': 3}}} != {'a': {'b': {'keep': 1, 'change': 3}}}
+- {'a': {'b': {'change': 3}}}
++ {'a': {'b': {'change': 3, 'keep': 1}}}
+?                         +++++++++++
+
+
+======================================================================
+FAIL: test_result_does_not_alias_inputs (test_config_merge.MergeTests.test_result_does_not_alias_inputs)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "$MNT/coding/projects/castagna-qwen27b/real-use-workspace/tests/test_config_merge.py", line 26, in test_result_does_not_alias_inputs
+    self.assertEqual(a, {"nested": {"list": [1]}})
+AssertionError: {'nested': {'list': [1, 9]}} != {'nested': {'list': [1]}}
+- {'nested': {'list': [1, 9]}}
+?                       ---
+
++ {'nested': {'list': [1]}}
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.004s
+
+FAILED (failures=5)

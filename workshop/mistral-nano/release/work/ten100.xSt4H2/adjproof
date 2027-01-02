@@ -1,0 +1,7 @@
+exec(open('parproof').read())
+for m in range(10,31):
+ for R in range(3,7):
+  for rows in [1024,128,3072,768,1536,256,512]:
+    g=(m+R-1)//R
+    assert [(n,from_+r) for w in range(((rows//64*g+3)//4)*4)for n,m0 in [(w//g,w%g*R)] if n<rows//64 for from_ in [min(m0,m-R)]for r in range(R)if from_+r>=m0]==[(n,b)for n in range(rows//64)for b in range(m)]
+print("coverage passed")

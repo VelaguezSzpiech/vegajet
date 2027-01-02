@@ -1,0 +1,161 @@
+--- a/ops/kernels/vj_ds41_iq1m_down6_iq1s.hip
++++ b/ops/kernels/vj_ds41_iq1m_down6_iq1s.hip
+@@ -286,6 +286,59 @@
+ };
+ } // namespace
+ 
++#ifndef VJ_DOWN_X
++#define VJ_DOWN_X 0
++#endif
++#if VJ_DOWN_X == 1
++#define XV(p,t,b,q) fake_x(t,b)
++#elif VJ_DOWN_X == 2
++#define XV(p,t,b,q) lds_x(shx,q,t)
++#else
++#define XV(p,t,b,q) p.values(t,b)
++#endif
++#define ASK1(A)
++#define ASK2(A,B)
++#define PUT(N)
++#define PUTC(C)
++#define SBX
++__device__ __forceinline__ X8 fake_x(unsigned t, unsigned b) { X8 v; const float f=float(t+b); for (auto& z:v.x) z=f; return v; }
++#if VJ_DOWN_X == 2
++// 1 KiB per row and block: the 64 lanes of one wave read 16 bytes each and write them, then all four waves read them.
++__device__ __forceinline__ X8 lds_x(const uint4* s, unsigned q, unsigned t) {
++#ifndef VJ_CPU_SHIM
++    asm volatile("" : "+v"(t));
++#endif
++    struct Both { uint4 a,b; }; const Both v{s[64u*q+2u*t],s[64u*q+2u*t+1u]}; return __builtin_bit_cast(X8,v);
++}
++// Loads of the weights stay in flight over the barrier; only local memory is shared.
++#ifdef VJ_CPU_SHIM
++#define SYNC() __syncthreads()
++#else
++#define SYNC() asm volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier":::"memory")
++#endif
++#ifdef VJ_CPU_SHIM
++#define FRESH(z)
++#else
++#define FRESH(z) asm volatile("" : "+v"(z));
++#endif
++__device__ __forceinline__ uint4 ask(const ScalarStream& p, unsigned e, unsigned b) {
++    FRESH(e)
++    e&=63u;
++    return __builtin_bit_cast(uint4,__builtin_amdgcn_raw_buffer_load_b128(p.r,e*16u,b*1024u,0));
++}
++#undef ASK1
++#undef ASK2
++#undef PUT
++#undef PUTC
++#undef SBX
++#define SBX __builtin_amdgcn_sched_barrier(0);
++// One wave per KiB reads; the other waves of the group only wait.
++#define ASK1(A) uint4 v; asm volatile("" : "=v"(v.x),"=v"(v.y),"=v"(v.z),"=v"(v.w)); if (!wave) v=ask(A,tid,b);
++#define ASK2(A,B) uint4 v; asm volatile("" : "=v"(v.x),"=v"(v.y),"=v"(v.z),"=v"(v.w)); if (!wave) v=ask(A,tid,b); else if (wave==1u) v=ask(B,tid,b);
++#define SB __builtin_amdgcn_sched_barrier(0);
++#define PUT(N) { SB SYNC(); if (wave<N) { unsigned z=tid; FRESH(z) shx[z]=v; } SYNC(); SB }
++#define PUTC(C) { SB if (!wave) v=ask(C,tid,b); SYNC(); if (!wave) { unsigned z=tid; FRESH(z) shx[z]=v; } SYNC(); SB }
++#endif
+ #ifndef VJ_IQ_CPU_CHECK
+ #if defined(VJ_DOWN_EVEN) && VJ_DOWN_EVEN
+ #define ROW(i) ((order >> (4u * (i))) & 15u)
+@@ -299,7 +352,10 @@
+ // Six rows, 5120 outputs: 1280 waves on 240 SIMDs are 5 for each and a sixth for a third of them, which decide the time.
+ // The first 300 groups are the old ones (5 waves per SIMD). The last 320 outputs run as 60 groups of a token pair each: one
+ // short wave for every SIMD. A token meets the same experts in the same order, so its sums do not change.
+-extern "C" __global__ __launch_bounds__(256, 6)
++#ifndef VJ_W
++#define VJ_W 6
++#endif
++extern "C" __global__ __launch_bounds__(256, VJ_W)
+ void vj_ds41_iq1m_down_even_f32_iq1s(IqDownM6F32Args a) {
+     constexpr unsigned kWhole = 300u;
+     if (a.hidden != 5120u || a.n_tokens != 6u || blockIdx.x >= kWhole + 60u) return;
+@@ -307,8 +363,14 @@
+     const unsigned mask = blockIdx.x < kWhole ? 63u : 3u << (2u * (extra % 3u));
+     const unsigned base = (blockIdx.x < kWhole ? blockIdx.x : kWhole + extra / 3u) * 16u;
+ #else
+-extern "C" __global__ __launch_bounds__(256, 6)
+-void vj_ds41_iq1m_down_m6_f32_iq1s(IqDownM6F32Args a) {
++#ifndef VJ_NAME
++#define VJ_NAME vj_ds41_iq1m_down_m6_f32_iq1s
++#endif
++#ifndef VJ_W
++#define VJ_W 6
++#endif
++extern "C" __global__ __launch_bounds__(256, VJ_W)
++void VJ_NAME(IqDownM6F32Args a) {
+     const unsigned base = blockIdx.x * 16u;
+ #endif
+     if (a.abi != kM6AbiMagic || base >= a.hidden || !a.n_tokens || a.n_tokens > kM6MaxRows) return;
+@@ -321,6 +383,9 @@
+     __shared__ Lut lut;
+     __shared__ Half4 tab[512];
+     __shared__ float tacc[kM6MaxRows * 16u];
++#if VJ_DOWN_X == 2
++    __shared__ uint4 shx[64*2];
++#endif
+     init(lut, tid);
+     for (unsigned z = tid; z < 512u; z += 256u) {
+         const unsigned byte = z & 0xFFu;
+@@ -395,21 +460,24 @@
+             float aF = 0.0f, aS = 0.0f, bF = 0.0f, bS = 0.0f, cF = 0.0f, cS = 0.0f;
+             #pragma nounroll
+             for (unsigned b = 0; b < n; ++b) {
++                ASK2(xpA,xpB)
+                 const auto fF = dp.fields(t, jf, b);
+                 const auto fS = dp.fields(t, js, b);
+                 __builtin_amdgcn_sched_barrier(0);
++                PUT(2u)
+                 const WDec8 wF = decode_w(fF, t, lut, tab);
+                 const WDec8 wS = decode_w(fS, t, lut, tab);
+                 {
+-                    const X8 x = xpA.values(t, b);
++                    SBX const X8 x = XV(xpA,t,b,0u); SBX
+                     apply_w(wF, x, aF); apply_w(wS, x, aS);
+                 }
+                 {
+-                    const X8 x = xpB.values(t, b);
++                    SBX const X8 x = XV(xpB,t,b,1u); SBX
+                     apply_w(wF, x, bF); apply_w(wS, x, bS);
+                 }
+                 {
+-                    const X8 x = xpC.values(t, b);
++                    PUTC(xpC)
++                    const X8 x = XV(xpC,t,b,0u); SBX
+                     apply_w(wF, x, cF); apply_w(wS, x, cS);
+                 }
+             }
+@@ -446,8 +514,10 @@
+             float aF = 0.0f, aS = 0.0f, bF = 0.0f, bS = 0.0f;
+             #pragma nounroll
+             for (unsigned b = 0; b < n; ++b) {
+-                const X8 xA = xpA.values(t, b);
+-                const X8 xB = xpB.values(t, b);
++                ASK2(xpA,xpB)
++                PUT(2u)
++                const X8 xA = XV(xpA,t,b,0u);
++                const X8 xB = XV(xpB,t,b,1u);
+                 const auto fF = dp.fields(t, jf, b);
+                 __builtin_amdgcn_sched_barrier(0);
+                 eval8_pair(fF, t, lut, tab, xA, xB, aF, bF);
+@@ -477,9 +547,17 @@
+             float aF = 0.0f, aS = 0.0f;
+             #pragma nounroll
+             for (unsigned b = 0; b < n; ++b) {
+-                const X8 x = xp.values(t, b);
++#if VJ_DOWN_X == 2
++                ASK1(xp)
+                 const auto fF = dp.fields(t, jf, b);
+                 const auto fS = dp.fields(t, js, b);
++                PUT(1u)
++                const X8 x = XV(xp,t,b,0u);
++#else
++                const X8 x = XV(xp,t,b,0u);
++                const auto fF = dp.fields(t, jf, b);
++                const auto fS = dp.fields(t, js, b);
++#endif
+                 __builtin_amdgcn_sched_barrier(0);
+                 eval_both_one(fF, fS, t, lut, tab, x, aF, aS);
+             }

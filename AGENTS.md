@@ -23,6 +23,9 @@ When sources disagree, the higher one wins:
 ## Where to find X
 | Need | Path |
 |---|---|
+| Testing without an MI50 (cloud agents) | [`docs/OFFLINE_TESTING.md`](docs/OFFLINE_TESTING.md), `tools/irongate/selftest.py` |
+| What was already tried | `python3 tools/kb/search.py WORDS` |
+| Working notes, logs and skills of the development machine | [`workshop/`](workshop/README.md) |
 | Repository layout | [`REPO_MAP.md`](REPO_MAP.md) |
 | Build presets (CPU, ASan, gfx906/gfx908 GPU) | `CMakePresets.json` (`cpu-release`, `cpu-asan`, `gpu-gfx906`, ...) |
 | C++ tests | `tests/`, registered with `vj_test(...)` in `CMakeLists.txt`; run `ctest` in a build dir |

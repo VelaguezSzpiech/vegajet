@@ -1,0 +1,3 @@
+#!/bin/bash
+# run_study.sh MODE...   KLD study of packed cache rows on the CPU reference: 1,024 tokens of real text, logits at 128 positions from 512 on
+for m in "$@"; do [ -s /srv/dev-bulk/builds/hy41/prod/study/$m.done ] || { HY_EXACT=1 MEM=6G /srv/dev/projects/hy41-flash/heavy.sh /srv/dev-bulk/builds/hy41/prod/study/cacheq /srv/ai/work/hy4.1-flash-iq3_s-xylolabs/Hy4.1-flash-IQ3_S-00001-of-00002.gguf /srv/dev-bulk/builds/hy41/prod/study/$m.f32 256 7 /srv/dev/projects/hy41-flash/ref/work/golden/long.i32 1024 512 4 $m > /srv/dev/projects/hy41-flash/prod/study/$m.log 2>&1 && echo ok > /srv/dev-bulk/builds/hy41/prod/study/$m.done; }; done

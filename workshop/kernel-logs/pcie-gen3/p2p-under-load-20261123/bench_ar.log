@@ -1,0 +1,3 @@
+[vegajet::kfd] AllReduce: PEER_BAR_P2P PUSH-ONLY DUAL-BAR (payload @ 0x1084000000, flags @ 0x1084800000)
+[BENCH-AR FP16         ] wire=6144 B/AR | 19.47 us/AR mean, 19.42 us/AR best | 96x = 1.869 ms mean, 1.864 ms best | verify_errs=0 over 64 rounds x 2 ranks x 3072 elems
+[BENCH-AR INT8 block-32] wire=3456 B/AR | 18.91 us/AR mean, 18.88 us/AR best | 96x = 1.815 ms mean, 1.813 ms best | verify_errs=0 over 64 rounds x 2 ranks x 3072 elems

@@ -1,0 +1,15 @@
+set -eu
+cd "$S"
+git diff --exit-code HEAD -- tools/m5n/nano-swarm
+for f in "$T/nano-swarm-turbo" "$B/../../../nano-swarm-turbo" "$HOME/.local/bin/nano-swarm-turbo"; do test ! -e "$f" && test ! -L "$f"; done
+bash -n "$W/deliver/nano-swarm";python3 -B "$W/deliver/verify.py"
+tmp=$(mktemp "$T/.swarm.XXXXXXXX")
+install -m 755 "$W/deliver/nano-swarm" "$tmp"
+mv -T "$tmp" "$T/nano-swarm"
+ln -s nano-swarm "$T/nano-swarm-turbo"
+ln -s "$T/nano-swarm-turbo" "$B/../../../nano-swarm-turbo"
+ln -s /srv/dev-bulk/builds/m5n/nano-swarm-turbo $HOME/.local/bin/nano-swarm-turbo
+python3 -B "$W/deliver/verify.py" --installed
+git add -- tools/m5n/nano-swarm tools/m5n/nano-swarm-turbo
+git diff --cached --check
+git diff --cached --stat

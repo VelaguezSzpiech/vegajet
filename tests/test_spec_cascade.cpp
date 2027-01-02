@@ -1149,6 +1149,26 @@ int main() {
         CostAwareDepthGovernor uncertain(cfg);
         poison(uncertain);
         for (int i = 0; i < 128; ++i) VJ_CHECK(tick(uncertain, low, false).k == 0u);
+        // An ordinary paid probe must not count as a recovery. A shortened prefix, serial
+        // fallback or missing draft clock may commit tokens, but cannot refresh either cost bin.
+        VJ_CHECK(!disabled.recovery_attempts() && !disabled.recovery_measured());
+        VJ_CHECK(warm.recovery_measured() > 0 && warm.recovery_profitable() == warm.recovery_measured());
+        for (unsigned mode = 0; mode != 5; ++mode) {
+            auto wide = cfg; wide.probe_k = mode == 0 ? 3 : 1;
+            CostAwareDepthGovernor g(wide);
+            poison(g);
+            for (unsigned n = 0; n < 128; ++n) {
+                auto d = g.wants_dspark_proposal() ? g.choose(5, high, 5) : g.choose_raw();
+                if (d.recovery) {
+                    VJ_CHECK(d.probe && d.k == wide.probe_k);
+                    g.observe_cycle(false, mode == 0 ? 1u : d.k, 0, mode == 4 ? NAN : 11.0,
+                                    mode == 2 ? 0.0 : mode == 3 ? NAN : 2.0, 0u, mode != 1);
+                } else if (!d.k) { g.observe_verify(1, 10.0); }
+            }
+            VJ_CHECK(g.recovery_attempts() > 0 && g.recovery_attempts() <= 4 && !g.recovery_measured());
+            VJ_CHECK(!g.recovery_profitable() && g.verify_ms(2) == 600.0 && g.verify_ms(4) == 600.0);
+            g.reset(); VJ_CHECK(!g.recovery_attempts() && !g.recovery_measured() && !g.recovery_profitable());
+        }
         cfg.fixed_cost = true;
         VJ_CHECK(!CostAwareDepthGovernor(cfg).config().recover_stale);
         cfg.fixed_cost = false;
@@ -1158,7 +1178,7 @@ int main() {
         CostAwareDepthGovernor capped(cfg);
         poison(capped);
         for (int i = 0; i < 16; ++i) VJ_CHECK(capped.choose(0, high, 5).k == 0u);
-        checks += 8;
+        checks += 30;
     }
 
     // --- throughput-aware dynamic draft depth (cost-aware k*, k=0 raw M=1 fallback, hysteresis/re-probe) ---

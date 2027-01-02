@@ -1,0 +1,247 @@
+diff --git a/ops/kernels/q4/q4_abi_xchg.hpp b/ops/kernels/q4/q4_abi_xchg.hpp
+index c0e70a0b..50dad15f 100644
+--- a/ops/kernels/q4/q4_abi_xchg.hpp
++++ b/ops/kernels/q4/q4_abi_xchg.hpp
+@@ -9,2 +9,8 @@ constexpr unsigned kInputPleBytes = kD / 32u * 34u;
+ constexpr unsigned kInputBytes = kInputTokenBytes + kInputPleBytes;
++struct EarlyOutputKA {
++    GemvKA product;
++    uint64_t *to0, *to2;
++    uint32_t *done; // [tile, stripe], cleared by last publisher
++    uint32_t tag, pad;
++};
+ struct RawInputsKA {
+diff --git a/ops/kernels/q4/vj_q4_xchg.hip b/ops/kernels/q4/vj_q4_xchg.hip
+index 029f3d6a..3afefd41 100644
+--- a/ops/kernels/q4/vj_q4_xchg.hip
++++ b/ops/kernels/q4/vj_q4_xchg.hip
+@@ -290,2 +290,115 @@ __device__ __forceinline__ uint64_t reduce4(unsigned me,uint64_t mine,uint64_t p
+ 
++namespace split_ar {
++// Match the out_rows scale multiplication without carrying expanded halves.
++template<bool High> __device__ __forceinline__ float scaled(unsigned bits,float x) {
++#ifdef Q4_EMU
++    return f16_bits_to_f32(uint16_t(bits>>(High?16:0)))*x;
++#else
++    float v;
++    if constexpr (High) asm("v_fma_mix_f32 %0, %1, %2, neg(0) op_sel:[1,0,0] op_sel_hi:[1,0,0]" : "=v"(v) : "v"(bits), "v"(x));
++    else asm("v_fma_mix_f32 %0, %1, %2, neg(0) op_sel_hi:[1,0,0]" : "=v"(v) : "v"(bits), "v"(x));
++    return v;
++#endif
++}
++} // namespace split_ar
++
++// Rank 1's linear output. Same pairs and four-token reduction as out_rows,
++// but each set of 15 groups writes the 256 channels of one split stripe.
++// Once all 15 have published their results the last group sends the tile.
++// No group waits for an unscheduled group. The final tile is sent normally.
++extern "C" __global__ __launch_bounds__(576) void vj_q4_early_out(const EarlyOutputKA a) {
++    __shared__ uint4 q[8][128];
++    __shared__ float d[8][64];
++    __shared__ unsigned last;
++    const auto& g=a.product;
++    const unsigned stripe=blockIdx.x/15, wg=blockIdx.x%15;
++    const unsigned tid=threadIdx.x, wave=Q4_UNIFORM(tid>>6);
++    unsigned lane=tid&63;
++    constexpr unsigned cols=1536, stride=cols/16;
++    const unsigned pair=wg*18+wave*2;
++    // Unused columns of the last group read a valid pair, but never store.
++    auto index=[&](unsigned j){return stripe*64+(j&63)+((j&192)<<3);};
++    const unsigned ra=index(pair),rb=index(pair+1);
++    const auto sw=make_srd(VJ_GLOBAL_PTR(const void,g.wq),kD*cols);
++    const auto sd=make_srd(VJ_GLOBAL_PTR(const void,g.wd),kD*stride);
++    const auto sx=make_srd(VJ_GLOBAL_PTR(const void,g.xq),g.M*cols);
++    const auto sc=make_srd(VJ_GLOBAL_PTR(const void,g.xd),g.M*cols/8);
++    const bool high=lane<32;
++    const uint4 a0=buf_ld<uint4,3>(sw,lane*16,ra*cols);
++    const uint4 a1=high?buf_ld<uint4,3>(sw,lane*16,ra*cols+1024):uint4{};
++    const uint4 b0=buf_ld<uint4,3>(sw,lane*16,rb*cols);
++    const uint4 b1=high?buf_ld<uint4,3>(sw,lane*16,rb*cols+1024):uint4{};
++    const unsigned sa=buf_ld<uint16_t,3>(sd,lane&~1u,ra*stride);
++    const unsigned sb=buf_ld<uint16_t,3>(sd,lane&~1u,rb*stride);
++    const unsigned ha=high?buf_ld<uint16_t,3>(sd,lane&~1u,ra*stride+64):0;
++    const unsigned hb=high?buf_ld<uint16_t,3>(sd,lane&~1u,rb*stride+64):0;
++    Q4_SCHED_BARRIER();
++    const unsigned wa=sa|(ha<<16),wb=sb|(hb<<16);
++    Q4_SCHED_BARRIER();
++    float* out=VJ_GLOBAL_PTR(float,g.y);
++#pragma unroll 1
++    for (unsigned t=0;t<g.M;t+=8) {
++#ifndef Q4_EMU
++        asm("" : "+v"(lane));
++#endif
++        if (t) __syncthreads();
++        if (wave<8) {
++            unsigned m=t+wave<g.M?t+wave:t;
++            uint4 x0=buf_ld<uint4>(sx,lane*16,m*cols);
++            uint4 x1=high?buf_ld<uint4>(sx,lane*16,m*cols+1024):uint4{};
++            float scale=lane<48?buf_ld<float>(sc,lane*4,m*(cols/8)):0.f;
++            Q4_SCHED_BARRIER();
++            q[wave][lane]=x0; q[wave][lane+64]=x1; d[wave][lane]=scale;
++        }
++        __syncthreads();
++#pragma unroll 1
++        for (unsigned h=0;h<8 && t+h<g.M;h+=4) {
++#ifndef Q4_EMU
++            asm("" : "+v"(lane));
++#endif
++            float acc[8];
++#pragma unroll
++            for (unsigned i=0;i<4;i++) {
++                const uint4 x=q[h+i][lane];
++                float s=d[h+i][lane>>1];
++                acc[i]=fmaf(split_ar::scaled<false>(wa,s),float(dot16_q8_i32(a0,x)),0.f);
++                acc[i+4]=fmaf(split_ar::scaled<false>(wb,s),float(dot16_q8_i32(b0,x)),0.f);
++                Q4_SCHED_BARRIER();
++            }
++            if (high) {
++#pragma unroll
++                for (unsigned i=0;i<4;i++) {
++                    const uint4 x=q[h+i][lane+64];
++                    float s=d[h+i][32+(lane>>1)];
++                    acc[i]=fmaf(split_ar::scaled<true>(wa,s),float(dot16_q8_i32(a1,x)),acc[i]);
++                    acc[i+4]=fmaf(split_ar::scaled<true>(wb,s),float(dot16_q8_i32(b1,x)),acc[i+4]);
++                    Q4_SCHED_BARRIER();
++                }
++            }
++#ifndef Q4_EMU
++            asm("" : "+v"(lane));
++#endif
++            vjred::sum<8>(acc,64,lane);
++            unsigned m=t+h+(lane&3),j=pair+(lane>>2);
++            if (lane<8 && m<g.M && j<256) out[m*kD+index(j)]=acc[0];
++        }
++        if (t+8>=g.M) break;
++        __threadfence();
++        __syncthreads();
++        if (!tid) {
++            unsigned* counter=a.done+t+stripe;
++            last=__atomic_fetch_add(counter,1u,__ATOMIC_ACQ_REL)==14;
++            if (last) __atomic_store_n(counter,0u,__ATOMIC_RELEASE);
++        }
++        __syncthreads();
++        if (last && wave<8) {
++            __threadfence();
++            unsigned m=t+wave, j=64*(stripe&3)+lane;
++            uint64_t bits=split_ar::pack4(out+m*kD+stripe*64+lane);
++            uint64_t ck=split_ar::stamp(bits,lane,a.tag*0x9e3779b1u+0x7f4a7c15u);
++            split_ar::put((stripe<4?a.to0:a.to2)+m*1024,j,bits,ck);
++        }
++    }
++}
++
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_ar_stripe(const ArHcCombineKA a) {
+@@ -298,3 +411,4 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4_ar_stripe(const ArHcComb
+     const bool sender=s==wave;
+-    if (sender && (me!=1 || a.ar.half)) {
++    // seq is the number of rows already published in this slice by early_out.
++    if (sender && (me!=1 || (a.ar.half && m>=a.ar.seq))) {
+         if (me!=0) {
+diff --git a/swarm-probe/xchg.cpp b/swarm-probe/xchg.cpp
+index b050292f..ec3be482 100644
+--- a/swarm-probe/xchg.cpp
++++ b/swarm-probe/xchg.cpp
+@@ -86,3 +86,3 @@ static void stale_split() {
+ // 64..95 must not alias each other even when the last grid is short.
+-static int split_check(F* x,bool stripe) {
++static int split_check(F* x,bool stripe,bool early=false) {
+     std::mt19937 g(16); std::normal_distribution<float> normal;
+@@ -140,2 +140,3 @@ static int split_check(F* x,bool stripe) {
+                 auto part=ar_slice(a,start);
++                if (early && me==1) part.ar.seq=early_prefix(M,start);
+                 if (stripe) emu::launch(4,part.hc.M,1,256,[&]{vj_q4_ar_stripe(part);});
+@@ -143,3 +144,9 @@ static int split_check(F* x,bool stripe) {
+             }
+-            for(unsigned p=0;p<3;p++) assert(tx[p]==wire[me][p]);
++            for(unsigned p=0;p<3;p++) {
++                // The early producer already wrote this prefix. Verify the
++                // consumer left it untouched and only sent the final tile.
++                auto want=wire[me][p];
++                if(early && me==1) std::fill_n(want.begin(),((M-1)&~7u)*1024,0);
++                assert(tx[p]==want);
++            }
+             assert(got.same(expected));
+@@ -157,2 +164,3 @@ int main(int argc,char** argv){
+     if (argc==3 && !strcmp(argv[2],"stripe")) return split_check(x,true);
++    if (argc==3 && !strcmp(argv[2],"early")) return split_check(x,true,true);
+     std::mt19937 g(15); std::normal_distribution<float> normal;
+diff --git a/tools/q4/q4_runtime.hpp b/tools/q4/q4_runtime.hpp
+index 52961dd8..5f4381f7 100644
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -35,3 +35,3 @@ struct KernelSet {
+     vjhsa::Kernel hc_check[5];
+-    vjhsa::Kernel ar_split, ar_stripe, raw_inputs;
++    vjhsa::Kernel ar_split, ar_stripe, raw_inputs, early_out;
+     vjhsa::Kernel head_sixteen, ar_packed, set_rows, out_rows, hc_down_quarter[3], hc_up_rows[3];  // 9 rows and more
+@@ -89,2 +89,3 @@ struct KernelSet {
+         if (ar_stripe_provisioned()) ar_stripe = L("vj_q4_xchg", "vj_q4_ar_stripe");
++        if (ar_early_provisioned()) early_out = L("vj_q4_xchg", "vj_q4_early_out");
+         ar_packed = ar_int8_enabled() ? L("vj_q4_xchg", "vj_q4_ar_int8") : L("vj_q4_hc_ple", "vj_q4_ar_packed");
+@@ -851,3 +852,3 @@ public:
+     template <class NextNormFn>
+-    void dispatch_ar_hc_combine(uint32_t M, NextNormFn&& next_norm_for_rank, bool sent = false) {
++    void dispatch_ar_hc_combine(uint32_t M, NextNormFn&& next_norm_for_rank, bool sent = false, bool early = false) {
+         if (ranks == 1u) {
+@@ -887,4 +888,6 @@ public:
+                     auto chunk = ar_slice(ka, first);
+-                    if (ar_stripe_enabled())
++                    if (ar_stripe_enabled()) {
++                        chunk.ar.seq = early && r == 1 ? early_prefix(M,first) : 0;
+                         R.q.dispatch(R.k.ar_stripe, chunk, true, kHc, chunk.hc.M, 1, 256, 0, true);
++                    }
+                     else R.q.dispatch(R.k.ar_split, chunk, true, 1, chunk.hc.M, 1, 1024, 0, true);
+@@ -974,2 +977,11 @@ public:
+     // tag count, reset threshold and alternating banks as before.
++    EarlyOutputKA producer_cells(GemvKA product) {
++        vegajet::m5n::AllreduceKA ar{};
++        set_cells(ar, 1u, product.M, ar_tag);
++        const auto offset = 2u * RankState::cell_bytes / sizeof(uint64_t);
++        // Split never transmits to self. Its unused self slot provides
++        // 96 counters in the local parity bank, separate from both peers.
++        return {product, ar.tx[0]+offset, ar.tx[2]+offset,
++                reinterpret_cast<uint32_t*>(ar.tx[1]+offset), ar.tag, 0};
++    }
+     ProducerCells producer_cells(uint32_t rank) {
+@@ -1339,2 +1351,5 @@ public:
+             const bool raw = push && !merge_sites && ranks == 3 && M == 1 && !verify_mode && compute_logits;
++            const bool early = !is_full && ranks == 3 && M > 8 && M <= 96 && ar_early_enabled() &&
++                               rs[1].w.layers[il].lin_out.cols == 1536 && rs[1].w.layers[il].lin_out.rows == kD &&
++                               rs[1].w.layers[il].lin_out.fmt == kWFmtQ8 && std::getenv("VJ_Q4_DENSE_ROWS");
+             bool send_out = raw && push_out && one_row(M, kMultiGemv);
+@@ -1448,3 +1463,6 @@ public:
+                 R.q.at(int(il), "out");
+-                if (send_out) {
++                if (early && r == 1) {
++                    auto arg = producer_cells(GemvKA{o.wq,o.wd,R.attn_xq,R.attn_xd,R.attn_xs,R.blk_out,kD,o.cols,M,o.cols,kD,kWFmtQ8,0,4});
++                    R.q.dispatch(R.k.early_out, arg, true, 120, 1, 1, 576, 0, true);
++                } else if (send_out) {
+                     SendOutKA arg{{o.wq,o.wd,R.attn_xq,R.attn_xd,R.attn_xs,R.blk_out,kD,o.cols,1,o.cols,kD,kWFmtQ8,0,1}, producer_cells(r)};
+@@ -1463,3 +1481,3 @@ public:
+             else
+-                dispatch_ar_hc_combine(M, [&](uint32_t r) { return rs[r].w.layers[il].hc_ffn.norm; }, send_out);
++                dispatch_ar_hc_combine(M, [&](uint32_t r) { return rs[r].w.layers[il].hc_ffn.norm; }, send_out, early);
+ 
+diff --git a/tools/q4/q4_xchg.hpp b/tools/q4/q4_xchg.hpp
+index 8744add5..17d290bb 100644
+--- a/tools/q4/q4_xchg.hpp
++++ b/tools/q4/q4_xchg.hpp
+@@ -101,2 +101,18 @@ inline bool ar_stripe_enabled() {
+ 
++// Startup 0 provisions the early sender for an in-process A/B.
++inline bool ar_early_provisioned() {
++    static const bool have=std::getenv("VJ_Q4_AR_EARLY")!=nullptr;
++    return have;
++}
++inline bool ar_early_enabled() {
++    if (!ar_early_provisioned() || !ar_split_enabled() || !ar_stripe_enabled()) return false;
++    const char* s=std::getenv("VJ_Q4_AR_EARLY");
++    return s && !std::strcmp(s,"1");
++}
++// Rows already sent by the linear output producer, relative to this slice.
++inline unsigned early_prefix(unsigned M,unsigned first) {
++    const unsigned end=(M-1u)&~7u;
++    return end>first ? std::min(32u,end-first) : 0u;
++}
++
+ // Keep at most 128 groups live. A group can wait for another stream's

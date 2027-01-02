@@ -1,0 +1,281 @@
+diff --git a/cmake/hsaco_manifest.cmake b/cmake/hsaco_manifest.cmake
+index ed447027..e37a32c8 100644
+--- a/cmake/hsaco_manifest.cmake
++++ b/cmake/hsaco_manifest.cmake
+@@ -752,4 +752,6 @@ vj_hsaco_register(NAME vj_ds41_iq1m_down_m1_f32_iq2xxs SRC ops/kernels/vj_ds41_i
+ vj_hsaco_register(NAME vj_ds41_iq1m_gu_m1_f32_iq2xs SRC ops/kernels/vj_ds41_iq1m_m1_f32.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=17 -DVJ_IQ_OP=0)
+ vj_hsaco_register(NAME vj_ds41_iq1m_down_m1_f32_iq2xs SRC ops/kernels/vj_ds41_iq1m_m1_f32.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=17 -DVJ_IQ_OP=1)
+ vj_hsaco_register(NAME vj_ds41_iq1m_gu_m1_f32_iq2s SRC ops/kernels/vj_ds41_iq1m_m1_f32.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=22 -DVJ_IQ_OP=0)
++vj_hsaco_register(NAME vj_ds41_iq1m_gu_m1_f32_q1_0 SRC ops/kernels/vj_ds41_iq1m_m1_f32.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=41 -DVJ_IQ_OP=0)
+ vj_hsaco_register(NAME vj_ds41_iq1m_down_m1_f32_iq2s SRC ops/kernels/vj_ds41_iq1m_m1_f32.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=22 -DVJ_IQ_OP=1)
++vj_hsaco_register(NAME vj_ds41_iq1m_down_m1_f32_q1_0 SRC ops/kernels/vj_ds41_iq1m_m1_f32.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=41 -DVJ_IQ_OP=1)
+diff --git a/core/ds41_iq1m_kfd_backend.cpp b/core/ds41_iq1m_kfd_backend.cpp
+index 5ff8219c..b687ba9c 100644
+--- a/core/ds41_iq1m_kfd_backend.cpp
++++ b/core/ds41_iq1m_kfd_backend.cpp
+@@ -115,6 +115,7 @@ bool KfdTp3Backend::init(const std::string& hsaco_dir, uint32_t hidden, std::str
+         "vj_ds41_iq1m_gu_m1_f32_iq2xxs.hsaco", "vj_ds41_iq1m_down_m1_f32_iq2xxs.hsaco",
+         "vj_ds41_iq1m_gu_m1_f32_iq2xs.hsaco",  "vj_ds41_iq1m_down_m1_f32_iq2xs.hsaco",
+         "vj_ds41_iq1m_gu_m1_f32_iq2s.hsaco",   "vj_ds41_iq1m_down_m1_f32_iq2s.hsaco",
++        "vj_ds41_iq1m_gu_m1_f32_q1_0.hsaco",   "vj_ds41_iq1m_down_m1_f32_q1_0.hsaco",
+         "vj_ds41_iq1m_gu_batch_iq1s.hsaco",    "vj_ds41_iq1m_down_batch_iq1s.hsaco",
+         "vj_ds41_iq1m_gu_batch_iq1m.hsaco",    "vj_ds41_iq1m_down_batch_iq1m.hsaco",
+         "vj_ds41_iq1m_gu_batch_iq2xxs.hsaco",  "vj_ds41_iq1m_down_batch_iq2xxs.hsaco",
+diff --git a/core/ds41_iq1m_loader.hpp b/core/ds41_iq1m_loader.hpp
+index fdffbb8b..4b65cee1 100644
+--- a/core/ds41_iq1m_loader.hpp
++++ b/core/ds41_iq1m_loader.hpp
+@@ -43,6 +43,7 @@ inline bool is_supported_expert_iq_type(uint32_t t) {
+         case GgmlType::IQ2_XXS:
+         case GgmlType::IQ2_XS:
+         case GgmlType::IQ2_S:
++        case GgmlType::Q1_0: // 128-weight blocks: every 256-column cut stays on a block edge
+             return true;
+         default:
+             return false;
+diff --git a/core/ds41_iq1m_plan.cpp b/core/ds41_iq1m_plan.cpp
+index e1b80b13..99e23ad0 100644
+--- a/core/ds41_iq1m_plan.cpp
++++ b/core/ds41_iq1m_plan.cpp
+@@ -26,6 +26,7 @@ const char* iq_type_symbol_suffix(uint32_t t) {
+         case GgmlType::IQ2_XXS: return "iq2xxs";
+         case GgmlType::IQ2_XS:  return "iq2xs";
+         case GgmlType::IQ2_S:   return "iq2s";
++        case GgmlType::Q1_0:    return "q1_0"; // FP32 M1 kernels only so far
+         default:                return nullptr;
+     }
+ }
+diff --git a/core/quant_repacker.cpp b/core/quant_repacker.cpp
+index 554d2245..c38f3eda 100644
+--- a/core/quant_repacker.cpp
++++ b/core/quant_repacker.cpp
+@@ -377,6 +377,14 @@ void dec_q6_K(const uint8_t* s, float* y, uint64_t n) {
+     }
+ }
+ 
++void dec_q1_0(const uint8_t* s, float* y, uint64_t n) {
++    // ggml block_q1_0: FP16 scale, then 128 sign bits, lowest bit first
++    for (uint64_t b = 0; b < n / 128; ++b, s += 18, y += 128) {
++        uint16_t h; std::memcpy(&h, s, 2);
++        const float d = H(h);
++        for (unsigned j = 0; j < 128; ++j) y[j] = (s[2 + j / 8] >> (j % 8)) & 1 ? d : -d;
++    }
++}
+ void dec_iq1_s(const uint8_t* s, float* y, uint64_t n) {
+     const auto* x = blocks<block_iq1_s>(s);
+     constexpr float kDelta = 0.125f;
+@@ -612,7 +620,7 @@ DecoderRegistry::DecoderRegistry() {
+         {D::Q4_K, dec_q4_K}, {D::IQ4_NL, dec_iq4_nl}, {D::IQ4_XS, dec_iq4_xs}, {D::Q3_K, dec_q3_K},
+         {D::Q2_K, dec_q2_K}, {D::Q2_0, dec_q2_0}, {D::IQ3_XXS, dec_iq3_xxs}, {D::IQ3_S, dec_iq3_s},
+         {D::IQ2_XXS, dec_iq2_xxs}, {D::IQ2_XS, dec_iq2_xs}, {D::IQ2_S, dec_iq2_s},
+-        {D::IQ1_S, dec_iq1_s}, {D::IQ1_M, dec_iq1_m},
++        {D::Q1_0, dec_q1_0}, {D::IQ1_S, dec_iq1_s}, {D::IQ1_M, dec_iq1_m},
+     };
+     for (const auto& e : table) {
+         const GgmlTypeTraits tr = ggml_type_traits(static_cast<uint32_t>(e.t));
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index 0bd5af82..3037d369 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1238,8 +1238,10 @@ vj_ds41_iq1m_down_m1_f32_iq1s stream
+ vj_ds41_iq1m_down_m1_f32_iq2s stream
+ vj_ds41_iq1m_down_m1_f32_iq2xs stream
+ vj_ds41_iq1m_down_m1_f32_iq2xxs stream
++vj_ds41_iq1m_down_m1_f32_q1_0 stream
+ vj_ds41_iq1m_gu_m1_f32_iq1m stream
+ vj_ds41_iq1m_gu_m1_f32_iq1s stream
+ vj_ds41_iq1m_gu_m1_f32_iq2s stream
+ vj_ds41_iq1m_gu_m1_f32_iq2xs stream
+ vj_ds41_iq1m_gu_m1_f32_iq2xxs stream
++vj_ds41_iq1m_gu_m1_f32_q1_0 stream
+diff --git a/ops/kernels/vj_ds41_iq1m_m1_f32.hip b/ops/kernels/vj_ds41_iq1m_m1_f32.hip
+index 0ad854a8..5e830338 100644
+--- a/ops/kernels/vj_ds41_iq1m_m1_f32.hip
++++ b/ops/kernels/vj_ds41_iq1m_m1_f32.hip
+@@ -37,6 +37,11 @@ constexpr unsigned kBlkBytes = 74;
+ constexpr unsigned kBlkBytes = 82;
+ #define GU vj_ds41_iq1m_gu_m1_f32_iq2s
+ #define DOWN vj_ds41_iq1m_down_m1_f32_iq2s
++#elif VJ_IQ_TYPE == 41
++// Q1_0: one sign per weight, FP16 scale per 128. Two disk blocks per 256.
++constexpr unsigned kBlkBytes = 36;
++#define GU vj_ds41_iq1m_gu_m1_f32_q1_0
++#define DOWN vj_ds41_iq1m_down_m1_f32_q1_0
+ #else
+ #error Unsupported IQ type
+ #endif
+@@ -63,6 +68,8 @@ __device__ __forceinline__ X8 load_x(const float GLOBAL* p) {
+ }
+ #if VJ_IQ_TYPE == 19 || VJ_IQ_TYPE == 29
+ struct Lut { uint16_t grid[2048]; };
++#elif VJ_IQ_TYPE == 41
++struct Lut {}; // signs need no dictionary
+ #else
+ // Bits 7:2 index the first pair; each next pair is six bits higher.
+ struct Lut {
+@@ -114,7 +121,9 @@ __device__ __forceinline__ Iq2Pair iq2_pair(unsigned address) {
+ }
+ #endif
+ __device__ __forceinline__ void init(Lut& s,unsigned tid) {
+-#if VJ_IQ_TYPE != 19 && VJ_IQ_TYPE != 29
++#if VJ_IQ_TYPE == 41
++    (void)s; (void)tid;
++#elif VJ_IQ_TYPE != 19 && VJ_IQ_TYPE != 29
+     // A stripe never crosses the grid/sign boundary (both multiples of 16).
+     for (unsigned i=16*tid;i<sizeof(Lut);i+=4096)
+         __builtin_memcpy(reinterpret_cast<uint8_t*>(&s)+i,
+@@ -254,6 +263,21 @@ __device__ __forceinline__ float eval(TritGrid fields,const X8& x,float acc) {
+     }
+     return fmaf(fields.dl,dot,acc);
+ }
++#elif VJ_IQ_TYPE == 41
++struct Q1Fields { unsigned bits,d; };
++__device__ __forceinline__ Q1Fields fields(const ScalarStream& p,unsigned t,unsigned offset,unsigned block) {
++    const unsigned at=offset+18*(t>>4);
++    return {p.get<1>(at+2+(t&15),block),p.get<2>(at,block)};
++}
++__device__ __forceinline__ float eval(Q1Fields f,const Lut&,unsigned,const X8& x,float acc) {
++    const auto d=__builtin_bit_cast(_Float16,uint16_t(f.d));
++    const unsigned minus=~f.bits; // set bit: +d, clear bit: -d
++    float dot=0;
++    #pragma unroll
++    for (unsigned k=0;k<8;++k)
++        dot+=__builtin_bit_cast(float,__builtin_bit_cast(unsigned,x.x[k])^((minus<<(31-k))&0x80000000u));
++    return fmaf(float(d),dot,acc);
++}
+ #else
+ struct Iq2Fields {
+     unsigned bits,code,aux;
+diff --git a/tests/test_iq_wave_x.cpp b/tests/test_iq_wave_x.cpp
+index fcd87863..24cde0ed 100644
+--- a/tests/test_iq_wave_x.cpp
++++ b/tests/test_iq_wave_x.cpp
+@@ -34,6 +34,9 @@ constexpr auto decode=dequantize_row_iq2_xxs;
+ #elif VJ_IQ_TYPE == 17
+ using Block=block_iq2_xs;
+ constexpr auto decode=dequantize_row_iq2_xs;
++#elif VJ_IQ_TYPE == 41
++struct Block { block_q1_0 half[2]; }; // two 128-weight disk blocks per lane pass
++static void decode(const Block* b,float* y,int64_t k) { dequantize_row_q1_0(b->half,y,k); }
+ #else
+ using Block=block_iq2_s;
+ constexpr auto decode=dequantize_row_iq2_s;
+@@ -60,6 +63,9 @@ static void paired_rows(const Lut&,std::mt19937& rng) {
+             for (unsigned j=0;j<4;++j) p[49+2*j]=(p[49+2*j]&15)|(((0x1c00>>(4*j))&15)<<4);
+ #else
+             p[1]=VJ_IQ_TYPE==19 ? 0x1c : 0x0c;
++#endif
++#if VJ_IQ_TYPE == 41
++            p[1]=0x20; p[19]=0x1e;
+ #endif
+         }
+         for (auto& v:out) v=123.f;
+@@ -103,6 +109,9 @@ static void paired_rows(const Lut& lut,std::mt19937& rng) {
+             for (unsigned j=0;j<4;++j) p[49+2*j]=(p[49+2*j]&15)|0x30;
+ #else
+             p[1]=0x30;
++#endif
++#if VJ_IQ_TYPE == 41
++            p[19]=0x2e;
+ #endif
+         }
+     }
+@@ -161,6 +170,10 @@ int main() {
+                 p[49+2*j]=(p[49+2*j]&15)|(((scale>>(4*j))&15)<<4);
+ #else
+             std::memcpy(p,&scale,2);
++#endif
++#if VJ_IQ_TYPE == 41
++            scale=0x2000+(rng()%0x1800);
++            std::memcpy(p+18,&scale,2);
+ #endif
+         }
+         std::memcpy(blocks+n,blocks,n*sizeof(Block));
+diff --git a/tools/ds41_iq1m_card_verify.cpp b/tools/ds41_iq1m_card_verify.cpp
+index 86f92a8c..9e4f5b5c 100644
+--- a/tools/ds41_iq1m_card_verify.cpp
++++ b/tools/ds41_iq1m_card_verify.cpp
+@@ -127,13 +127,15 @@ int run_verify_kernels(const std::string& hsaco_dir) {
+     std::vector<float> x(H);
+     for (float& v : x) v = r.uniform(-1.0f, 1.0f);
+ 
+-    const GgmlType types[5] = {
+-        GgmlType::IQ1_S, GgmlType::IQ1_M, GgmlType::IQ2_XXS, GgmlType::IQ2_XS, GgmlType::IQ2_S
++    const GgmlType types[6] = {
++        GgmlType::IQ1_S, GgmlType::IQ1_M, GgmlType::IQ2_XXS, GgmlType::IQ2_XS, GgmlType::IQ2_S,
++        GgmlType::Q1_0 // FP32 M1 kernels only: no Q8 activations, no batch
+     };
+ 
+     std::puts("=== PART A & B: M=1 Routed Experts (FP32-ref vs Q8-fast) over 3x MI50 + SDMA RAM Tier ===");
+-    for (uint32_t ti = 0; ti < 5; ++ti) {
++    for (uint32_t ti = 0; ti < 6; ++ti) {
+         const GgmlType ty = types[ti];
++        const bool f32_only = ty == GgmlType::Q1_0;
+         const char* sfx = iq_type_symbol_suffix(static_cast<uint32_t>(ty));
+         LayerPlan lp{};
+         lp.layer = ti; lp.hidden = H;
+@@ -194,7 +196,7 @@ int run_verify_kernels(const std::string& hsaco_dir) {
+                 // Part B: Q8-fast
+                 gpu.set_fp32_act_ref(false);
+                 const auto t1 = std::chrono::steady_clock::now();
+-                const bool ok_q8 = gpu.run_routed_m1(rank, ti, lp, x.data(),
++                const bool ok_q8 = f32_only || gpu.run_routed_m1(rank, ti, lp, x.data(),
+                     {{base_g + lay.gate_off, base_g + lay.up_off, base_g + lay.down_off, sl.inter_len, 1.0f}},
+                     false, pq8.data());
+                 const double dt_q8 = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t1).count();
+@@ -212,7 +214,7 @@ int run_verify_kernels(const std::string& hsaco_dir) {
+             }
+             const ErrStats sf32 = compare_vec(y_cpu, y_f32);
+             const ErrStats sq8  = compare_vec(y_cpu, y_q8);
+-            const bool pass = (sf32.rel_l2 < 1e-4) && (sq8.cos >= 0.999);
++            const bool pass = (sf32.rel_l2 < 1e-4) && (f32_only || sq8.cos >= 0.999);
+             std::printf("[%s] %-7s %-8s | FP32-ref: relL2=%.2e (r0 %.1f us) | Q8-fast: cos=%.6f relL2=%.4f (r0 %.1f us) | %.2f MB\n",
+                         pass ? "PASS" : "FAIL", ggml_type_name(static_cast<uint32_t>(ty)),
+                         is_cold ? "COLD-423" : "RES-333",
+@@ -221,7 +223,7 @@ int run_verify_kernels(const std::string& hsaco_dir) {
+         }
+ 
+         // Part C: M=6 batched Q8-fast verification on rank 0 (reuses resident expert 0 across 6 tokens)
+-        {
++        if (!f32_only) {
+             ram::Lease lease{};
+             if (tier.fetch({ti, 0u, 0u}, lease, 0u) != ram::Result::ok || tier.wait(lease) != ram::Result::ok) {
+                 std::fprintf(stderr, "batch fetch failed\n"); return 1;
+diff --git a/tools/ram_replay.py b/tools/ram_replay.py
+index 6443b745..27003fa2 100644
+--- a/tools/ram_replay.py
++++ b/tools/ram_replay.py
+@@ -8,7 +8,7 @@ import re
+ 
+ 
+ def sizes(path):
+-    bits16 = dict(IQ1_S=25, IQ1_M=28, IQ2_XXS=33, IQ2_XS=37, IQ2_S=41)
++    bits16 = dict(Q1_0=18, IQ1_S=25, IQ1_M=28, IQ2_XXS=33, IQ2_XS=37, IQ2_S=41)
+     layers = collections.defaultdict(dict)
+     with open(path) as f:
+         for line in f:
+diff --git a/tools/ram_t1_decode.c b/tools/ram_t1_decode.c
+index 97efebb1..0e6c6a6d 100644
+--- a/tools/ram_t1_decode.c
++++ b/tools/ram_t1_decode.c
+@@ -14,6 +14,7 @@ __attribute__((visibility("default"))) int t1_decode(int id, const void *src, fl
+         ROW(19,iq1_s,256);
+         ROW(22,iq2_s,256);
+         ROW(29,iq1_m,256);
++        ROW(41,q1_0,128);
+         default: return 0;
+     }
+ }
+diff --git a/tools/ram_t1_weights.py b/tools/ram_t1_weights.py
+index 8548fd65..d325f140 100644
+--- a/tools/ram_t1_weights.py
++++ b/tools/ram_t1_weights.py
+@@ -8,7 +8,7 @@ import zlib
+ import torch
+ 
+ BLOCK = {0:(1,4), 30:(1,2), 8:(32,34), 13:(256,176), 16:(256,66),
+-         17:(256,74), 19:(256,50), 22:(256,82), 29:(256,56)}
++         17:(256,74), 19:(256,50), 22:(256,82), 29:(256,56), 41:(128,18)}
+ 
+ 
+ def require(ok, msg):

@@ -1,0 +1,36 @@
+{
+  "tasks": [
+    {
+      "lane": 1,
+      "prompt": "Store this private record for lane 1 in this session: CODE=XB6-3556-EK, CODENAME=cedar-canal-668, NUMBER=29032, CITY=Cebu. Do not mention any other lane. Reply with exactly: STORED XB6-3556-EK cedar-canal-668"
+    },
+    {
+      "lane": 2,
+      "prompt": "Store this private record for lane 2 in this session: CODE=GPM-5480-CT, CODENAME=tawny-harbor-260, NUMBER=13612, CITY=Ljubljana. Do not mention any other lane. Reply with exactly: STORED GPM-5480-CT tawny-harbor-260"
+    },
+    {
+      "lane": 3,
+      "prompt": "Store this private record for lane 3 in this session: CODE=S6T-8639-NQ, CODENAME=ivory-heron-447, NUMBER=33996, CITY=Reykjavik. Do not mention any other lane. Reply with exactly: STORED S6T-8639-NQ ivory-heron-447"
+    },
+    {
+      "lane": 4,
+      "prompt": "Store this private record for lane 4 in this session: CODE=S5R-4188-62, CODENAME=ivory-sieve-641, NUMBER=81104, CITY=Dakar. Do not mention any other lane. Reply with exactly: STORED S5R-4188-62 ivory-sieve-641"
+    },
+    {
+      "lane": 5,
+      "prompt": "Store this private record for lane 5 in this session: CODE=RLW-7143-NB, CODENAME=pine-quiver-338, NUMBER=16111, CITY=Gdansk. Do not mention any other lane. Reply with exactly: STORED RLW-7143-NB pine-quiver-338"
+    },
+    {
+      "lane": 6,
+      "prompt": "Store this private record for lane 6 in this session: CODE=4XN-6043-M7, CODENAME=olive-anvil-959, NUMBER=47829, CITY=Perth. Do not mention any other lane. Reply with exactly: STORED 4XN-6043-M7 olive-anvil-959"
+    },
+    {
+      "lane": 7,
+      "prompt": "Store this private record for lane 7 in this session: CODE=M4W-7988-RV, CODENAME=steel-prism-540, NUMBER=97903, CITY=Krakow. Do not mention any other lane. Reply with exactly: STORED M4W-7988-RV steel-prism-540"
+    },
+    {
+      "lane": 8,
+      "prompt": "Store this private record for lane 8 in this session: CODE=DG7-4243-SB, CODENAME=plaid-canal-494, NUMBER=47261, CITY=Tallinn. Do not mention any other lane. Reply with exactly: STORED DG7-4243-SB plaid-canal-494"
+    }
+  ]
+}

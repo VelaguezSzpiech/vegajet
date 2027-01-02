@@ -1,0 +1,98 @@
+# GPU, PCIe, memory-error and GPU-service lines only
+[ 9485.919635] amdgpu <pci-48>: [gfxhub0] no-retry page fault (src_id:0 ring:88 vmid:8 pasid:335)
+[ 9485.919647] amdgpu <pci-48>:  Process vegajet pid 107314 thread vegajet pid 107314
+[ 9485.919652] amdgpu <pci-48>:   in page starting at address 0x0000ffffffbf0000 from IH client 0x1b (UTCL2)
+[ 9485.919661] amdgpu <pci-48>: VM_L2_PROTECTION_FAULT_STATUS:0x008012B1
+[ 9485.919665] amdgpu <pci-48>: 	 Faulty UTCL2 client ID: SQC (inst) (0x9)
+[ 9485.919668] amdgpu <pci-48>: 	 MORE_FAULTS: 0x1
+[ 9485.919671] amdgpu <pci-48>: 	 WALKER_ERROR: 0x0
+[ 9485.919674] amdgpu <pci-48>: 	 PERMISSION_FAULTS: 0xb
+[ 9485.919677] amdgpu <pci-48>: 	 MAPPING_ERROR: 0x0
+[ 9485.919680] amdgpu <pci-48>: 	 RW: 0x0
+[ 9485.919686] amdgpu <pci-48>: [gfxhub0] no-retry page fault (src_id:0 ring:88 vmid:8 pasid:335)
+[ 9485.919690] amdgpu <pci-48>:  Process vegajet pid 107314 thread vegajet pid 107314
+[ 9485.919694] amdgpu <pci-48>:   in page starting at address 0x0000ffffffbf0000 from IH client 0x1b (UTCL2)
+[ 9485.919701] amdgpu <pci-48>: [gfxhub0] no-retry page fault (src_id:0 ring:88 vmid:8 pasid:335)
+[ 9485.919705] amdgpu <pci-48>:  Process vegajet pid 107314 thread vegajet pid 107314
+[ 9485.919709] amdgpu <pci-48>:   in page starting at address 0x0000ffffffbf0000 from IH client 0x1b (UTCL2)
+[ 9485.919717] amdgpu <pci-48>: [gfxhub0] no-retry page fault (src_id:0 ring:88 vmid:8 pasid:335)
+[ 9485.919721] amdgpu <pci-48>:  Process vegajet pid 107314 thread vegajet pid 107314
+[ 9485.919725] amdgpu <pci-48>:   in page starting at address 0x0000ffffffbf0000 from IH client 0x1b (UTCL2)
+[ 9485.919733] amdgpu <pci-48>: [gfxhub0] no-retry page fault (src_id:0 ring:88 vmid:8 pasid:335)
+[ 9485.919737] amdgpu <pci-48>:  Process vegajet pid 107314 thread vegajet pid 107314
+[ 9485.919740] amdgpu <pci-48>:   in page starting at address 0x0000ffffffbf0000 from IH client 0x1b (UTCL2)
+[ 9485.919748] amdgpu <pci-48>: [gfxhub0] no-retry page fault (src_id:0 ring:88 vmid:8 pasid:335)
+[ 9485.919752] amdgpu <pci-48>:  Process vegajet pid 107314 thread vegajet pid 107314
+[ 9485.919755] amdgpu <pci-48>:   in page starting at address 0x0000ffffffbf0000 from IH client 0x1b (UTCL2)
+[ 9485.919763] amdgpu <pci-48>: [gfxhub0] no-retry page fault (src_id:0 ring:88 vmid:8 pasid:335)
+[ 9485.919767] amdgpu <pci-48>:  Process vegajet pid 107314 thread vegajet pid 107314
+[ 9485.919771] amdgpu <pci-48>:   in page starting at address 0x0000ffffffbf0000 from IH client 0x1b (UTCL2)
+[ 9485.919780] amdgpu <pci-48>: [gfxhub0] no-retry page fault (src_id:0 ring:88 vmid:8 pasid:335)
+[ 9485.919784] amdgpu <pci-48>:  Process vegajet pid 107314 thread vegajet pid 107314
+[ 9485.919787] amdgpu <pci-48>:   in page starting at address 0x0000ffffffbf0000 from IH client 0x1b (UTCL2)
+[ 9485.919797] amdgpu <pci-48>: [gfxhub0] no-retry page fault (src_id:0 ring:88 vmid:8 pasid:335)
+[ 9485.919800] amdgpu <pci-48>:  Process vegajet pid 107314 thread vegajet pid 107314
+[ 9485.919804] amdgpu <pci-48>:   in page starting at address 0x0000ffffffbf0000 from IH client 0x1b (UTCL2)
+[ 9485.919813] amdgpu <pci-48>: [gfxhub0] no-retry page fault (src_id:0 ring:88 vmid:8 pasid:335)
+[ 9485.919817] amdgpu <pci-48>:  Process vegajet pid 107314 thread vegajet pid 107314
+[ 9485.919820] amdgpu <pci-48>:   in page starting at address 0x0000ffffffbf0000 from IH client 0x1b (UTCL2)
+[ 9489.919481] amdgpu <pci-48>: Queue preemption failed for queue with doorbell_id: 80004000
+[ 9489.919673] amdgpu <pci-48>: Failed to evict process queues
+[ 9489.919682] amdgpu: Failed to quiesce KFD
+[ 9489.919699] amdgpu <pci-48>: GPU reset begin!. Source:  4
+[ 9489.919833] amdgpu <pci-48>: sq_intr: error, se 1, data 0x0, sh 0, priv 1, wave_id 1, simd_id 3, cu_id 2, err_type 2
+[ 9489.919850] amdgpu <pci-48>: sq_intr: error, se 1, data 0x0, sh 0, priv 1, wave_id 2, simd_id 0, cu_id 2, err_type 2
+[ 9489.919856] amdgpu <pci-48>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 1, simd_id 2, cu_id 2, err_type 2
+[ 9489.919860] amdgpu <pci-48>: sq_intr: error, se 1, data 0x0, sh 0, priv 1, wave_id 2, simd_id 1, cu_id 2, err_type 2
+[ 9489.919864] amdgpu <pci-48>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 0, simd_id 3, cu_id 2, err_type 2
+[ 9489.919869] amdgpu <pci-48>: sq_intr: error, se 1, data 0x0, sh 0, priv 1, wave_id 1, simd_id 1, cu_id 2, err_type 2
+[ 9489.919874] amdgpu <pci-48>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 0, simd_id 0, cu_id 2, err_type 2
+[ 9489.919878] amdgpu <pci-48>: sq_intr: error, se 1, data 0x0, sh 0, priv 1, wave_id 2, simd_id 1, cu_id 5, err_type 2
+[ 9489.919882] amdgpu <pci-48>: sq_intr: error, se 2, data 0x0, sh 0, priv 1, wave_id 1, simd_id 0, cu_id 2, err_type 2
+[ 9489.919886] amdgpu <pci-48>: sq_intr: error, se 1, data 0x0, sh 0, priv 1, wave_id 2, simd_id 2, cu_id 5, err_type 2
+[ 9489.920297] amdgpu <pci-48>: Dumping IP State
+[ 9489.923526] amdgpu <pci-48>: Dumping IP State Completed
+[ 9489.967540] amdgpu <pci-48>: psp gfx command UNLOAD_TA(0x2) failed and response status is (0x117)
+[ 9490.010322] amdgpu <pci-48>: BACO reset
+[ 9491.916068] amdgpu <pci-48>: GPU reset succeeded, trying to resume
+[ 9491.916258] amdgpu <pci-48>: [drm] PCIE GART of 512M enabled.
+[ 9491.916261] amdgpu <pci-48>: [drm] PTB located at 0x00000087FEF00000
+[ 9491.916361] amdgpu <pci-48>: [drm] AMDGPU device coredump file has been created
+[ 9491.916364] amdgpu <pci-48>: [drm] Check your /sys/class/drm/card3/device/devcoredump/data
+[ 9491.916367] amdgpu <pci-48>: VRAM is lost due to GPU reset!
+[ 9491.916370] amdgpu <pci-48>: PSP is resuming...
+[ 9492.066856] amdgpu <pci-48>: reserve 0x400000 from 0x87fe000000 for PSP TMR
+[ 9492.146189] amdgpu <pci-48>: memory partition mode query is not supported
+[ 9492.150138] amdgpu <pci-48>: RAP: optional rap ta ucode is not available
+[ 9492.179853] amdgpu <pci-48>: kiq ring mec 2 pipe 1 q 0
+[ 9492.224104] amdgpu <pci-48>: [drm] UVD and UVD ENC initialized successfully.
+[ 9492.425011] amdgpu <pci-48>: [drm] VCE initialized successfully.
+[ 9492.425186] amdgpu <pci-48>: ring gfx uses VM inv eng 0 on hub 0
+[ 9492.425191] amdgpu <pci-48>: ring comp_1.0.0 uses VM inv eng 1 on hub 0
+[ 9492.425195] amdgpu <pci-48>: ring comp_1.1.0 uses VM inv eng 4 on hub 0
+[ 9492.425198] amdgpu <pci-48>: ring comp_1.2.0 uses VM inv eng 5 on hub 0
+[ 9492.425201] amdgpu <pci-48>: ring comp_1.3.0 uses VM inv eng 6 on hub 0
+[ 9492.425204] amdgpu <pci-48>: ring comp_1.0.1 uses VM inv eng 7 on hub 0
+[ 9492.425207] amdgpu <pci-48>: ring comp_1.1.1 uses VM inv eng 8 on hub 0
+[ 9492.425210] amdgpu <pci-48>: ring comp_1.2.1 uses VM inv eng 9 on hub 0
+[ 9492.425213] amdgpu <pci-48>: ring comp_1.3.1 uses VM inv eng 10 on hub 0
+[ 9492.425216] amdgpu <pci-48>: ring kiq_0.2.1.0 uses VM inv eng 11 on hub 0
+[ 9492.425219] amdgpu <pci-48>: ring sdma0 uses VM inv eng 0 on hub 8
+[ 9492.425222] amdgpu <pci-48>: ring sdma0 shares VM invalidation engine 0 with ring page0 on hub 8
+[ 9492.425225] amdgpu <pci-48>: ring page0 uses VM inv eng 1 on hub 8
+[ 9492.425227] amdgpu <pci-48>: ring sdma1 uses VM inv eng 4 on hub 8
+[ 9492.425230] amdgpu <pci-48>: ring sdma1 shares VM invalidation engine 4 with ring page1 on hub 8
+[ 9492.425233] amdgpu <pci-48>: ring page1 uses VM inv eng 5 on hub 8
+[ 9492.425236] amdgpu <pci-48>: ring uvd_0 uses VM inv eng 6 on hub 8
+[ 9492.425239] amdgpu <pci-48>: ring uvd_enc_0.0 uses VM inv eng 7 on hub 8
+[ 9492.425242] amdgpu <pci-48>: ring uvd_enc_0.1 uses VM inv eng 8 on hub 8
+[ 9492.425245] amdgpu <pci-48>: ring uvd_1 uses VM inv eng 9 on hub 8
+[ 9492.425248] amdgpu <pci-48>: ring uvd_enc_1.0 uses VM inv eng 10 on hub 8
+[ 9492.425251] amdgpu <pci-48>: ring uvd_enc_1.1 uses VM inv eng 11 on hub 8
+[ 9492.425253] amdgpu <pci-48>: ring vce0 uses VM inv eng 12 on hub 8
+[ 9492.425256] amdgpu <pci-48>: ring vce1 uses VM inv eng 13 on hub 8
+[ 9492.425259] amdgpu <pci-48>: ring vce2 uses VM inv eng 14 on hub 8
+[ 9492.931799] amdgpu <pci-48>: Fence fallback timer expired on ring comp_1.0.0
+[ 9492.936526] amdgpu <pci-48>: GPU reset(1) succeeded!
+[ 9492.936550] amdgpu <pci-48>: [drm] device wedged, but recovered through reset
+[ 9493.398815] amdgpu <pci-48>: 1 correctable hardware errors detected in pcie_bif block

@@ -1,0 +1,281 @@
+diff -ru a/tools/hy41/slots/bounded.hpp b/tools/hy41/slots/bounded.hpp
+--- a/tools/hy41/slots/bounded.hpp	2026-12-29 14:17:31.177356266 +0100
++++ b/tools/hy41/slots/bounded.hpp	2026-12-29 14:17:31.213681703 +0100
+@@ -16,12 +16,12 @@
+ 
+ template<class Cases>
+ bool bounded_admission(uint32_t width, uint32_t context, uint32_t format, bool checked,
+-                       const Cases& cases) {
++                       const Cases& cases, bool striped = false) {
+     const auto env_is = [](const char* key, std::string_view value) {
+         const auto* p = std::getenv(key);
+         return p && std::string_view(p) == value;
+     };
+-    if (width != 2 || context != 262144 || format != far::kFar8 || !checked ||
++    if (width != (striped ? 4u : 2u) || context != 262144 || format != far::kFar8 || !checked ||
+         !diagnostic::reset_padding() || !env_is("HY41_TRACE_COMMITTED", "2") ||
+         std::getenv("ROOM_COUNT") || std::getenv("HY41_BEST") ||
+         std::getenv("HY41_OVERLAY_BASE") || std::getenv("LD_PRELOAD") ||
+diff -ru a/tools/hy41/slots/native_run.inc b/tools/hy41/slots/native_run.inc
+--- a/tools/hy41/slots/native_run.inc	2026-12-29 14:17:31.177403127 +0100
++++ b/tools/hy41/slots/native_run.inc	2026-12-29 14:17:31.213797975 +0100
+@@ -73,6 +73,7 @@
+                     auto& dst = row_set[c][m];
+                     uint32_t queued = 0;
+                     batch.snapshot(m, c, src.b, src.far, dst.b, dst.far, [&](CopyKA op) {
++                        if (stripe_store && !stripe_store->copy_on_rank(c, m, op)) return;
+                         const auto gx = uint32_t((op.words + 255u) / 256u);
+                         guard.dispatch(c, "vj_hy41_copy", gx, 1, 256, &op, sizeof op);
+                         launch(c, "vj_hy41_copy", gx, 1, 256, &op, sizeof op);
+diff -ru a/tools/hy41_engine.cpp b/tools/hy41_engine.cpp
+--- a/tools/hy41_engine.cpp	2026-12-29 14:17:31.175450957 +0100
++++ b/tools/hy41_engine.cpp	2026-12-29 14:17:31.213320265 +0100
+@@ -42,6 +42,9 @@
+ #endif
+ #include "tools/hy41_determinism.hpp"
+ #include "tools/hy41/slots/bounded.hpp"
++#include "tools/hy41/slots/striped.hpp"
++#include "core/gpu_select.hpp"
++#include "core/host_preflight.hpp"
+ #include "core/kfd_device.hpp"
+ #include "core/quiesce.hpp"
+ #include "tools/hy41_golden.hpp"
+@@ -99,6 +102,9 @@
+     std::vector<Case> cases;
+     std::unique_ptr<slots::RawBatch> raw_batch;
+     uint32_t raw_width = 0;
++    using Stripes = slots::LayerStripes;
++    std::unique_ptr<Stripes> stripe_store;
++    std::vector<kfd::KfdBuffer> packed_bos;
+     const auto raw_length = [&](const std::string& value) {
+         try { return slots::raw_number(value); }
+         catch (const std::exception& e) { die(e.what()); }
+@@ -110,7 +116,8 @@
+         const std::string a = argv[i];
+         const auto next = [&] { if (++i >= argc) die(a + " needs a value"); return std::string(argv[i]); };
+         if (raw_width && a == "--arena") die("independent raw forbids overriding the arena");
+-        if (a == "--independent-raw") {
++        if (a == "--independent-raw" || a == "--striped-raw") {
++            if (a == "--striped-raw") stripe_store = std::make_unique<Stripes>();
+             if (i != 1) die("--independent-raw must be the first option");
+             std::setvbuf(stdout, nullptr, _IOLBF, 0);
+             try { raw_width = slots::raw_width(next()); }
+@@ -308,12 +315,12 @@
+             arms[0].k < raw_width || !arms[0].spec || !arms[0].draft8 || arms[0].mri ||
+             arms[0].dmri || arms[0].on.split_q || arms[0].kgate || arms[0].apart)
+             die("independent raw requires one native Q8 draft-resident row arm and plain cases");
+-        if (!slots::bounded_admission(raw_width, context, cache_form, check_bounds, cases) ||
++        if (!slots::bounded_admission(raw_width, context, cache_form, check_bounds, cases, bool(stripe_store)) ||
+             !router_bf16 || arena != 0 || prompt_way != 31 || prompt_rows != 128 || prompt_limit != 512)
+-            die("two raw slots require the reviewed Q8 262144 context, padding reset and detailed trace");
++            die("expected two replicated or four striped rows, Q8 262144 context, padding reset and detailed trace");
+         try { raw_batch = std::make_unique<slots::RawBatch>(raw_width, context, cache_form, cases); }
+         catch (const std::exception& e) { die(e.what()); }
+-        std::printf("PRIVATE_MODE slots=%u replicated=1 draft_loaded=1 speculation=0 serving=0\n", raw_width);
++        std::printf("PRIVATE_MODE slots=%u replicated=%u draft_loaded=1 speculation=0 serving=0\n", raw_width, unsigned(!stripe_store));
+     }
+     // Kernels of the arm in packing order (tools/hy41_icache.py --emit), next kernels only where a mixing site follows.
+     // --code-list FILE[,FILE2[,FILE3]]: FILE for @site, FILE2 for @site2, FILE3 for @site3. Every arm needs the list of exactly its own kernels: one for more kernels cost 170 us a step.
+@@ -391,7 +398,8 @@
+     }
+     if (far_ctx) {
+         const uint64_t tiles = key_row((context - 1u) / kPool) + 1u, cache = kSparseLayers * (far::packed_bytes(context, cache_form) + tiles * (kIdxDim * uint64_t(kIndexKeyBytes) + kScreenBytes)) + kSiteRowsMax * (7u * far::kRegionBytes + 4ull * attn::scan_tmp(uint32_t(tiles)));
+-        const uint64_t extra = raw_batch ? (raw_width - 1u) * raw_batch->layout.bytes() : 0u;
++        const uint64_t extra = stripe_store ? Stripes::total_extra() :
++            raw_batch ? (raw_width - 1u) * raw_batch->layout.bytes() : 0u;
+         arena = std::min(30.05, arena + double(cache + extra) / double(kGiB));      // at most 30.2 GiB of a card in use, inboxes and queues included
+         std::printf("context %u: packed cache %s, %.3f GiB with its index on every card, arena %.2f GiB\n", context, cache_form == far::kFar8 ? "q8" : cache_form == far::kFar6 ? "q6" : "q5", double(cache) / double(kGiB), arena);
+     }
+@@ -413,29 +421,77 @@
+             alloc_step(get_near, kTopPositions, layers, false, false); const uint64_t base = n; n = 0; alloc_step(get_far, context, layers, false, true); far::alloc(get_far, context, cache_form, layers);
+             for (uint32_t c = 0; c < kCards; ++c) room.add(c, "packed cache and selected pools", n - base);
+         }
+-        if (raw_batch) raw_batch->charge(room);
++        if (stripe_store) Stripes::charge(room);
++        else if (raw_batch) raw_batch->charge(room);
+         Prompt::plan(room, prompt_way, context, prompt_rows, cache_form); room.print(); if (!room.check()) die(room.error); prompt_room = std::make_unique<Room>(room);
+     };
+     // Same 2 MiB alignment as Device::prepare_compute. Reject the complete
+     // loader, decode, prefill and private KV plan before KFD setup.
+     uint64_t raw_capacity = 0;
++    const uint64_t public_bytes = stripe_store ? Stripes::peer_bytes : 0;
++    const auto raw_taken = [&](uint32_t c) {
++        return stripe_store ? slots::kSerialBytes[c] + Stripes::total_extra() : slots::expected_taken(c);
++    };
+     if (raw_batch) {
+         if (!(arena > 0 && arena <= 30.05)) die("private arena range");
+         raw_capacity = (uint64_t(arena * double(kGiB)) + 0x1fffffu) & ~0x1fffffull;
++        if (stripe_store) {
++            // Reserve the same aggregate cap as the unmodified host. Public
++            // packed BOs are 4 KiB aligned. Round the local slab DOWN to 2 MiB.
++            constexpr uint64_t alignment = 2ull << 20;
++            if (raw_capacity < public_bytes + alignment) die("no local stripe room");
++            raw_capacity = ((raw_capacity - public_bytes) & ~(alignment - 1u)) + public_bytes;
++        }
+         plan_room(raw_capacity);
+         for (uint32_t c = 0; c < kCards; ++c)
+-            if (!prompt_room->taken(c, slots::expected_taken(c))) die(prompt_room->error);
+-        std::printf("BOUNDED_ROOM slots=2 context=262144 bytes=%llu reserve=%llu\n",
++            if (!prompt_room->taken(c, raw_taken(c)) || raw_taken(c) + kRoomReserve > raw_capacity)
++                die("private stripe reserve or plan mismatch: " + prompt_room->error);
++        std::printf("BOUNDED_ROOM slots=%u context=262144 bytes=%llu reserve=%llu\n", raw_width,
+                     (unsigned long long)raw_capacity, (unsigned long long)kRoomReserve);
+         std::fflush(stdout);
+     }
+     kfd::Device dev;
+     std::string err;
++    std::vector<kfd::DeviceInfo> stripe_devices;
++    if (stripe_store) {
++        hy41_heat::check();
++        stripe_devices = kfd::Device::scan_gfx906_topology();
++        if (!gpusel::filter_from_env(stripe_devices, &err) || stripe_devices.size() != kCards)
++            die("stripe TP3 topology: " + err);
++        // KFD's ordinary check below covers the local slab. Check the full
++        // physical commitment against current free memory first.
++        const auto room = preflight::check_runtime_free_memory(stripe_devices, arena);
++        if (!room.ok) die("aggregate stripe memory: " + room.message);
++        arena = double(raw_capacity - public_bytes) / double(kGiB);
++    }
+     // Crash rule 10: code, pinned inputs and exchange buffers first, then the queues. After activation only places inside the card's arena are handed out.
+     hy41_heat::check(); if (!dev.prepare_compute(arena, 24, &err)) die("device: " + err);
+     std::printf("START address 0x%llx, context %u, arena %.3f GiB\n", (unsigned long long)dev.vram_arena(0).slab.va, context, arena); std::fflush(stdout);
+     g_dev = &dev;
+     if (dev.num_gpus() != kCards) die("three cards needed, got " + std::to_string(dev.num_gpus()));
++    if (stripe_store) {
++        for (uint32_t c = 0; c < kCards; ++c)
++            if (dev.devices()[c].gpu_id != stripe_devices[c].gpu_id ||
++                dev.devices()[c].bdf != stripe_devices[c].bdf ||
++                dev.vram_arena(c).capacity() + public_bytes != raw_capacity)
++                die("stripe admission changed during preparation");
++        packed_bos.reserve((raw_width - 1) * kSparseLayers);
++        try {
++            stripe_store->prepare([&](uint32_t c, uint32_t m, uint32_t l, uint64_t bytes) {
++                hy41_heat::check();
++                auto& item = packed_bos.emplace_back();
++                constexpr auto flags = KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT |
++                    KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED | KFD_IOC_ALLOC_MEM_FLAGS_NO_SUBSTITUTE;
++                if (!dev.alloc_vram(c, bytes, flags, item, true) || item.size != bytes ||
++                    item.owner_gpu_id != dev.devices()[c].gpu_id || !item.handle ||
++                    (item.flags & flags) != flags)
++                    throw std::runtime_error("packed peer BO allocation or mapping refused");
++                std::printf("STRIPED_BO slot=%u layer=%u owner=%u bytes=%llu\n",
++                            m, l, c, (unsigned long long)bytes);
++                return item.va;
++            });
++        } catch (const std::exception& e) { die(e.what()); }
++    }
+     for (uint32_t c = 0; c < kCards; ++c) {
+         std::vector<const char*> base_mods = {"vj_kfd_base", "vj_hy41_step"};
+         if (striped_ctx) base_mods.push_back("vj_hy41_stripe"), base_mods.push_back("vj_hy41_stripe_index");
+@@ -473,7 +529,7 @@
+     std::function<void(uint32_t, uint64_t, uint64_t, const char*)> prompt_known; std::function<uint64_t(uint32_t, const char*, uint64_t)> prompt_get;
+     if (!raw_batch) plan_room(dev.vram_arena(0).capacity());
+     else for (uint32_t c = 0; c < kCards; ++c)
+-        if (dev.vram_arena(c).capacity() != raw_capacity)
++        if (dev.vram_arena(c).capacity() + public_bytes != raw_capacity)
+             die("actual arena capacity differs from preflight");
+     hy41_heat::check(); prompt.open({&dev, prompt_mod, model, table, context, &loader, prompt_copies, prompt_order, [&](uint32_t c, const char* n, uint64_t bytes) { return prompt_get(c, n, bytes); }, [&](uint32_t c, uint64_t va, uint64_t n, const char* what) { prompt_known(c, va, n, what); }, [&](const std::string& e) { die(e); }}, prompt_way, prompt_rows);
+ #endif
+@@ -692,6 +748,13 @@
+             fill0(c, va, bytes);
+             return va;
+         };
++        if (stripe_store) {
++            try {
++                stripe_store->register_rank(c,
++                    [&](uint64_t va, uint64_t n) { known(c, va, n, "mapped private packed cache", false); },
++                    [&](uint64_t va, uint64_t n) { fill0(c, va, n); });
++            } catch (const std::exception& e) { die(e.what()); }
++        }
+         RowAlloc rows(get_one, row_sets);
+         const auto get = [&](const char* n, uint64_t bytes) { return row_sets > 1u ? rows(n, bytes) : get_one(n, bytes); };
+         b[c] = alloc_step(get, context, layers, striped_ctx, far_ctx);
+@@ -732,7 +795,10 @@
+                 if (on.screen) q.thr = thr0 + m * thr_bytes;
+                 if (far_ctx) q.far = rows.row(far_b, m);
+                 if (raw_batch && m && m < raw_width) {
+-                    try { raw_batch->bind(q.b, q.far, get_one); }
++                    try {
++                        if (stripe_store) stripe_store->bind(c, m, q.b, q.far, get_one);
++                        else raw_batch->bind(q.b, q.far, get_one);
++                    }
+                     catch (const std::exception& e) { die(e.what()); }
+                 }
+                 row_set[c].push_back(q);
+@@ -1027,8 +1093,13 @@
+         std::vector<far::Buffers> packed; if (far_ctx) for (uint32_t c = 0; c < kCards; ++c) packed.push_back(row_set[c][0].far);
+         prompt.attach(w, b, prompt_weights, q8s_scratch, kQ8sStageScratchBytes, packed); prompt_attached = true;
+         if (prompt_hash) { double ms = 0; uint64_t bytes = 0; if (const std::string e = prompt.weights_all(true, ms, bytes); !e.empty()) die("weights: " + e); std::printf("WEIGHTS after loading: numbers of all buffers noted, %.2f GiB on card 0, %.1f ms\n", double(bytes) / double(1ull << 30), ms); }
+-        for (uint32_t c = 0; c < kCards; ++c) { std::printf("ROOM card %u: %llu bytes taken of the arena\n", c, (unsigned long long)dev.vram_arena(c).used()); if (!prompt_count && !prompt_room->taken(c, dev.vram_arena(c).used())) die(prompt_room->error);
+-            if (raw_batch && dev.vram_arena(c).used() != slots::expected_taken(c))
++        for (uint32_t c = 0; c < kCards; ++c) { const auto committed_bytes = dev.vram_arena(c).used() + public_bytes;
++            std::printf("ROOM card %u: %llu bytes taken of the arena\n", c, (unsigned long long)dev.vram_arena(c).used());
++            if (stripe_store) std::printf("STRIPED_TAKEN rank=%u local=%llu public=%llu total=%llu\n", c,
++                (unsigned long long)dev.vram_arena(c).used(), (unsigned long long)public_bytes,
++                (unsigned long long)committed_bytes);
++            if (!prompt_count && !prompt_room->taken(c, committed_bytes)) die(prompt_room->error);
++            if (raw_batch && committed_bytes != raw_taken(c))
+                 die("private allocation differs from planned serial plus one KV cache"); }
+     }
+ #else
+@@ -1650,6 +1721,13 @@
+         std::string n = p.first.first; std::replace(n.begin(), n.end(), ' ', '_');
+         std::printf("MRI layer=%d part=%s card=%u us=%.2f launches=%u%s\n", p.first.second, n.c_str(), c, p.second.us / q.profiled, p.second.n / q.profiled, q.all ? "" : (" at=" + std::to_string(q.lo)).c_str());
+     }
++    if (stripe_store) {
++        for (uint32_t c = 0; c < kCards; ++c)
++            if (!dev.wait_idle(c)) die("packed peer release before TP3 drain");
++        for (auto& item : packed_bos)
++            if (!dev.release_buffer(item)) die("packed peer release failed");
++        std::printf("STRIPED_RELEASE count=%zu\n", packed_bos.size());
++    }
+     if (log_file && (std::fclose(log_file) || std::fclose(log_file_r))) die("split times");
+     g_dev = nullptr;
+     if (site_file && std::fclose(site_file)) die("site times");
+diff -ru a/tools/hy41_engine_rows.inc b/tools/hy41_engine_rows.inc
+--- a/tools/hy41_engine_rows.inc	2026-12-29 14:17:31.175611150 +0100
++++ b/tools/hy41_engine_rows.inc	2026-12-29 14:17:31.214056140 +0100
+@@ -239,6 +239,17 @@
+         const auto h1 = Clock::now();
+         double waited = 0, dry = 0;
+         const size_t n = out_k[0].size();
++        std::vector<uint8_t> stripe_fences;
++        if (stripe_store) {
++            if (have || !raw_batch || k != Stripes::width || first)
++                die("striped raw requires freshly merged complete slot rows");
++            try {
++                stripe_fences = stripe_store->route(*raw_batch, out_k, [&](uint32_t c, const Launch& x) {
++                    guard.dispatch(c, x.kernel, x.gx, x.gy, x.block, x.ka, x.bytes);
++                    ++checked;
++                });
++            } catch (const std::exception& e) { die(std::string("stripe bounds: ") + e.what()); }
++        }
+         const bool room = n < 1450u && k == A.k;                  // launches that a window still takes
+         const bool stamp = room && (passes & 1u) && (A.mri || (profile && entry + 1u == order.size() && (profile_case.empty() || profile_case == cs.name)));
+         const bool note = room && A.mri && (passes & 3u) == 2u;   // copies of the chosen experts, in passes without stamps; not in the times either
+@@ -248,6 +259,25 @@
+         if (stamp) for (uint32_t c = 0; c < kCards; ++c) mark(c, 0);
+         uint32_t part = 0;
+         for (size_t i = 0, held = 0; i < n; ++i) {
++            if (stripe_store && stripe_fences[i]) {
++                // All producers and all matching peer exchanges precede this
++                // gather on every rank. Submit all three before waiting. A
++                // failed producer poisons the complete process, never one slot.
++                for (uint32_t c = 0; c < kCards; ++c) {
++                    result(c)->status = UINT32_MAX;
++                    const CopyKA q = status_copy(c);
++                    guard.dispatch(c, "vj_hy41_copy", 1, 1, 256, &q, sizeof q);
++                    launch(c, "vj_hy41_copy", 1, 1, 256, &q, sizeof q);
++                    if (!dev.submit_batch(c)) die("stripe publication submit");
++                }
++                for (uint32_t c = 0; c < kCards; ++c)
++                    if (!dev.wait_idle(c)) die("stripe publication timeout");
++                for (uint32_t c = 0; c < kCards; ++c)
++                    if (result(c)->status) die("stripe publication status");
++                hy41_heat::check();
++                if (vj_quiesce_requested()) die("quiesce at stripe fence");
++                held = 0;
++            }
+             const RowLaunch& a = out_k[0][i];
+             if (!a.row && !std::strcmp(a.x.what, "engram rows")) {
+                 ++part;

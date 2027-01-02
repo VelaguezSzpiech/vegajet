@@ -9,7 +9,7 @@
 #pragma once
 #include <stdint.h>
 #include "core/hy41_beside.hpp"
-#include "ops/kernels/vj_hy41_q8s_attn_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_attn_abi.hpp"
 namespace vegajet::hy41 {
 constexpr uint32_t kLinRow = 3u * kKvRank + kRot;                 // of one head: partial queries of k_b columns 0, 64, 128, then the rotary part
 constexpr uint32_t kLinQd = kQRank + kQRank / 64u;                // D * qa, then the 16 sums of squares of qa

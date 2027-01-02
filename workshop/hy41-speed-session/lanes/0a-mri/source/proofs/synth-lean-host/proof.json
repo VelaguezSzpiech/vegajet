@@ -1,0 +1,58 @@
+{
+ "claim": "Real engine: argmax writes the token to pinned host memory and one copy launch brings the status word, instead of six launch-and-wait reads per token after the step.",
+ "baseline_us": 10426.0,
+ "forecast_us": 10336.0,
+ "inputs": [
+  {
+   "value": 103,
+   "label": "DERIVED",
+   "source": "synth/work/cards/real13speed.log, arm q8s: token to token 10426 minus whole 10323 (medians, both MEASURED); upper limit of what this can save"
+  },
+  {
+   "value": 2.9,
+   "label": "DERIVED",
+   "source": "cost of the added launch, median best one-row launch above its bytes, iron-rule basis"
+  },
+  {
+   "value": 90,
+   "label": "ESTIMATE",
+   "source": "103 minus the added launch and about 10 us for what stays in the loop"
+  }
+ ],
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.09",
+   "--accepted",
+   "4.8",
+   "--target-tok-s",
+   "100"
+  ]
+ ],
+ "impact": {
+  "rows": 1,
+  "parts": [
+   {
+    "op": "rest",
+    "layers": 1,
+    "delta_us": 90
+   }
+  ],
+  "step_us_saved": 90
+ },
+ "checks": {
+  "correct": "best logits of every step bit by bit against the arm without it (EXACT lines); result words are set to impossible values before each step, a card that writes nothing stops the run",
+  "addresses": "SynthGuard knows the pinned result page; argmax and the copy are checked with every new list"
+ },
+ "cpu_check": {
+  "none": "the change is only where two results land in pinned host memory; the CPU build has no such memory. Launch lists: synth/work/q8s-arm.log and real13-cpu.log"
+ },
+ "refuted_if": "token to token is less than 50 us shorter than the same arm without @lean, or one best logit differs"
+}

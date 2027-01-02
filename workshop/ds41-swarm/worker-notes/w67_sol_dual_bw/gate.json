@@ -1,0 +1,56 @@
+{
+  "ok": true,
+  "status": "PASS",
+  "kernel": "vj_ds41_sol_dual",
+  "vgpr": 40,
+  "sgpr": 85,
+  "lds": 8432,
+  "text": 11988,
+  "x4_per_wait": 2.233,
+  "hazards": 0,
+  "errors": [],
+  "banned_asm": [],
+  "audit_flags": [
+    "low_x4_per_wait=2.23"
+  ],
+  "audit_status": "FLAG(low_x4_per_wait=2.23)",
+  "kernels": [
+    {
+      "name": "vj_ds41_sol_dual",
+      "vgpr": 40,
+      "sgpr": 85,
+      "lds": 8432,
+      "scratch": 0,
+      "text": 11988,
+      "kernarg_segment_size": 160,
+      "wavefront": 64,
+      "x4_per_wait": 2.233,
+      "hazards": 0,
+      "audit_status": "FLAG(low_x4_per_wait=2.23)",
+      "audit_flags": [
+        "low_x4_per_wait=2.23"
+      ],
+      "load_use_hazards": 0,
+      "terminal_hazards": 0,
+      "barrier_hazards": 0,
+      "load_use_min": 4,
+      "load_use_avg": 44.42,
+      "ins": 2220,
+      "vmem_loads": 89,
+      "vmem_x4": 67,
+      "vmcnt0_waits": 30,
+      "mul_u32": 0,
+      "errors": [],
+      "status": "PASS"
+    }
+  ],
+  "compile_ms": 1581.88,
+  "gate_ms": 98.02,
+  "total_ms": 1679.91,
+  "pch_build_ms": 0.0,
+  "pch_used": false,
+  "fallback": "pre-include macro define/undef before <hip/hip_runtime.h>",
+  "hsaco": "/srv/dev-bulk/vj-ds41-swarm/w67_sol_dual_bw/vj_ds41_sol_dual.hsaco",
+  "src": "/srv/dev-bulk/vj-ds41-swarm/w67_sol_dual_bw/vj_ds41_sol_dual.hip",
+  "out": "/srv/dev-bulk/vj-ds41-swarm/w67_sol_dual_bw/vj_ds41_sol_dual.hsaco"
+}

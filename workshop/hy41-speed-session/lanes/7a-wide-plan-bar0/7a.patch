@@ -1,0 +1,1316 @@
+diff --git a/core/hy41_far_step.hpp b/core/hy41_far_step.hpp
+index 8ffd782..c9f9fea 100644
+--- a/core/hy41_far_step.hpp
++++ b/core/hy41_far_step.hpp
+@@ -39,7 +39,7 @@ inline void move(attn::IndexScanKA& s, uint32_t pos, uint32_t row, uint32_t tag,
+ }
+ HY41_HD constexpr uint32_t stage_pos(uint32_t pos, uint32_t row) { return (pos - row) % kPool + row; }
+ // list: placed launches for near_pos(pos). Empty text: done.
+-inline std::string patch(std::vector<Placed>& list, const CardWeights& w, const StepBuffers& b, const Buffers& f, uint32_t card, uint32_t pos, uint32_t row, uint32_t layers, bool fused_query = false, uint32_t depth = 0, uint32_t depths = 1) {
++inline std::string patch(std::vector<Placed>& list, const CardWeights& w, const StepBuffers& b, const Buffers& f, uint32_t card, uint32_t pos, uint32_t row, uint32_t layers, bool fused_query = false, uint32_t depth = 0, uint32_t depths = 1, bool site_major = false) {
+     if (depth >= depths || depths > kPool) return "depth";
+     if (!is_far(pos) || pos >= f.context || row >= kRowsMax || pos < row + kTopPositions || !f.stage) return "position, row or buffers";
+     std::vector<Placed> out; out.reserve(list.size() + 7u * kSparseLayers);
+@@ -62,7 +62,9 @@ inline std::string patch(std::vector<Placed>& list, const CardWeights& w, const
+             Placed y = p; std::memcpy(y.x.ka, &q, sizeof q); out.push_back(y);
+             // Wide: depth is the tile ordinal. Each tile does sparse layers
+             // 0 and 1 together before the first MoE, then one per turn.
+-            const uint32_t half = (done < 2 ? done : done * depths + depth) & 1u;
++            // A common relay after layer 0 instead runs all tiles' first
++            // scans before any tile's second, like the remaining layers.
++            const uint32_t half = (!site_major && done < 2 ? done : done * depths + depth) & 1u;
+             add(p, "vj_hy41_far_store", "index store", 1, 256, StoreKA{{b.ik}, {}, {f.scan_sync}, L.ix_k_norm, L.ix_value, L.ix_gate, L.ix_ape, L.ix_norm, b.raw[l], b.keys[l], b.screen[l], pos, 1u, card, attn::kISync}, false);
+             if (!fused_query) add(p, "vj_hy41_dense", "index w", (kIdxHeads + 7u) / 8u, 256, DenseKA{L.ix_proj, 0, cur, f.iw, kIdxHeads, kDim, 1, kDim, kIdxHeads, kF32, 0, 8}, false);
+             add(p, "vj_hy41_far_pack", "far pack", 2, 256, PackKA{f.stage, f.packed[l], pos, 1u, f.format, row}, true);
+diff --git a/core/hy41_ffn_abi.hpp b/core/hy41_ffn_abi.hpp
+index d5ce815..e32616f 100644
+--- a/core/hy41_ffn_abi.hpp
++++ b/core/hy41_ffn_abi.hpp
+@@ -71,6 +71,17 @@ HY41_HD constexpr uint32_t site_mix_hub(uint32_t wave) { return wave < kSiteMixW
+ HY41_HD constexpr uint32_t site_sum_tag(uint32_t tag) { return tag | 0x10000u; }
+ constexpr uint32_t kSiteRelayFrom = 2u;                                                // with one row the second trip costs what the bytes save
+ static_assert(2u * kSiteRowsMax <= kRows);
++// Wide relay only: two banks of line-only rows per remote sender, no self
++// box. tx/rx point directly at row zero. Keep the legacy stride and SiteKA.
++constexpr uint32_t kRelayRows = 12, kRelayGroups = kSiteGroups + 2;
++constexpr uint64_t kRelayBank = uint64_t(kRelayRows) * kCells * sizeof(Cell);
++constexpr uint64_t kRelayBytes = (kCards - 1) * 2 * kRelayBank;
++constexpr uint64_t relay_box(unsigned from, unsigned to, unsigned bank) {
++    return (2 * (from - (from > to)) + bank) * kRelayBank;
++}
++// 2 resident groups per MI50 CU. Each sender handles one hub in two
++// rounds, never waiting on a hub to which it still owes a partial.
++static_assert(kRelayGroups * kRelayRows <= 60 * 2 && kRelayBytes == 786432);
+ struct SiteLogKA { SiteKA a; uint64_t log; };
+ static_assert(sizeof(SiteLogKA) == 176);
+ static_assert(sizeof(SiteKA) == 168 && kSiteGroups * kSiteThreads == kCells && kSiteCells * 3u >= kSiteSums);
+diff --git a/core/hy41_site4.hpp b/core/hy41_site4.hpp
+index fba3d2d..07487bb 100644
+--- a/core/hy41_site4.hpp
++++ b/core/hy41_site4.hpp
+@@ -58,6 +58,25 @@ inline bool site_rows_plan(Launch& x, uint32_t M, bool lines = false, int form =
+     x.kernel=form==2 ? "vj_hy41_site4_rows64_relay" : form==1 ? "vj_hy41_site4_rows64_duo" : lines ? "vj_hy41_site4_rows64" : "vj_hy41_site4_rows"; x.gx=M*kSiteSendGroups;
+     return true;
+ }
++// A wide relay consumes the first scalar site. The bank follows relay
++// issue order (tag parity need not alternate with an even number of tiles).
++inline bool site_relay_plan(Launch& x, unsigned rows, unsigned bank, uint64_t offset) {
++    if (!x.kernel || std::strcmp(x.kernel,"vj_hy41_site4_send") || x.bytes!=sizeof(SiteKA) ||
++        x.gx!=kSiteSendGroups || x.gy!=1 || x.block!=2*kSiteThreads || rows<=kSiteRowsMax || rows>kRelayRows || bank>1) return false;
++    SiteKA a; std::memcpy(&a,x.ka,sizeof a);
++    auto& e=a.s.ex;
++    if (a.s.M!=1 || !a.s.partial || a.s.sent || e.card>=kCards || !e.tag || e.tag>65535 || e.tx[e.card] || e.rx[e.card]) return false;
++    constexpr uint64_t half=uint64_t(kRows)*kCells*sizeof(Cell);
++    for (unsigned p=0;p<kCards;++p) if (p!=e.card) {
++        if (!e.tx[p] || !e.rx[p]) return false;
++        e.tx[p]+=offset+relay_box(e.card,p,bank)-(2*e.card+(e.tag&1))*half;
++        e.rx[p]+=offset+relay_box(p,e.card,bank)-(2*p+(e.tag&1))*half;
++    }
++    a.s.M=rows; a.pad=bank;
++    x.kernel="vj_hy41_site4_rows64_relay_m12"; x.gx=rows*kRelayGroups;
++    std::memcpy(x.ka,&a,sizeof a);
++    return true;
++}
+ // A pass of ONE row in an arm for several rows (@oneplain): the site of the plain step, vj_hy41_site4_send64_mix, with its lines where row 0 of vj_hy41_site4_rows64 has them.
+ // The kernel adds kSiteLineAt to the boxes, the rows form adds kSiteRowsLineAt: so the boxes move by the difference. Only after site_send_plan without lines.
+ constexpr uint64_t kSiteOneShift = kSiteRowsLineAt - kSiteLineAt;
+diff --git a/core/hy41_step.hpp b/core/hy41_step.hpp
+index 42b8a3f..345ea5a 100644
+--- a/core/hy41_step.hpp
++++ b/core/hy41_step.hpp
+@@ -269,13 +269,38 @@ inline void engram_ids(const FileMeta& m, uint32_t t0, int64_t t1, int64_t t2, u
+     }
+ }
+ inline float half_value(const uint8_t* p) { uint16_t b; std::memcpy(&b, p, 2); _Float16 h; std::memcpy(&h, &b, 2); return float(h); }
++inline constexpr int8_t kEngramIQ4[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+ inline void decode_engram(const uint8_t* row, float* y) {      // 3 blocks of fp16 scale and 16 bytes
+-    static const int8_t v[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
++    const auto& v=kEngramIQ4;
+     for (uint32_t b = 0; b < 3u; ++b, row += 18) {               // the scale is converted once a block: the conversion is a library call without F16C
+         const float s = half_value(row);
+         for (uint32_t k = 0; k < 32u; ++k) y[b * 32u + k] = s * float(v[k < 16u ? row[2 + k] & 15 : row[2 + k - 16] >> 4]);
+     }
+ }
++#if defined(__x86_64__)
++// Decode one complete Engram module directly into its pinned input slice.
++// Each shuffle indexes the scalar IQ4_NL table, low nibbles before high.
++[[gnu::target("avx2,f16c")]] inline void decode_engram16_avx2(const uint8_t* row,float* y) {
++    const auto lut=_mm_loadu_si128(reinterpret_cast<const __m128i*>(kEngramIQ4));
++    const auto mask=_mm_set1_epi8(15);
++    for (unsigned b=0;b<16*3;++b,row+=18,y+=32) {
++        const auto scale=_mm256_set1_ps(half_value(row));
++        const auto code=_mm_loadu_si128(reinterpret_cast<const __m128i*>(row+2));
++        for (unsigned hi=0;hi<2;++hi) {
++            auto v=_mm_shuffle_epi8(lut,_mm_and_si128(hi ? _mm_srli_epi16(code,4) : code,mask));
++            for (unsigned i=0;i<16;i+=8,v=_mm_srli_si128(v,8))
++                _mm256_storeu_ps(y+16*hi+i,_mm256_mul_ps(scale,_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(v))));
++        }
++    }
++}
++#endif
++inline void decode_engram16(const uint8_t* row,float* y) {
++#if defined(__x86_64__)
++    static const bool can=__builtin_cpu_supports("avx2") && __builtin_cpu_supports("f16c");
++    if (can) return decode_engram16_avx2(row,y);
++#endif
++    for (unsigned r=0;r<16;++r) decode_engram(row+54*r,y+96*r);
++}
+ inline void decode_q8_row(const uint8_t* row, uint32_t cols, float* y) {
+     for (uint32_t b = 0; b < cols / 32u; ++b, row += 34) {
+         const float s = half_value(row);
+diff --git a/core/hy41_synth_guard.hpp b/core/hy41_synth_guard.hpp
+index a2879bf..51edbf6 100644
+--- a/core/hy41_synth_guard.hpp
++++ b/core/hy41_synth_guard.hpp
+@@ -505,14 +505,31 @@ public:
+         need(gy==1);
+         Launch x{}; x.kernel=name; x.gx=gx; x.gy=gy; x.block=block; x.bytes=bytes; std::memcpy(x.ka,ptr,bytes);
+         if (k=="vj_hy41_site4_log" || k=="vj_hy41_site4_send_log") {auto a=get<SiteLogKA>(ptr,bytes); need(!(a.log%8)); mem(a.log,kSiteGroups*kSiteLogWords*8ull); dispatch(c,k=="vj_hy41_site4_log"?"vj_hy41_site4":"vj_hy41_site4_send",gx,gy,block,&a.a,sizeof a.a); return;}
+-        if (k=="vj_hy41_site4_rows" || k=="vj_hy41_site4_rows64" || k=="vj_hy41_site4_rows64_duo" || k=="vj_hy41_site4_rows64_relay") {      // k rows: every row is a legal one-row launch; its cells lie in row r, its lines in row 4+r of the same half
++        const bool relay12=k=="vj_hy41_site4_rows64_relay_m12";
++        if (relay12 || k=="vj_hy41_site4_rows" || k=="vj_hy41_site4_rows64" || k=="vj_hy41_site4_rows64_duo" || k=="vj_hy41_site4_rows64_relay") {
+             const auto a=get<SiteKA>(ptr,bytes); const unsigned M=a.s.M, l=k!="vj_hy41_site4_rows";
+-            need(M>=1 && M<=kSiteRowsMax && gx==M*kSiteSendGroups && a.s.partial && !(a.s.ex.tx[c]|a.s.ex.rx[c]));
++            need(a.s.partial && !(a.s.ex.tx[c]|a.s.ex.rx[c]));
++            auto scalar=a.s.ex;
++            if (relay12) {
++                need(M>kSiteRowsMax && M<=kRelayRows && gx==M*kRelayGroups && a.pad<2 &&
++                     scalar.card==c && scalar.tag && scalar.tag<=65535 && a.tag && a.tag<=65535);
++                const auto own=box(c,scalar.status);
++                constexpr uint64_t half=uint64_t(kRows)*kCells*sizeof(Cell);
++                for (unsigned p=0;p<kCards;++p) if (p!=c) {
++                    const auto peer=box(p,scalar.tx[p]);
++                    span(p,peer,wide::kRelayAt+kRelayBytes); mem(own,wide::kRelayAt+kRelayBytes);
++                    need(scalar.tx[p]==peer+wide::kRelayAt+relay_box(c,p,a.pad) &&
++                         scalar.rx[p]==own+wide::kRelayAt+relay_box(p,c,a.pad));
++                    // Reconstruct the legacy half only for the scalar guard.
++                    scalar.tx[p]=peer+(2*c+(scalar.tag&1))*half;
++                    scalar.rx[p]=own+(2*p+(scalar.tag&1))*half;
++                }
++            } else need(M>=1 && M<=kSiteRowsMax && gx==M*kSiteSendGroups);
+             for (unsigned r=0;r<M;++r) {
+-                SiteKA one=site_row_args(a,r); one.s.M=1; one.s.ex=a.s.ex;       // the boxes of row 0 prove which half it is
++                SiteKA one=site_row_args(a,r); one.s.M=1; one.s.ex=scalar;
+                 dispatch(c,"vj_hy41_site4_send",kSiteSendGroups,gy,block,&one,sizeof one);
+                 for (unsigned p=0;p<kCards;++p) if (p!=c) {
+-                    const uint64_t at=l?kSiteRowsLineAt+uint64_t(r)*kCells*sizeof(Cell):uint64_t(r)*kCells*sizeof(Cell), n=l?uint64_t(kSiteLines)*kLineBytes:kCells*sizeof(Cell);
++                    const uint64_t at=(l && !relay12 ? kSiteRowsLineAt : 0)+uint64_t(r)*kCells*sizeof(Cell), n=l?uint64_t(kSiteLines)*kLineBytes:kCells*sizeof(Cell);
+                     need(!l || !((a.s.ex.tx[p]|a.s.ex.rx[p])%kLineBytes));
+                     span(p,a.s.ex.tx[p]+at,n); mem(a.s.ex.rx[p]+at,n);
+                 }
+diff --git a/core/hy41_wide_step.hpp b/core/hy41_wide_step.hpp
+index 1f4a420..28efb07 100644
+--- a/core/hy41_wide_step.hpp
++++ b/core/hy41_wide_step.hpp
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: AGPL-3.0-only
+ // TP3 private decode: same-chat causal tiles share the four-row mailboxes;
+-// only the expert products span the full transient row allocation.
++// expert products and optional dedicated relay banks span the whole pass.
+ #pragma once
+ #include "core/hy41_rows_patch.hpp"
+ #include "ops/kernels/vj_hy41_gu_s64_m12_abi.hpp"
+@@ -20,6 +20,9 @@ inline bool direct_tile(uint32_t start,uint32_t count) {
+            (count>1 || far::direct_width());
+ }
+ constexpr uint64_t align(uint64_t n,uint64_t a=256) { return (n+a-1)&~(a-1); }
++// Append to the public BO without moving the split, status or far boxes.
++constexpr uint64_t kRelayAt=align(kRowsInboxBytes,4096)+far::kInboxBytes;
++static_assert(kRelayRows==kDr12MaxRows && !(kRelayAt%4096));
+ struct Scratch {
+     uint64_t list,x,boost,part,done,gu_part,gu_sync;
+     constexpr uint64_t bytes() const {
+@@ -130,11 +133,14 @@ static_assert(2*window(true)+2 < 2048 && window(false)+1 < 2048);
+ // then one head per tile. The local site-sync counter remains per tile.
+ struct Schedule {
+     std::array<ExchangeOrder,kPool> tags{};
+-    void build(uint32_t first,uint32_t tiles) {
++    void build(uint32_t first,uint32_t tiles,bool relay=false) {
+         static_assert(kExchangesPerLayer==2 && kPool==4);
+         if (!tiles || tiles>kPool || !first || first>65535) throw std::invalid_argument("wide schedule");
+         for (unsigned i=0;i<2*kLayers;) {
+-            const unsigned end=i ? std::min(i+2,2*kLayers) : 3;
++            // Wide relays cut every tile at the same HC site. Reserve all
++            // scalar tags (split and far still need one per tile), in site
++            // order so adjacent unfused Engram exchanges alternate banks.
++            const unsigned end=relay ? i+1 : i ? std::min(i+2,2*kLayers) : 3;
+             for (unsigned d=0;d<tiles;++d) for (unsigned j=i;j<end;++j) {
+                 tags[d][j]=first;
+                 first=tag_after(first,1);
+@@ -150,6 +156,7 @@ struct Workspace {
+     std::array<Tile,kPool> tiles;
+     std::vector<RowLaunch> engram;
+     unsigned used=0;
++    bool relay=false;
+ };
+ 
+ // Walk the cold packets in final issue order. Retain the tile lists until
+@@ -159,9 +166,41 @@ inline bool assemble(const Lists& ls,const RowsExperts& e,const Workspace& work,
+     const auto fail=[&](const char* msg){why=msg;return false;};
+     const auto sites=ls[0]->size();
+     std::array<size_t,kPool> at{};
+-    unsigned layer=1;
++    unsigned layer=1,relays=0;
+     for (size_t i=0;i<=sites;++i) {
+         const bool tail=i==sites;
++        if (work.relay && !tail && !std::strcmp((*ls[0])[i].kernel,"vj_hy41_site4_send")) {
++            // Flush through the last producer on EVERY tile before the
++            // common exchange. Do not separate Engram sends from receives.
++            Launch x=(*ls[0])[i];
++            if (!site_relay_plan(x,ls.size(),relays++&1,kRelayAt)) return fail("wide relay arguments");
++            SiteKA root; if (!rows_get(x,root)) return false;
++            for (unsigned tile=0;tile<work.used;++tile) {
++                const auto& t=work.tiles[tile];
++                auto& j=at[tile];
++                const auto from=j;
++                while (j<t.q.size() && t.q[j].site<i) {
++                    auto q=t.q[j];
++                    if (j==from) q.barrier=true;
++                    if (!emit(q)) return false;
++                    ++j;
++                }
++                if (j==t.q.size()) return fail("missing wide relay");
++                const auto& q=t.q[j++];
++                SiteKA a;
++                if (q.site!=i || q.row!=t.base || q.rows!=t.n || !q.barrier ||
++                    std::strcmp(q.x.kernel,"vj_hy41_site4_rows64_relay") || !rows_get(q.x,a) ||
++                    a.s.M!=t.n || a.s.ex.card!=root.s.ex.card || a.s.ex.status!=root.s.ex.status)
++                    return fail("wide relay tile");
++                // rows_merge has verified every row inside this tile. Only
++                // the mailbox, tags and row count may differ across tiles.
++                auto want=site_row_args(root,t.base);
++                want.s.ex=a.s.ex; want.tag=a.tag; want.s.M=t.n; want.pad=a.pad;
++                if (std::memcmp(&want,&a,sizeof a)) return fail("wide relay strides");
++            }
++            if (!emit(RowLaunch{x,true,uint8_t(ls.size()),0,uint32_t(i)})) return false;
++            continue;
++        }
+         if (!tail && std::strcmp((*ls[0])[i].what,"expert gate/up")) continue;
+         std::array<uint16_t,kPool> pick_tags{};
+         for (unsigned tile=0;tile<work.used;++tile) {
+@@ -193,7 +232,7 @@ inline bool assemble(const Lists& ls,const RowsExperts& e,const Workspace& work,
+         for (unsigned j=0;j<3;++j) if (!emit(RowLaunch{moe[j],true,uint8_t(ls.size()),0,uint32_t(i+(j==2))})) return false;
+         ++layer; ++i;
+     }
+-    return layer==kLayers || fail("incomplete wide model");
++    return (layer==kLayers && (!work.relay || relays==79)) || fail("incomplete wide model");
+ }
+ 
+ // Keep every producer/consumer pair in one segment. Each family alternates
+@@ -201,12 +240,17 @@ inline bool assemble(const Lists& ls,const RowsExperts& e,const Workspace& work,
+ // requires all peers to have entered it, hence retired E before E+2 writes.
+ inline bool merge(const Lists& ls,const std::vector<uint8_t>& bar,RowsOpts opts,
+                   const std::array<uint32_t,4>& counts,std::vector<RowLaunch>& out,
+-                  Workspace& work,std::string& why) {
++                  Workspace& work,std::string& why,bool relay=false) {
+     const auto fail=[&](const char* msg){why=msg;return false;};
+     const uint32_t k=ls.size();
+     if (k<=4 || k>kDr12MaxRows || !opts.independent || opts.striped_raw || !opts.experts || !opts.split)
+         return fail("wide mode");
+     for (auto v:ls) if (!v || v->size()!=bar.size()) return fail("wide scalar list");
++    work.relay=relay;
++    if (relay) {
++        if (!opts.lines || !opts.relay) return fail("wide relay mode");
++        opts.relay_one=true; // singleton tiles participate in the common relay too
++    }
+     opts.independent=false; // consecutive positions in one home per tile
+     opts.experts=opts.onelist=opts.one_mix=false; // even singleton tiles use the row mailbox form
+     size_t capacity=3*(kLayers-1);
+@@ -246,16 +290,129 @@ double check_layout(Cache& cache,uint32_t card,uint32_t region,uint64_t key,bool
+     return std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
+ }
+ 
+-// Keep just the last layout in out_k. Compile the known scalar PatchEnt
++// One immutable layout per Plan. Compile the known scalar PatchEnt
+ // fields into copies to its merged packets, not a byte-diff heuristic.
+ // A different shape, region or unsupported ABI always takes the full merge.
+ class Plan {
+     struct Move { uint16_t to,from,bytes; uint8_t row,dst,src; };
+     std::vector<Move> moves_;
++    // Hot layouts need only a few distinct inputs, not a walk over all
++    // scalar lists. Compile the already verified copies to offsets into
++    // this small table. Unsupported scalar forms retain ordinary patch().
++    struct Values {
++        struct Row { uint32_t pos,stage,near,own,first,n; attn::ScanPart part; } row[kDr12MaxRows];
++        struct Slot { ExchangeKA ex; uint32_t site; } slot[kPool][2*kLayers+1];
++    };
++    static_assert(sizeof(Values)<UINT16_MAX);
++    struct Write { uint16_t to,src; uint8_t dst,bytes; };
++    std::vector<Write> writes_;
++    ExchangeKA halves_[2]{};
++    uint8_t local_[kDr12MaxRows]{},tiles_=0,sites_per_tile_=0;
++    bool compile(const Lists& ls,const std::vector<PatchEnt>& schema,const Workspace& work) {
++        struct Field { unsigned ex=0,site=0,kind=UINT32_MAX,off=0; };
++        std::vector<Field> fields(ls[0]->size());
++        unsigned ex=0,site=0;
++        constexpr uint64_t half=uint64_t(kRows)*kCells*sizeof(Cell);
++        for (auto e:schema) {
++            auto& f=fields[e.idx];
++            if (e.kind==kPatchSiteTag) { f.site=++site; continue; }
++            f.kind=e.kind; f.ex=ex; f.off=e.off;
++            if (e.kind==kPatchExchange) {
++                ExchangeKA a; std::memcpy(&a,(*ls[0])[e.idx].ka,sizeof a);
++                if (a.card>=kCards || !a.tag) return false;
++                for (unsigned bank=0;bank<2;++bank) {
++                    auto b=a;
++                    for (unsigned p=0;p<kCards;++p) if (p!=a.card) {
++                        b.tx[p]+=bank*half-(a.tag&1)*half;
++                        b.rx[p]+=bank*half-(a.tag&1)*half;
++                    }
++                    b.tag=0;
++                    if (ex && std::memcmp(&b,&halves_[bank],sizeof b)) return false;
++                    halves_[bank]=b;
++                }
++                ++ex;
++            } else if (e.kind!=kPatchPos && e.kind!=kPatchFarStage && e.kind!=kPatchFarScan &&
++                       e.kind!=kPatchFarMerge && e.kind!=kPatchFarCore && e.kind!=kPatchBeside &&
++                       e.kind!=kPatchSplitTag) return false; // e.g. attention epochs
++        }
++        if (ex!=2*kLayers || !site || site>2*kLayers+1) return false;
++        unsigned tile[kDr12MaxRows]{};
++        for (unsigned t=0;t<work.used;++t) {
++            const auto& q=work.tiles[t];
++            if (q.n<2) return false; // unmerged grids use scalar patch()
++            for (unsigned j=0;j<q.n;++j) { tile[q.base+j]=t; local_[q.base+j]=j; }
++        }
++        using R=Values::Row; using S=Values::Slot;
++        writes_.reserve(moves_.size());
++        for (auto m:moves_) {
++            const auto f=fields[m.from];
++            const auto row=offsetof(Values,row)+m.row*sizeof(R);
++            const auto base=offsetof(Values,slot)+tile[m.row]*sizeof(Values::slot[0]);
++            const auto box=base+f.ex*sizeof(S)+offsetof(S,ex), tag=box+offsetof(ExchangeKA,tag);
++            auto put=[&](size_t src,unsigned dst,unsigned n){writes_.push_back({m.to,uint16_t(src),uint8_t(dst),uint8_t(n)});};
++            using Scan=attn::IndexScanKA;
++            if (!m.bytes) {
++                // Unfused stripe query: far::move changes exactly six words.
++                if (f.kind!=kPatchFarScan || (*ls[m.row])[m.from].bytes!=sizeof(Scan)) return false;
++                static_assert(offsetof(Scan,t1)==offsetof(Scan,t0)+8 && offsetof(attn::ScanPart,t1)==8);
++                put(row+offsetof(R,part)+offsetof(attn::ScanPart,n),offsetof(Scan,n),4);
++                put(row+offsetof(R,own),offsetof(Scan,own),4);
++                put(row+offsetof(R,part),offsetof(Scan,t0),12);
++                put(tag,offsetof(Scan,tag),4);
++                continue;
++            }
++            // An opening site without a partial has a fixed, empty
++            // ExchangeKA prefix. Only its local sync tag changes.
++            if (f.site && f.kind==UINT32_MAX && !m.src && m.bytes==sizeof(ExchangeKA)) continue;
++            size_t src;
++            if (f.site && m.src==offsetof(SiteKA,tag) && m.bytes==4)
++                src=base+(f.site-1)*sizeof(S)+offsetof(S,site);
++            else if (f.kind==kPatchExchange && m.src+m.bytes<=sizeof(ExchangeKA)) src=box+m.src;
++            else if (f.kind==kPatchSplitTag && m.src==f.off && m.bytes<=4) src=tag;
++            else if (f.kind==kPatchFarScan && m.src==offsetof(Scan,tag)) src=tag;
++            else if (f.kind==kPatchFarScan && m.src==offsetof(Scan,own)) src=row+offsetof(R,own);
++            else if (f.kind==kPatchFarScan && m.src==offsetof(Scan,n)) src=row+offsetof(R,part)+offsetof(attn::ScanPart,n);
++            else if (f.kind==kPatchFarScan && m.src==offsetof(Scan,t0)) src=row+offsetof(R,part);
++            else if (f.kind==kPatchFarMerge && m.src==offsetof(attn::IndexMergeKA,tag)) src=tag;
++            else if (f.kind==kPatchFarMerge && m.src==offsetof(attn::IndexMergeKA,own)) src=row+offsetof(R,own);
++            else if (f.kind==kPatchPos && m.src==f.off) src=row+offsetof(R,pos);
++            else if (f.kind==kPatchFarStage && m.src==offsetof(LinQkKA,pos)) src=row+offsetof(R,stage);
++            else if (f.kind==kPatchFarCore && m.src==offsetof(BesideKA,pos)) src=row+offsetof(R,near);
++            else if (f.kind==kPatchBeside && m.src==offsetof(BesideKA,pos)) src=row+offsetof(R,pos);
++            else if (f.kind==kPatchBeside && m.src==offsetof(BesideKA,first) && m.bytes==8) src=row+offsetof(R,first);
++            else return false;
++            put(src,m.dst,m.bytes);
++        }
++        tiles_=work.used; sites_per_tile_=site;
++        return true;
++    }
+     uint64_t key_=0;
+     size_t size_=0,rows_=0,sites_=0;
+ public:
+-    void reset() { key_=0; moves_.clear(); }
++    void reset() { key_=0; moves_.clear(); writes_.clear(); }
++    bool replay(uint64_t key,const std::array<uint32_t,kDr12MaxRows>& positions,const Schedule& schedule,uint32_t& site,
++                std::vector<RowLaunch>& out) const {
++        if (writes_.empty() || !key || key!=key_ || size_!=out.size()) return false;
++        Values values;
++        for (unsigned m=0;m<rows_;++m) {
++            const auto p=positions[m];
++            values.row[m]={p,far::stage_pos(p,local_[m]),far::near_pos(p),p/kPool,p+1-kWindow,kWindow,
++                           attn::scan_part(p/kPool,halves_[0].card)};
++        }
++        for (unsigned t=0;t<tiles_;++t) for (unsigned i=0;i<=2*kLayers;++i) {
++            auto& s=values.slot[t][i]; const auto tag=schedule.tags[t][i];
++            s.ex=halves_[tag&1]; s.ex.tag=tag;
++            if (i<sites_per_tile_) { site=site==65535 ? 1 : site+1; s.site=site; }
++        }
++        for (auto w:writes_) {
++            auto* dst=out[w.to].x.ka+w.dst;
++            auto* src=reinterpret_cast<const uint8_t*>(&values)+w.src;
++            if (w.bytes==4) std::memcpy(dst,src,4);
++            else if (w.bytes==2) std::memcpy(dst,src,2);
++            else std::memcpy(dst,src,w.bytes);
++        }
++        return true;
++    }
+     bool patch(uint64_t key,const Lists& ls,std::vector<RowLaunch>& out) const {
+         if (!key || key!=key_ || size_!=out.size() || ls.size()!=rows_) return false;
+         for (auto v:ls) if (!v || v->size()!=sites_) return false;
+@@ -310,6 +467,10 @@ public:
+             if (q.rows==1 && name==y.kernel) {
+                 if (q.x.gx!=y.gx || x.bytes!=y.bytes || std::memcmp(x.ka,y.ka,y.bytes)) return false;
+                 copy(0,0,0);
++            } else if (name=="vj_hy41_site4_rows64_relay_m12") {
++                // Dedicated bank addresses are independent of scalar parity.
++                copy(offsetof(ExchangeKA,tag),offsetof(ExchangeKA,tag),4);
++                copy(offsetof(SiteKA,tag),offsetof(SiteKA,tag),4);
+             } else if (name.starts_with("vj_hy41_site4_rows") || name=="vj_hy41_rk_site") {
+                 copy(0,0,sizeof(ExchangeKA)); copy(offsetof(SiteKA,tag),offsetof(SiteKA,tag),4);
+             } else if (name=="vj_hy41_rk_hc_site" || name=="vj_hy41_rkt_close") {
+@@ -366,8 +527,48 @@ public:
+             } else return false;
+             if (!good) return false;
+         }
++        if (!compile(ls,schema,work)) writes_.clear();
+         size_=out.size(); rows_=ls.size(); sites_=ls[0]->size(); key_=key;
+         return true;
+     }
+ };
++
++// One cache per rank and allocation lifetime. The selected vector lives
++// in out_k while in use; switching keys exchanges ownership, never packets.
++class PlanCache {
++    struct Entry {
++        uint64_t key=0,stamp=0;
++        uint32_t region=0;
++        Plan plan;
++        std::vector<RowLaunch> packets;
++    };
++    std::array<Entry,16> entries_{};
++    uint64_t clock_=0;
++    Entry* current_=nullptr;
++public:
++    PlanCache()=default;
++    PlanCache(const PlanCache&)=delete;
++    PlanCache& operator=(const PlanCache&)=delete;
++    void park(std::vector<RowLaunch>& out) {
++        if (current_) { current_->packets.swap(out); current_=nullptr; }
++    }
++    Plan& select(uint32_t region,uint64_t key,std::vector<RowLaunch>& out) {
++        if (!key) throw std::invalid_argument("empty wide key");
++        Entry* next=&entries_[0];
++        for (auto& e:entries_) {
++            if (e.key==key && e.region==region) { next=&e; break; }
++            if (e.stamp<next->stamp) next=&e;
++        }
++        if (current_!=next) {
++            park(out);
++            next->packets.swap(out);
++            current_=next;
++        }
++        if (next->key!=key || next->region!=region) {
++            next->plan.reset(); next->key=key; next->region=region;
++        }
++        next->stamp=++clock_;
++        return next->plan;
++    }
++};
+ } // namespace vegajet::hy41::wide
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index fdbdab3..5ed065d 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1541,6 +1541,7 @@ vj_hy41_site4_rows64 tiled
+ vj_hy41_site_in4 tiled 128
+ vj_hy41_site4_rows64_duo tiled
+ vj_hy41_site4_rows64_relay tiled 115
++vj_hy41_site4_rows64_relay_m12 tiled 115
+ vj_hy41_site4_send_log tiled
+ vj_hy41_ffn_out_site tiled
+ vj_hy41_q8s_site8 tiled
+diff --git a/ops/kernels/vj_hy41_relay_m12.hiph b/ops/kernels/vj_hy41_relay_m12.hiph
+new file mode 100644
+index 0000000..b7016bf
+--- /dev/null
++++ b/ops/kernels/vj_hy41_relay_m12.hiph
+@@ -0,0 +1,52 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#pragma once
++#include "core/hy41_ffn_abi.hpp"
++#include "ops/kernels/vj_hy41_lines.hiph"
++
++namespace vegajet::hy41 {
++// Two senders per row, one per hub. Each wave does two disjoint stripes
++// on the same hub. Non-hubs can publish both without waiting on any peer.
++__device__ __forceinline__ void relay_m12_send(const HcSiteKA& a, uint32_t sender) {
++    const auto& e=a.ex;
++    const uint32_t lane=threadIdx.x&63u, quarter=lane&3u, n=(lane>>2)*3u+quarter;
++    const bool want=lane<kSiteLineLanes, more=want && quarter<3 && n<kSiteLineRest;
++    const uint32_t hub=site_hub(sender*8u), other=2u-hub;
++    static_assert(kSiteWaves==16 && 2*kSiteThreads==256);
++#pragma unroll 1
++    for (unsigned round=0;round<2;++round) {
++        const uint32_t wave=sender*8u+round*4u+(threadIdx.x>>6), column=64u*wave;
++        const uint64_t at=uint64_t(wave)*kSiteWaveLines*kLineBytes+(lane%kSiteLineLanes)*16ull;
++        float v[4];
++#pragma unroll
++        for (unsigned i=0;i<3;++i) v[i]=tp<const float>(a.partial)[i*kCells+column+lane];
++        v[3]=tp<const float>(a.partial)[more ? n%3*kCells+column+kSiteLineLanes+n/3 : 0];
++        if (e.card!=hub) {
++            const U4 part=make_quarter(quarter,v[0],v[1],v[2],more?v[3]:0.0f,e.tag);
++            if (want) put_cell((hub ? e.tx[2] : e.tx[0])+at,part);
++            continue;
++        }
++        // Match the operand order of the mixing groups, including hub 2:
++        // (1 + 0) + 2 there, (0 + 1) + 2 on hub 0.
++        U4 u,b;
++        const uint64_t rx0=hub ? e.rx[0] : e.rx[1], rx1=hub ? e.rx[1] : e.rx[2];
++        uint32_t failed=*tp<const volatile uint32_t>(e.status);
++#ifndef HY41_EMU
++        failed=__builtin_amdgcn_readfirstlane(failed);
++#endif
++        if (failed) return;
++        if (!take_lines(rx0+at,rx1+at,quarter,e.tag,want,u,b)) {
++            if (!lane) *tp<uint32_t>(e.status)=1;
++            return;
++        }
++        const float left[]={cell_float(u.x),cell_float(u.y),cell_float(u.z),cell_float(u.w)};
++        const float right[]={cell_float(b.x),cell_float(b.y),cell_float(b.z),cell_float(b.w)};
++#pragma unroll
++        for (unsigned i=0;i<4;++i) v[i]=((hub?right[i]:v[i])+left[i])+(hub?v[i]:right[i]);
++        const U4 sum=make_quarter(quarter,v[0],v[1],v[2],more?v[3]:0.0f,site_sum_tag(e.tag));
++        if (want) {
++            put_cell(e.tx[1]+at,sum);
++            put_cell((other ? e.tx[2] : e.tx[0])+at,sum);
++        }
++    }
++}
++} // namespace vegajet::hy41
+diff --git a/ops/kernels/vj_hy41_site_duo.hip b/ops/kernels/vj_hy41_site_duo.hip
+index f7e683a..393bfd9 100644
+--- a/ops/kernels/vj_hy41_site_duo.hip
++++ b/ops/kernels/vj_hy41_site_duo.hip
+@@ -26,6 +26,11 @@ using namespace vegajet::hy41;
+ #if defined(VJ_HY_SITE_NEXT)
+ #define DUO_NAME vj_hy41_site_in4            // the exchange of vj_hy41_site4_send64_mix, unchanged
+ constexpr bool kRelay = true, kMix = true;
++#elif defined(VJ_HY_DUO_RELAY_M12)
++#include "ops/kernels/vj_hy41_relay_m12.hiph"
++#define VJ_HY_DUO_ROWS
++#define DUO_NAME vj_hy41_site4_rows64_relay_m12
++constexpr bool kRelay = true, kMix = false;
+ #elif defined(VJ_HY_DUO_RELAY)
+ #define VJ_HY_DUO_ROWS
+ #define DUO_NAME vj_hy41_site4_rows64_relay
+@@ -44,7 +49,11 @@ constexpr bool kRelay = false, kMix = false;
+ #define DUO_NAME vj_hy41_site4_send64_duo
+ constexpr bool kRelay = false, kMix = false;
+ #endif
+-#ifdef VJ_HY_DUO_ROWS
++#ifdef VJ_HY_DUO_RELAY_M12
++constexpr uint64_t kDuoLineAt = 0;
++constexpr uint32_t kDuoGroups = kRelayGroups;
++#elif defined(VJ_HY_DUO_ROWS)
++constexpr uint32_t kDuoGroups = kSiteSendGroups;
+ constexpr uint64_t kDuoLineAt = kSiteRowsLineAt;
+ #else
+ constexpr uint64_t kDuoLineAt = kSiteLineAt;
+@@ -91,8 +100,8 @@ extern "C" __global__ __launch_bounds__(2 * kSiteThreads, 1) __attribute__((amdg
+ extern "C" __global__ __launch_bounds__(2 * kSiteThreads, 1) __attribute__((amdgpu_num_vgpr(128))) void DUO_NAME(const SiteKA) {
+ #endif
+ #ifdef VJ_HY_DUO_ROWS
+-    const uint32_t block = same(blockIdx.x), who = block % kSiteSendGroups;
+-    const SiteKA k = site_row_args(site_args(), block / kSiteSendGroups);
++    const uint32_t block = same(blockIdx.x), who = block % kDuoGroups;
++    const SiteKA k = site_row_args(site_args(), block / kDuoGroups);
+ #else
+     const SiteKA k = site_args();
+     const uint32_t who = same(blockIdx.x);
+@@ -107,6 +116,10 @@ extern "C" __global__ __launch_bounds__(2 * kSiteThreads, 1) __attribute__((amdg
+     // The peers' boxes, picked field by field: an index into the arguments would put them on the stack.
+     const uint64_t tx0 = me == 0u ? e.tx[1] : e.tx[0], tx1 = me == 2u ? e.tx[1] : e.tx[2], rx0 = me == 0u ? e.rx[1] : e.rx[0], rx1 = me == 2u ? e.rx[1] : e.rx[2];
+     if (who >= kSiteGroups) {                    // groups that only send, as in vj_hy41_site.hip
++#ifdef VJ_HY_DUO_RELAY_M12
++        relay_m12_send(a, who - kSiteGroups);
++        return;
++#else
+         const uint32_t column = (who - kSiteGroups) * 2u * kSiteThreads + (threadIdx.x & ~63u), n = (lane >> 2) * 3u + quarter;
+         const bool more = want && quarter < 3u && n < kSiteLineRest;
+         float v[4];
+@@ -154,6 +167,7 @@ extern "C" __global__ __launch_bounds__(2 * kSiteThreads, 1) __attribute__((amdg
+             put_cell(tx1 + at, mine);
+         }
+         return;
++#endif
+     }
+     // Rows of late and firm: one is left out behind every 32, so that the 64 lanes that add up four times 32 rows ask different banks of the group memory.
+     const uint32_t place = threadIdx.x + (threadIdx.x >> 5);
+diff --git a/tests/test_hy41_engram16.cpp b/tests/test_hy41_engram16.cpp
+new file mode 100644
+index 0000000..f7a3564
+--- /dev/null
++++ b/tests/test_hy41_engram16.cpp
+@@ -0,0 +1,52 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#include "core/hy41_step.hpp"
++#include <array>
++#include <cassert>
++#include <chrono>
++#include <cstdio>
++#include <random>
++using namespace vegajet::hy41;
++
++int main() {
++    constexpr unsigned size=16*54, count=16*96;
++    std::array<uint8_t,1+48*size> bytes{};
++    std::mt19937 gen(37);
++    for (auto& b:bytes) b=uint8_t(gen());
++    auto* raw=bytes.data()+1; // deliberately unaligned scales
++    std::array<float,count> ref{},got{};
++    const auto scalar=[](const uint8_t* src,float* dst) {
++        for (unsigned r=0;r<16;++r) decode_engram(src+r*54,dst+r*96);
++    };
++    // All half bit patterns, including signed zeros, subnormals and NaNs.
++    for (unsigned base=0;base<65536;base+=48) {
++        for (unsigned b=0;b<48;++b) {
++            uint16_t scale=base+b;
++            std::memcpy(raw+18*b,&scale,2);
++            for (unsigned j=0;j<16;++j) raw[18*b+2+j]=uint8_t((15-j)*16+j);
++        }
++        scalar(raw,ref.data()); decode_engram16(raw,got.data());
++        assert(!std::memcmp(ref.data(),got.data(),sizeof ref));
++    }
++    for (unsigned m=1;m<48;++m) {
++        scalar(raw+size*m,ref.data()); decode_engram16(raw+size*m,got.data());
++        assert(!std::memcmp(ref.data(),got.data(),sizeof ref));
++    }
++    std::puts("PASS Engram16: all 65536 scales, both nibble orders, random rows");
++    if (!std::getenv("HY41_WIDE_CPU_TIMING")) return 0;
++    std::vector<float> output(48*count);
++    for (unsigned rows:{8u,12u}) for (bool fast:{false,true}) {
++        std::array<double,301> times;
++        for (auto& t:times) {
++            auto start=std::chrono::steady_clock::now();
++            for (unsigned i=0;i<rows*4;++i) {
++                auto* dst=output.data()+count*i;
++                if (fast) decode_engram16(raw+size*i,dst);
++                else scalar(raw+size*i,dst);
++            }
++            asm volatile("" : : "r"(output.data()) : "memory");
++            t=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
++        }
++        std::sort(times.begin(),times.end());
++        std::printf("CPU decode-only rows=%u fast=%d median_us=%.3f p95_us=%.3f\n",rows,fast,times[150],times[285]);
++    }
++}
+diff --git a/tests/test_hy41_relay_m12.cpp b/tests/test_hy41_relay_m12.cpp
+new file mode 100644
+index 0000000..faa0414
+--- /dev/null
++++ b/tests/test_hy41_relay_m12.cpp
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// CPU only. Run the actual sender waves in dependency order, then inspect
++// every line as a mixing wave would. No emulation of GPU wait latencies.
++#include "core/hy41_wide_step.hpp"
++#include <cassert>
++#include <cstdio>
++#include <random>
++#include "tests/hy41_emu_amd.hpp"
++#include "ops/kernels/vj_hy41_relay_m12.hiph"
++using namespace vegajet::hy41;
++
++static void run(unsigned rows,unsigned bank,uint32_t tag) {
++    std::array<std::vector<float>,kCards> partial;
++    std::array<std::vector<uint8_t>,kCards> mail,expected;
++    std::array<SiteKA,kCards> arg{};
++    uint32_t status[kCards]{};
++    std::mt19937 gen(tag+rows);
++    for (unsigned c=0;c<kCards;++c) {
++        mail[c].assign(kRelayBytes,0xa5); expected[c]=mail[c];
++        partial[c].resize(rows*kDim);
++        for (auto& f:partial[c]) f=std::ldexp(float(int(gen()%8193)-4096),int(gen()%30)-15);
++    }
++    const auto offset=[&](unsigned from,unsigned to,unsigned row) {
++        return ((2*(from-(from>to))+bank)*12ull+row)*16384;
++    };
++    for (unsigned c=0;c<kCards;++c) {
++        auto& a=arg[c]; auto& e=a.s.ex;
++        e.tag=tag; e.card=c; e.status=uintptr_t(&status[c]);
++        a.s.partial=uintptr_t(partial[c].data()); a.s.M=rows;
++        for (unsigned p=0;p<kCards;++p) if (p!=c) {
++            e.tx[p]=uintptr_t(mail[p].data())+relay_box(c,p,bank);
++            e.rx[p]=uintptr_t(mail[c].data())+relay_box(p,c,bank);
++        }
++    }
++    for (unsigned row=0;row<rows;++row) for (unsigned sender=0;sender<2;++sender) {
++        const unsigned hub=sender*2;
++        const auto send=[&](unsigned c) {
++            auto a=site_row_args(arg[c],row);
++            assert(a.s.partial==uintptr_t(partial[c].data()+row*kDim));
++            emu::launch(1,1,1,256,[&]{relay_m12_send(a.s,sender);});
++            assert(!status[c]);
++        };
++        send(1); send(2-hub); send(hub);
++        for (unsigned w=8*sender;w<8*(sender+1);++w) for (unsigned line=0;line<13;++line) {
++            // Construct a reference independently of the sender's vector
++            // stores, including tail columns 52..63 and the three zeros.
++            for (unsigned p=0;p<kCards;++p) if (p!=hub) for (bool sum:{false,true}) {
++                Line ref{};
++                for (unsigned i=0;i<15;++i) {
++                    unsigned col=4*line+i/4, plane=i%4;
++                    if (plane==3) {
++                        const unsigned tail=3*line+i/4;
++                        if (tail>=36) continue;
++                        col=52+tail/3; plane=tail%3;
++                    }
++                    const unsigned at=row*kDim+plane*kCells+64*w+col;
++                    const float v=sum ? (partial[0][at]+partial[1][at])+partial[2][at] : partial[p][at];
++                    ref.v[i]=std::bit_cast<uint32_t>(v);
++                }
++                ref.check=line_check(ref.v,sum ? site_sum_tag(tag) : tag);
++                const unsigned to=sum?p:hub,from=sum?hub:p;
++                std::memcpy(expected[to].data()+offset(from,to,row)+(w*13+line)*64,&ref,64);
++            }
++        }
++    }
++    // Includes the other bank, unused rows, unwritten halves and padding.
++    assert(expected==mail);
++    // Stale input cannot satisfy a new tag. EMU times out immediately.
++    auto stale=site_row_args(arg[0],rows-1);
++    stale.s.ex.tag=tag_after(tag,1);
++    emu::launch(1,1,1,256,[&]{relay_m12_send(stale.s,0);});
++    assert(status[0]==1 && expected==mail);
++}
++int main() {
++    for (unsigned m=5;m<=12;++m) for (unsigned b=0;b<2;++b) run(m,b,b?65535:2);
++    std::printf("PASS HY41_EMU relay M=5..12, both banks, stale tags, all line bits; rows=%llu far=%llu old=%llu new=%llu delta=%llu\n",
++        (unsigned long long)kRowsInboxBytes,(unsigned long long)far::kInboxBytes,(unsigned long long)wide::kRelayAt,
++        (unsigned long long)(wide::kRelayAt+kRelayBytes),(unsigned long long)kRelayBytes);
++}
+diff --git a/tests/test_hy41_relay_wait.cpp b/tests/test_hy41_relay_wait.cpp
+index f84cd08..6faca21 100644
+--- a/tests/test_hy41_relay_wait.cpp
++++ b/tests/test_hy41_relay_wait.cpp
+@@ -17,21 +17,24 @@ using namespace vegajet::hy41;
+ struct Rule { uint32_t M; unsigned cap; int order; int relay; unsigned seed; int lost; uint32_t lost_after; uint32_t next = 0; };    // next: groups of the product behind the site in the same launch (vj_hy41_site_in4), one row
+ //    order 0 forwards, 1 backwards, 2 random, 3 all mixing groups first, 4 card by card; lost card stops after so many admitted groups
+ struct Out { bool ok; uint32_t limits, moves; bool two_waits; };
+-struct Wave { int state; };                                    // 0 to start, 1 waits for parts or sums, 2 waits for its row, 3 left
++struct Wave { int state; unsigned round=0; };                                    // 0 to start, 1 waits for parts or sums, 2 waits for its row, 3 left
+ struct Group { uint32_t row, who; std::vector<Wave> w; };
+ using Box = std::map<uint64_t, uint32_t>;                      // address of a wave's 13 lines -> tag; one per card
+ // relay: 0 every part directly, 1 all columns by halves (vj_hy41_site4_rows64_relay), 2 only the waves of site_mix_hub (vj_hy41_site4_send64_mix, one row)
+ static uint32_t adder(int relay, uint32_t wave) { return relay == 1 ? site_hub(wave) : relay == 2 ? site_mix_hub(wave) : kSiteNoHub; }
+ static Out play(const Rule& r, uint32_t tag) {
+     std::mt19937 g(r.seed); std::vector<Box> mail(kCards); bool status[kCards]{}, stopped[kCards]{}; uint32_t used_limit[kCards]{}, moves = 0; bool chain = false;
+-    std::vector<uint32_t> todo[kCards]; std::vector<Group> run[kCards]; uint32_t published[kCards][kSiteRowsMax]{}, admitted[kCards]{};
++    const bool wide=r.M>kSiteRowsMax;
++    CHECK(!wide || (r.M<=kRelayRows && r.relay==1 && !r.next));
++    const unsigned groups=wide?kRelayGroups:kSiteSendGroups;
++    std::vector<uint32_t> todo[kCards]; std::vector<Group> run[kCards]; uint32_t published[kCards][kRelayRows]{}, admitted[kCards]{};
+     for (uint32_t c = 0; c < kCards; ++c) {
+-        for (uint32_t i = 0; i < r.M * kSiteSendGroups + r.next; ++i) todo[c].push_back(i);
++        for (uint32_t i = 0; i < r.M * groups + r.next; ++i) todo[c].push_back(i);
+         if (r.order == 1) std::reverse(todo[c].begin(), todo[c].end());
+         if (r.order == 2) std::shuffle(todo[c].begin(), todo[c].end(), g);
+-        if (r.order == 3) std::stable_sort(todo[c].begin(), todo[c].end(), [](uint32_t a, uint32_t b) { return (a % kSiteSendGroups >= kSiteGroups) < (b % kSiteSendGroups >= kSiteGroups); });
++        if (r.order == 3) std::stable_sort(todo[c].begin(), todo[c].end(), [groups](uint32_t a, uint32_t b) { return (a % groups >= kSiteGroups) < (b % groups >= kSiteGroups); });
+     }
+-    const auto at = [&](uint32_t from, uint32_t row, uint32_t wave) { return uint64_t(from) << 32 | (kSiteRowsLineAt + row * uint64_t(kCells) * sizeof(Cell) + uint64_t(wave) * kSiteWaveLines * kLineBytes); };
++    const auto at = [&](uint32_t from, uint32_t row, uint32_t wave) { return uint64_t(from) << 32 | ((wide ? 0 : kSiteRowsLineAt) + row * uint64_t(kCells) * sizeof(Cell) + uint64_t(wave) * kSiteWaveLines * kLineBytes); };
+     const auto here = [&](uint32_t c, uint32_t from, uint32_t row, uint32_t wave, uint32_t t) { const auto it = mail[c].find(at(from, row, wave)); return it != mail[c].end() && it->second == t; };
+     const auto put = [&](uint32_t to, uint32_t from, uint32_t row, uint32_t wave, uint32_t t) { CHECK(to != from); const auto [it, fresh] = mail[to].emplace(at(from, row, wave), t); CHECK(fresh); (void)it; };   // no place is written twice in a launch
+     const auto ready = [&](uint32_t c, const Group& q, uint32_t wave, bool adds) {      // the two answers a wave polls for
+@@ -40,6 +43,10 @@ static Out play(const Rule& r, uint32_t tag) {
+         for (uint32_t p = 0; p < kCards; ++p) if (p != c && !here(c, p, q.row, wave, tag)) return false;
+         return true;
+     };
++    const auto column = [&](const Group& q, unsigned v) {
++        if (q.who<kSiteGroups) return q.who*2u+(v&1u);
++        return (q.who-kSiteGroups)*(wide?8u:4u)+q.w[v].round*4u+v;
++    };
+     const auto step = [&](uint32_t c) {                        // one sweep over a card; false: nothing can move
+         if (stopped[c]) return false;
+         bool any = false;
+@@ -47,7 +54,7 @@ static Out play(const Rule& r, uint32_t tag) {
+             if (r.lost == int(c) && admitted[c] >= r.lost_after) { stopped[c] = true; return any; }
+             const uint32_t id = todo[c].front(); todo[c].erase(todo[c].begin()); ++admitted[c]; any = true;
+             const bool product = r.next && id >= kSiteSendGroups; CHECK(!r.next || r.M == 1u);
+-            run[c].push_back({product ? 0u : id / kSiteSendGroups, product ? id : id % kSiteSendGroups, std::vector<Wave>(4, Wave{0})});
++            run[c].push_back({product ? 0u : id / groups, product ? id : id % groups, std::vector<Wave>(4, Wave{0})});
+         }
+         for (size_t n = run[c].size(), i = g() % (n ? n : 1u), k = 0; k < n; ++k, i = (i + 1u) % n) {
+             Group& q = run[c][i]; const bool mixes = q.who < kSiteGroups;
+@@ -58,7 +65,7 @@ static Out play(const Rule& r, uint32_t tag) {
+             }
+             for (uint32_t v = 0; v < 4u; ++v) {
+                 Wave& w = q.w[v]; if (w.state == 3 || g() % 3u == 0u) { if (w.state == 0) any = true; continue; }
+-                const uint32_t wave = mixes ? q.who * 2u + (v & 1u) : (q.who - kSiteGroups) * 4u + v;
++                const uint32_t wave = column(q,v);
+                 if (w.state == 0) {
+                     any = true;
+                     if (mixes) { w.state = status[c] ? 3 : 1; continue; }             // an earlier failure: does not wait (the real group leaves behind its last barrier)
+@@ -70,6 +77,7 @@ static Out play(const Rule& r, uint32_t tag) {
+                     any = true;
+                     if (!mixes) { for (uint32_t p = 0; p < kCards; ++p) if (p != c) put(p, c, q.row, wave, site_sum_tag(tag)); w.state = 3; chain = true; } else w.state = 2;
+                 }
++                if (wide && !mixes && w.state==3 && !status[c] && !w.round) { w.round=1; w.state=0; }
+             }
+             if (mixes && std::all_of(q.w.begin(), q.w.end(), [](const Wave& w) { return w.state == 2; })) { ++published[c][q.row]; for (Wave& w : q.w) w.state = 4; any = true; }       // group sums sent
+             if (mixes && q.w[0].state == 4 && published[c][q.row] == kSiteGroups) { for (Wave& w : q.w) w.state = 3; any = true; }
+@@ -86,7 +94,7 @@ static Out play(const Rule& r, uint32_t tag) {
+         bool left = false;                                     // nobody can move. Check it (the sweep skips waves at random), then every wait in the system reaches its limit
+         for (uint32_t c = 0; c < kCards; ++c) if (!stopped[c]) for (const Group& q : run[c]) for (uint32_t v = 0; v < 4u; ++v) {
+             if (q.who >= kSiteSendGroups) { if (q.w[v].state == 0) left = true; continue; }
+-            const bool mixes = q.who < kSiteGroups; const uint32_t wave = mixes ? q.who * 2u + (v & 1u) : (q.who - kSiteGroups) * 4u + v;
++            const bool mixes = q.who < kSiteGroups; const uint32_t wave = column(q,v);
+             if (q.w[v].state == 0 || (q.w[v].state == 1 && ready(c, q, wave, !mixes))) left = true;
+         }
+         if (left) continue;
+@@ -108,6 +116,20 @@ int main(int argc, char** argv) {
+     for (uint32_t w = 0; w < kSiteWaves; ++w) CHECK(site_hub(w) == site_hub(w & ~1u) && site_hub(w) != 1u);     // both waves of a group's columns have the same adding card
+     CHECK(slots >= kSiteRowsMax * kSiteSendGroups);
+     std::printf("PASS slots: %u groups fit on a card, a site for %u rows has %u, and its launch and the next one wait for the launch before: all its groups are there at once\n", slots, kSiteRowsMax, kSiteRowsMax * kSiteSendGroups);
++    if (std::getenv("HY41_RELAY_M12")) {
++        CHECK(slots>=kRelayRows*kRelayGroups);
++        unsigned passed=0;
++        for (unsigned m=5;m<=12;++m) for (int order=0;order<5;++order) for (unsigned seed=0;seed<10;++seed) {
++            auto o=play({m,slots,order,1,seed,-1,0},65535);
++            CHECK(o.ok && o.two_waits); ++passed;
++        }
++        for (int lost=0;lost<3;++lost) for (unsigned after=0;after<12*kRelayGroups;++after) {
++            auto o=play({12,slots,2,1,after,lost,after},2);
++            CHECK(!o.ok && o.limits<=1);
++        }
++        CHECK(!play({12,12*kSiteGroups,3,1,42,-1,0},2).ok);
++        std::printf("PASS M12: %u slots, %u launches, all lost-card cuts; mixers-only capacity stalls\n",slots,passed);
++    }
+     uint64_t good = 0;
+     for (int relay : {0, 1, 2}) for (uint32_t M = 1; M <= (relay == 2 ? 1u : kSiteRowsMax); ++M) for (int order = 0; order < 5; ++order) for (unsigned cap : {slots, M * kSiteSendGroups}) for (unsigned seed = 0; seed < 40u; ++seed) {
+         const Out o = play({M, cap, order, relay, seed, -1, 0}, 1u + seed * 1637u); if (!o.ok) { std::printf("FAIL relay %d rows %u order %d cap %u seed %u\n", relay, M, order, cap, seed); return 1; }
+diff --git a/tests/test_hy41_wide_step.cpp b/tests/test_hy41_wide_step.cpp
+index f7c5fb9..f05946d 100644
+--- a/tests/test_hy41_wide_step.cpp
++++ b/tests/test_hy41_wide_step.cpp
+@@ -197,7 +197,7 @@ static void draft_test() {
+ // Independent oracle: count actual exchanges in issue order, not layer
+ // order. Check every tx/rx against the sending rank's exact row and bank.
+ static void mailboxes(const std::vector<RowLaunch>& out,unsigned c,const uint64_t* peer,
+-                      unsigned depths,unsigned first,const std::array<unsigned,12>& bases) {
++                      unsigned depths,unsigned first,const std::array<unsigned,12>& bases,bool relay) {
+     constexpr uint64_t cell_row=kCells*sizeof(Cell),half=kRows*cell_row;
+     constexpr auto far_at=wide::align(kRowsInboxBytes,4096);
+     unsigned sites=0,splits=0,scans=0,send=0,split=0,scan=0;
+@@ -205,7 +205,7 @@ static void mailboxes(const std::vector<RowLaunch>& out,unsigned c,const uint64_
+     // Record HC tags in actual issue order by tile. Far and split use
+     // the next HC exchange of their own tile, not the next global tag.
+     std::array<std::vector<unsigned>,12> issue;
+-    unsigned next=first;
++    unsigned next=first,relays=0;
+     for (const auto& q:out) {
+         std::string_view n=q.x.kernel;
+         if (n.starts_with("vj_hy41_site4_rows") || n=="vj_hy41_site_engram_rows_x" ||
+@@ -214,7 +214,11 @@ static void mailboxes(const std::vector<RowLaunch>& out,unsigned c,const uint64_
+             ExchangeKA a; std::memcpy(&a,q.x.ka,sizeof a);
+             if (!a.tag) continue;
+             assert(bases[q.row]==q.row);
+-            issue[q.row].push_back(next); next=tag_after(next,1);
++            if (n=="vj_hy41_site4_rows64_relay_m12") {
++                for (unsigned m=0;m<q.rows;++m) if (bases[m]==m) {
++                    issue[m].push_back(next); next=tag_after(next,1);
++                }
++            } else { issue[q.row].push_back(next); next=tag_after(next,1); }
+         }
+     }
+     for (const auto& seq:issue) assert(seq.empty() || seq.size()==84);
+@@ -231,6 +235,19 @@ static void mailboxes(const std::vector<RowLaunch>& out,unsigned c,const uint64_
+             ExchangeKA a; std::memcpy(&a,x.ka,sizeof a);
+             if (!a.tag) continue;
+             assert(q.barrier && a.card==c && a.tag==first && !a.tx[c] && !a.rx[c]);
++            if (n=="vj_hy41_site4_rows64_relay_m12") {
++                SiteKA r; assert(relay && rows_get(x,r) && q.rows==r.s.M && !q.row && r.pad==(relays&1));
++                assert(q.rows>4 && q.rows<=12 && x.gx==10*q.rows && x.block==256 && x.gy==1);
++                for (unsigned j=0;j<2;++j) {
++                    auto p=other(j);
++                    auto box=[&](unsigned from,unsigned to) {
++                        return peer[to]+far_at+far::kInboxBytes+(2*(from-(from>to))+(relays&1))*12*cell_row;
++                    };
++                    assert(a.tx[p]==box(c,p) && a.rx[p]==box(p,c));
++                }
++                first=tag_after(first,depths); sites+=depths; ++relays;
++                continue;
++            }
+             if (n=="vj_hy41_site_engram_rows_x") { assert(send==first); send=0; }
+             for (unsigned j=0;j<2;++j) {
+                 auto p=other(j);
+@@ -284,13 +301,21 @@ static void mailboxes(const std::vector<RowLaunch>& out,unsigned c,const uint64_
+             scan=0; ++scans;
+         }
+     }
++    assert(relays==(relay?79u:0u));
+     assert(!scan && !split && !send && sites==depths*84 && splits==depths*41 && scans==depths*kSparseLayers);
+ }
+ 
+ // Same row/site boundary on all ranks, even if grid sizes differ. A cut
+ // cannot strand one rank's consumer before another rank's producer.
+ using RankOrder=std::vector<std::array<uint32_t,4>>;
+-static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned direct_mask=0,bool fused=true) {
++struct Alternation {
++    wide::PlanCache cache;
++    std::vector<RowLaunch> packets;
++    unsigned hits=0,misses=0;
++    std::array<uint64_t,5> keys{};
++};
++static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned direct_mask=0,bool fused=true,
++                           bool relay=false,Alternation* alt=nullptr) {
+     const uint32_t k=counts[0]+counts[1]+counts[2]+counts[3], cap=k<=8 ? 8 : 12;
+     constexpr uint32_t context=298112;
+     Switches on{};
+@@ -309,7 +334,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+     uint64_t peers[kCards];
+     constexpr auto far_at=wide::align(kRowsInboxBytes,4096);
+     for (unsigned p=0;p<kCards;++p) {
+-        peers[p]=uint64_t(p+1)<<30; guard.add(p,peers[p],far_at+far::kInboxBytes,true);
++        peers[p]=uint64_t(p+1)<<30; guard.add(p,peers[p],far_at+far::kInboxBytes+(relay?kRelayBytes:0),true);
+     }
+     CardWeights w{}; FusedWeights fw{}; w.router_bf16=1; fw.units=fw.iq2=true;
+     En2Buffers en{};
+@@ -364,7 +389,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+     std::array<unsigned,12> active{},bases{},positions{},depth{};
+     std::array<std::vector<PatchEnt>,12> patches;
+     uint32_t tag=65490,site=65500;
+-    wide::Schedule schedule; schedule.build(tag,depths);
++    wide::Schedule schedule; schedule.build(tag,depths,relay);
+     for (unsigned d=0;d<4;++d) {
+         uint32_t end=tag,next=site;
+         for (unsigned j=0;j<counts[d];++j) {
+@@ -387,7 +412,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+             assert(split_r_step_patch(v,b,peers,c,kLayers,1,0,true,false,0,k>4?d:0,k>4?depths:1));
+             for (auto& p:v) if (!std::strcmp(p.x.kernel,"vj_hy41_site4")) assert(site_send_plan(p.x,false));
+             assert(card_inputs_patch(v,b.inputs,loc.inputs,offsetof(StepInputs,engram)));
+-            assert(far::patch(v,w,b,f,c,pos,k>4?j:0,kLayers,fused,k>4?d:0,k>4?depths:1).empty());
++            assert(far::patch(v,w,b,f,c,pos,k>4?j:0,kLayers,fused,k>4?d:0,k>4?depths:1,relay).empty());
+             auto& list=lists[m]; ls.push_back(&list);
+             for (const auto& p:v) {if (!m) bar.push_back(p.barrier); list.push_back(p.x);}
+             assert(rows_own_thresholds(list,thr+m*thr_bytes)==2);
+@@ -415,20 +440,37 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         std::cout<<"PASS rank="<<c<<" k=4 legacy 2+1+1 fallback\n";
+         return {};
+     }
+-    if (!wide::merge(ls,bar,opts,counts,out,work,why)) throw std::runtime_error(why);
++    if (!wide::merge(ls,bar,opts,counts,out,work,why,relay)) throw std::runtime_error(why);
+     const auto singles=std::count(counts.begin(),counts.end(),1u);
+     // One 507-packet non-expert body per tile; singletons keep the four
+     // unfused Engram sites. Unfused index W + query cost 2*n instead of 1.
+-    const auto expected=123+507*depths+8*singles+(fused ? 0 : kSparseLayers*(2*k-depths));
++    const auto expected=123+507*depths+8*singles-(relay ? 79*(depths-1) : 0)+(fused ? 0 : kSparseLayers*(2*k-depths));
+     assert(out.size()==size_t(expected) && out.size()<4096 && tag==tag_after(65490,84*depths));
+-    mailboxes(out,c,peers,depths,65490,bases);
++    mailboxes(out,c,peers,depths,65490,bases,relay);
++    if (relay) {
++        const auto& x=std::find_if(out.begin(),out.end(),[](auto& q){
++            return !std::strcmp(q.x.kernel,"vj_hy41_site4_rows64_relay_m12");
++        })->x;
++        SiteKA a; assert(rows_get(x,a));
++        auto reject=[&](SiteKA bad,unsigned gx) {
++            try {guard.dispatch(c,x.kernel,gx,1,x.block,&bad,sizeof bad);}
++            catch (const std::runtime_error&) {return;}
++            assert(false);
++        };
++        auto bad=a; bad.pad^=1; reject(bad,x.gx);
++        bad=a; bad.s.ex.tx[(c+1)%3]+=kRelayBank; reject(bad,x.gx);
++        bad=a; bad.s.ex.rx[(c+1)%3]+=64; reject(bad,x.gx);
++        bad=a; bad.s.M=13; reject(bad,13*kRelayGroups);
++        bad=a; bad.s.out=bad.s.partial+(k-1)*kDim*4; reject(bad,x.gx);
++        reject(a,x.gx+1);
++    }
+     for (bool sample:{false,true}) {
+         unsigned fences=0,slots=sample;
+         for (size_t i=0;i<out.size();++i) {
+             slots+=1+sample; assert(slots+1<2048);
+             if (i+1<out.size() && (i+1)%wide::window(sample)==0) { slots=0; ++fences; }
+         }
+-        assert(fences<=2 && (sample || fences==unsigned(depths>2)));
++        assert(fences<=2 && (sample || fences==(out.size()-1)/wide::window(false)));
+     }
+     SlotListCache cache(true);
+     const auto layout_key=[&] {
+@@ -591,7 +633,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+     const auto initial=positions;
+     const auto replay=[&](unsigned it,unsigned absolute=0) {
+         const unsigned begin=it%2 ? 65535 : 2;
+-        schedule.build(begin,depths);
++        schedule.build(begin,depths,relay);
+         uint32_t next=65530,base=next;
+         for (unsigned m=0;m<k;++m) {
+             if (m && depth[m]!=depth[m-1]) base=next;
+@@ -605,7 +647,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         if (key!=next_key) {
+             assert(!plan.patch(next_key,ls,out) && !cache.wide_seen(c,1,next_key));
+             key=next_key;
+-            assert(wide::merge(ls,bar,opts,counts,out,work,why));
++            assert(wide::merge(ls,bar,opts,counts,out,work,why,relay));
+             wide::check_layout(cache,c,1,key,false,validate);
+             assert(plan.build(key,ls,patches[0],out,opts.e,work));
+         }
+@@ -613,12 +655,41 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         assert(wide::check_layout(cache,c,1,key,false,[]{std::abort();})==0);
+     };
+     const auto compare=[&](unsigned it,unsigned absolute=0) {
++        auto hot=out;
++        const auto old_key=key;
+         replay(it,absolute);
+-        assert(wide::merge(ls,bar,opts,counts,rebuilt,work,why) && out.size()==rebuilt.size());
++        if (!singles && old_key==key) {
++            uint32_t next=65530;
++            assert(plan.replay(key,positions,schedule,next,hot));
++            uint32_t expected_end=65530;
++            for (unsigned t=0;t<depths;++t) for (auto p:patches[0]) if (p.kind==kPatchSiteTag)
++                expected_end=expected_end==65535 ? 1 : expected_end+1;
++            assert(next==expected_end);
++            for (size_t j=0;j<hot.size();++j) assert(RowsPlan::same(hot[j],out[j]));
++        }
++        assert(wide::merge(ls,bar,opts,counts,rebuilt,work,why,relay) && out.size()==rebuilt.size());
+         for (size_t i=0;i<out.size();++i) assert(RowsPlan::same(out[i],rebuilt[i]));
+-        mailboxes(out,c,peers,depths,it%2 ? 65535 : 2,bases);
++        mailboxes(out,c,peers,depths,it%2 ? 65535 : 2,bases,relay);
+         validate();
+     };
++    if (alt) {
++        // Independent, fresh allocation fixture per visit. Warm each shape
++        // at one parity; return at a different tag, position and pool phase.
++        compare(alt->misses<5 ? 2 : 7);
++        auto& p=alt->cache.select(1,key,alt->packets);
++        uint32_t next=65530;
++        if (p.replay(key,positions,schedule,next,alt->packets)) {
++            ++alt->hits;
++            assert(alt->packets.size()==rebuilt.size());
++            for (size_t j=0;j<rebuilt.size();++j) assert(RowsPlan::same(alt->packets[j],rebuilt[j]));
++        } else {
++            assert(++alt->misses<=5);
++            alt->packets=rebuilt;
++            assert(p.build(key,ls,patches[0],alt->packets,opts.e,work));
++            alt->keys[alt->misses-1]=key;
++        }
++        return {};
++    }
+     for (auto it:{0u,1u,2u,3u,4u,7u,41u,1023u,1024u}) compare(it);
+     if (std::getenv("HY41_WIDE_CPU_TIMING") && (k==8 || k==12)) {
+         std::array<double,101> times;
+@@ -655,5 +726,41 @@ int main() {
+     }
+     const auto mixed=test_card(0,{2,3,1,3},5);
+     for (unsigned c=1;c<kCards;++c) assert(mixed==test_card(c,{2,3,1,3},5));
++    for (bool relay:{false,true}) {
++        std::array<Alternation,kCards> ranks;
++        for (unsigned round=0;round<2;++round) {
++            for (auto shape:std::array<std::array<unsigned,4>,5>{{{4,4},{4,3},{3,4},{4,4,4},{4,4,3}}})
++                for (unsigned c=0;c<kCards;++c) test_card(c,shape,15,true,relay,&ranks[c]);
++            for (auto& a:ranks) { a.cache.park(a.packets); a.packets.clear(); }
++        }
++        for (auto& a:ranks) assert(a.hits==5 && a.misses==5);
++        std::array<double,505> times;
++        std::array<uint32_t,12> pos{};
++        for (unsigned m=0;m<pos.size();++m) pos[m]=4096+m;
++        for (unsigned i=0;i<times.size();++i) {
++            const auto start=std::chrono::steady_clock::now();
++            wide::Schedule sch; sch.build(i+1,i%5<3 ? 2 : 3,relay);
++            for (auto& a:ranks) {
++                const auto key=a.keys[i%5];
++                uint32_t site=42+i;
++                assert(a.cache.select(1,key,a.packets).replay(key,pos,sch,site,a.packets));
++            }
++            times[i]=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
++        }
++        std::sort(times.begin(),times.end());
++        std::cout<<"PASS alternating relay="<<relay<<" 1515/1515 warm hits; 3-rank schedule+select+replay median_us="<<times[252]<<" p95_us="<<times[479]<<'\n';
++        for (auto& a:ranks) {
++            const auto key=a.keys[0];
++            wide::Schedule sch; sch.build(65535,2,relay); uint32_t site=0;
++            assert(!a.cache.select(2,key,a.packets).replay(key,pos,sch,site,a.packets));
++            assert(a.cache.select(1,key,a.packets).replay(key,pos,sch,site,a.packets));
++            for (unsigned j=1;j<=16;++j) a.cache.select(1,j,a.packets);
++            assert(!a.cache.select(1,key,a.packets).replay(key,pos,sch,site,a.packets));
++        }
++    }
++    for (auto shape:std::array<std::array<unsigned,4>,3>{{{1,4},{4,4,4},{2,3,1,3}}}) {
++        const auto order=test_card(0,shape,5,false,true);
++        for (unsigned c=1;c<kCards;++c) assert(order==test_card(c,shape,5,false,true));
++    }
+     std::cout<<"PASS wide target, ownership, cancellation and rollback\n";
+ }
+diff --git a/tools/hy41_engine.cpp b/tools/hy41_engine.cpp
+index 421f9f0..12c72c1 100644
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -337,6 +337,9 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+         catch (const std::exception& e) { die(e.what()); }
+     }
+     const bool plain_multi = slot_owner && !stripe_store;
++    const char* relay_env=std::getenv("VJ_HY41_WIDE_RELAY");
++    const bool wide_relay=wide_spec && relay_env && !std::strcmp(relay_env,"1");
++    const uint64_t relay_bytes=wide_relay ? kRelayBytes : 0;
+     const bool plain4 = plain_multi;  // instrumentation in native_serve.inc
+     const bool no_draft = plain_multi && (raw_width == 4 || cli_no_draft);
+     // Q8 EngineDraft::open, 256-byte alignment, verified by the CPU counter.
+@@ -367,6 +370,8 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     const char* fq = std::getenv("VJ_HY41_FAR_QUERY");
+     const bool fused_query = fq && !std::strcmp(fq, "1");
+     const bool far_ctx = context > kTopPositions && fused && on.lin && on.beside && on.q8s;      // positions from 2048 on: packed cache on every card (core/hy41_far.hpp)
++    if (wide_relay && (!plain_multi || !far_ctx || !arms[0].relay || !arms[0].lines))
++        die("wide relay requires private far slots with @lines and @relay");
+     if (far_ctx && std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return !a.k || !a.on.lin || !a.on.beside || !a.on.q8s; })) die("a context over 2048 needs @k, lin, beside and q8s in every arm");
+     if (any_q8s && context > kMirrored && !far_ctx) die("q8s is not enabled for striped context");
+     if (table.empty() == !no_table) die("give --table PART2, or --no-table for runs with zero Engram rows");
+@@ -489,6 +494,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+             room.add(c, no_draft ? "target only" : "decode engine and draft model",
+                      kRoomDecode[set][c] - (no_draft ? omitted[c] : 0));
+             if (wide_rows) room.add(c,"wide transient rows and experts",wide::delta(row_sets,c,on));
++            if (wide_relay) room.add(c,"wide relay inbox",relay_bytes);
+         }
+         if (far_ctx) {      // what a longer context takes behind the weights, beyond the counted 2048: the same allocations against a counter
+             uint64_t n = 0; const Alloc count = [&](const char*, uint64_t bytes) { n += (bytes + 255u) & ~255ull; return uint64_t(1) << 40; };
+@@ -504,14 +510,14 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     // Same 2 MiB alignment as Device::prepare_compute. Reject the complete
+     // loader, decode, prefill and private KV plan before KFD setup.
+     uint64_t raw_capacity = 0;
+-    const uint64_t public_bytes = stripe_store ? Stripes::peer_bytes : 0;
++    const uint64_t public_bytes = stripe_store ? Stripes::peer_bytes : relay_bytes;
+     const auto raw_taken = [&](uint32_t c) {
+         return prompt_room->sum(c) + 526080ull;
+     };
+     if (raw_batch) {
+         if (!(arena > 0 && arena <= 30.05)) die("private arena range");
+         raw_capacity = (uint64_t(arena * double(kGiB)) + 0x1fffffu) & ~0x1fffffull;
+-        if (stripe_store) {
++        if (public_bytes) {
+             // Reserve the same aggregate cap as the unmodified host. Public
+             // packed BOs are 4 KiB aligned. Round the local slab DOWN to 2 MiB.
+             constexpr uint64_t alignment = 2ull << 20;
+@@ -598,6 +604,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+             };
+             require("vj_hy41_split_pick2_rows");
+             require("vj_hy41_rows_list_m12");
++            if (wide_relay) require("vj_hy41_site4_rows64_relay_m12");
+             for (uint32_t l=1;l<kLayers;++l) {
+                 require(gu_s64_m12_kernel(gate_fmt(l),up_fmt(l)));
+                 require(down_rt_m12_kernel(down_fmt(l)));
+@@ -618,7 +625,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     const uint64_t inbox_base = striped_ctx ? stripe::kBytes : kInboxBytes;
+     const uint64_t near_inbox = row_sets > 1u ? kRowsInboxBytes : any_split ? kSplitAllBytes : inbox_base + 4096u, far_inbox = far_ctx ? (near_inbox + 4095u) & ~4095ull : near_inbox;
+     for (uint32_t c = 0; c < kCards; ++c)
+-        if (!dev.alloc_vram(c, far_inbox + (far_ctx ? far::kInboxBytes : 0u), KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT | KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED, inbox[c], true)) die("inbox");
++        if (!dev.alloc_vram(c, far_inbox + (far_ctx ? far::kInboxBytes : 0u) + relay_bytes, KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT | KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED, inbox[c], true)) die("inbox");
+     std::vector<kfd::KfdBuffer> draft_box(kCards);
+     for (uint32_t c = 0; c < kCards && any_draft; ++c)
+         if (!dev.alloc_vram(c, draft::kDraftInboxBytes, KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT | KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED, draft_box[c], true)) die("draft inbox");
+@@ -1371,7 +1378,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+             const bool independent = raw_batch && depths == 1;
+             if (independent) slots::separate_inbox(fb, m - tile_base);
+             const uint32_t local = independent ? 0u : m - tile_base;
+-            if (const std::string e = far::patch(plist, w[c], bs, fb, c, true_pos, local, layers, fused_query, depth, depths); !e.empty()) die("position " + std::to_string(true_pos) + ", card " + std::to_string(c) + ": " + e);
++            if (const std::string e = far::patch(plist, w[c], bs, fb, c, true_pos, local, layers, fused_query, depth, depths, wide_relay && depths>1); !e.empty()) die("position " + std::to_string(true_pos) + ", card " + std::to_string(c) + ": " + e);
+         }
+     };
+     const auto check_list = [&](uint32_t c, uint32_t pos, const std::vector<Launch>& list, const std::vector<uint8_t>& barrier) {
+diff --git a/tools/hy41_engine_rows.inc b/tools/hy41_engine_rows.inc
+index 1d5ce43..3b91c2e 100644
+--- a/tools/hy41_engine_rows.inc
++++ b/tools/hy41_engine_rows.inc
+@@ -18,8 +18,9 @@
+     if (lists_of != entry) { for (auto& x : lists_k) for (auto& y : x) for (auto& z : y) z.ready = false; for (auto& x : lists_1) for (auto& y : x) y.ready = false; std::memset(k_seen, 0, sizeof k_seen); lists_of = entry; }
+     struct Row { float v[kCards]; uint32_t id[kCards], best; };
+     std::vector<uint8_t> raw(row_sets * 64u * 54u), group;
++    std::vector<uint64_t> ids(row_sets * 64u);
+     wide::Workspace wide_work; // build_now visits ranks serially
+-    wide::Plan wide_plan[kCards];
++    wide::PlanCache wide_plan[kCards];
+     wide::Lists row_lists;
+     row_lists.reserve(row_sets);
+     // The same transient row can move between tiles (different far boxes)
+@@ -63,9 +64,9 @@
+             guard.dispatch(c, "vj_hy41_copy", uint32_t((k.words + 255u) / 256u), 1, 256, &k, sizeof k);
+             fill0(c, k.dst, k.words * 4u);
+             if (wide_rows) {
+-                guard.span(c,inbox[c].va+far_inbox,far::kInboxBytes);
++                guard.span(c,inbox[c].va+far_inbox,far::kInboxBytes+relay_bytes);
+                 guard.span(c,fused_b[c].sync,row_sets*kSiteSyncBytes);
+-                fill0(c,inbox[c].va+far_inbox,far::kInboxBytes);
++                fill0(c,inbox[c].va+far_inbox,far::kInboxBytes+relay_bytes);
+                 fill0(c,fused_b[c].sync,row_sets*kSiteSyncBytes);
+             }
+             if (A.on.engram3) fill0(c, en2[c].sync, row_sets * kEn2SyncBytes);      // sums between the groups: their tags come round too
+@@ -154,7 +155,7 @@
+         const uint32_t region = cache_region(pos);
+         const bool unified=k>kSiteRowsMax;
+         if (!k || k>row_sets || (unified && (!wide_rows || !slot_owner || first))) die("invalid wide pass");
+-        std::array<uint32_t,kDr12MaxRows> active{}, tile_base{}, tile{};
++        std::array<uint32_t,kDr12MaxRows> active{}, tile_base{}, tile{}, positions{};
+         uint32_t tiles=0;
+         uint64_t wide_key=0;
+         wide::Schedule schedule;
+@@ -170,7 +171,7 @@
+                     tile_base.at(m)=base;
+                     tile.at(m)=tiles;
+                     active.at(m)=slot_owner->slot(m);
+-                    const auto p=row_pos(pos,m);
++                    const auto p=positions[m]=row_pos(pos,m);
+                     if (active[m]!=home || p!=start+j || !far::is_far(p) || p>=context || cache_region(p)!=region)
+                         die("wide row position or home");
+                 }
+@@ -178,7 +179,7 @@
+                 ++tiles;
+             }
+             if (m!=k || tiles!=slot_owner->width()) die("wide tile count");
+-            schedule.build(tag,tiles);
++            schedule.build(tag,tiles,wide_relay);
+             wide_key=SlotListCache::wide_key({active.data(),k},{tile_base.data(),k},direct,A.relay && one_age>=500u,true);
+         }
+         std::array<uint32_t,4> end_tags{};
+@@ -192,6 +193,18 @@
+             active_slot_key = SlotListCache::key({active.data(), k}, A.relay && one_age >= 500u);
+         }
+         for (uint32_t c = 0; c < kCards; ++c) {
++            auto* selected=unified && list_cache ? &wide_plan[c].select(region,wide_key,out_k[c]) : nullptr;
++            if (selected && slot_list_cache.wide_seen(c,region,wide_key)) {
++                uint32_t next=site_tag_next;
++                if (selected->replay(wide_key,positions,schedule,next,out_k[c])) {
++                    // The compiled schema excludes epoch-changing kernels.
++                    et=schedule.tags[0].back(); es=next; ee=attn_epoch_next; ese=attn_sepoch_next;
++                    const std::array<uint32_t,4> end{et,es,ee,ese};
++                    if (c && (end!=end_tags || out_k[c].size()!=out_k[0].size())) die("wide rank replay mismatch");
++                    end_tags=end;
++                    continue;
++                }
++            }
+             const auto row_list = [&](uint32_t m) -> CachedList& {
+                 if (unified) return wide_lists[c][{region,m,active[m],m-tile_base[m],tile[m],tiles}];
+                 if (list_cache) return slot_list_cache.at(c, region, m, active[m]);
+@@ -234,20 +247,18 @@
+                 const std::array<uint32_t,4> end{et,es,ee,ese};
+                 if (c && end!=end_tags) die("wide rank tag mismatch");
+                 end_tags=end;
+-                auto& plan=wide_plan[c];
+-                if (fresh_list || !plan.patch(wide_key,ls,out_k[c])) {
++                if (fresh_list || !selected || !selected->patch(wide_key,ls,out_k[c])) {
+                     const auto& first_row=row_list(0);
+-                    if (!wide::merge(ls,first_row.barrier,merge_opts(c),slot_owner->tile_counts(),out_k[c],wide_work,why))
++                    if (!wide::merge(ls,first_row.barrier,merge_opts(c),slot_owner->tile_counts(),out_k[c],wide_work,why,wide_relay))
+                         die("wide rows, card "+std::to_string(c)+": "+why);
+                     // A fixed index window must not leave one rank waiting
+                     // for a peer exchange in the following window.
+                     if (c && !std::equal(out_k[c].begin(),out_k[c].end(),out_k[0].begin(),out_k[0].end(),
+                         [](const auto& a,const auto& b) { return a.site==b.site && a.row==b.row && a.rows==b.rows && a.x.layer==b.x.layer; }))
+                         die("wide rank schedule mismatch");
+-                    if (list_cache && !plan.build(wide_key,ls,first_row.patch,out_k[c],rows_exp[c],wide_work)) fresh_list=true;
++                    if (selected && !selected->build(wide_key,ls,first_row.patch,out_k[c],rows_exp[c],wide_work)) fresh_list=true;
+                 }
+             } else {
+-                wide_plan[c].reset(); // out_k is about to be overwritten
+                 if (!rows_merge(ls, row_list(0).barrier, merge_opts(c), out_k[c], &why, bases)) die("several rows, card " + std::to_string(c) + ": " + why);
+             }
+             if (out_k[c].size() != out_k[0].size()) die("several rows: the cards' lists differ");
+@@ -324,7 +335,6 @@
+         const bool from_ram = A.ram && table_ram.on();
+         const uint8_t* ram_row[kDr12MaxRows * 16u];
+         reads.clear(), group.clear();
+-        std::vector<uint64_t> ids(k * 64u);
+         const auto token_at = [&](int64_t p) -> int64_t { return p < 0 ? -1 : p >= int64_t(pos) ? int64_t(toks[size_t(p - pos)]) : int64_t(tokens[size_t(p)]); };
+         for (uint32_t m = 0; m < k; ++m) {
+             if (A.soon) {
+@@ -366,6 +376,7 @@
+         }
+         const uint32_t region = cache_region(pos);
+         uint32_t et = 0, es = 0, ee = 0, ese = 0;
++        if (wide_rows && k<=kSiteRowsMax) for (uint32_t c=0;c<kCards;++c) wide_plan[c].park(out_k[c]);
+         Early& pre = early[k<=kSiteRowsMax ? k : 0];
+         static const bool compare = std::getenv("VJ_HY41_EARLY_CHECK") != nullptr;     // CPU replay: build both ways and compare
+         const bool first = k == 1u && one_at(pos) && one_age < 500u;
+@@ -479,11 +490,8 @@
+                     if (Clock::now() - w0 > std::chrono::seconds(2)) die("Engram rows did not arrive within 2 s");
+                 }
+                 if (!rows_ring.wait(part)) die("Engram rows could not be read");
+-                std::vector<float> row(16u * 96u);
+-                for (uint32_t m = 0; m < k; ++m) {
+-                    for (uint32_t r = 0; r < 16u; ++r) decode_engram(raw.data() + (m * 64u + (part - 1u) * 16u + r) * 54u, row.data() + r * 96u);
+-                    std::memcpy(in[m].engram[part - 1u], row.data(), sizeof in[m].engram[0]);
+-                }
++                for (uint32_t m = 0; m < k; ++m)
++                    decode_engram16(raw.data() + (m * 64u + (part - 1u) * 16u) * 54u, in[m].engram[part - 1u]);
+                 waited += us(w0, Clock::now());
+                 if (!taken_all) for (uint32_t c = 0; c < kCards; ++c) if (dev.queue_taken(c)) { taken_all = true, dry_from = Clock::now(); break; }
+                 if (taken_all) dry += us(dry_from, Clock::now());
+diff --git a/tools/hy41_ffn_build.sh b/tools/hy41_ffn_build.sh
+index d32bdb7..338fe1d 100755
+--- a/tools/hy41_ffn_build.sh
++++ b/tools/hy41_ffn_build.sh
+@@ -28,6 +28,7 @@ site4_rows|ops/kernels/vj_hy41_site.hip|-DVJ_HY_SITE4 -DVJ_HY_SITE_SEND -DVJ_HY_
+ site4_rows64|ops/kernels/vj_hy41_site.hip|-DVJ_HY_SITE4 -DVJ_HY_SITE_SEND -DVJ_HY_SITE_LINES -DVJ_HY_SITE_ROWS
+ site4_rows64_duo|ops/kernels/vj_hy41_site_duo.hip|-DVJ_HY_DUO_ROWS
+ site4_rows64_relay|ops/kernels/vj_hy41_site_duo.hip|-DVJ_HY_DUO_RELAY
++site4_rows64_relay_m12|ops/kernels/vj_hy41_site_duo.hip|-DVJ_HY_DUO_RELAY_M12
+ site4_send64_duo|ops/kernels/vj_hy41_site_duo.hip|
+ site4_send64_mix|ops/kernels/vj_hy41_site_duo.hip|-DVJ_HY_DUO_MIX
+ site4_send64_mix_poll1|ops/kernels/vj_hy41_site_duo.hip|-DVJ_HY_DUO_MIX -DVJ_HY_POLL1
+@@ -91,7 +92,7 @@ emu) while IFS='|' read -r n s f; do [ -n "$n" ] || continue; [ -n "$ONLY" ] &&
+ kernels) R=${VJ_HY_ROCM:-/opt/rocm-6.4.1}; export ROCM_PATH=$R PATH=$R/bin:$R/llvm/bin:$PATH
+     printf 'step|ops/kernels/vj_hy41_step.hip|-ffp-contract=off\nbase|ops/kernels/vj_kfd_base.hip|-ffp-contract=off\n%s\n' "$V" | while IFS='|' read -r n s f; do
+         [ -n "$ONLY" ] && [ "$ONLY" != $n ] && continue
+-        T=$R; case $n in step|base|site4_rows64_duo|site4_rows64_relay|site4_send64_duo|site4_send64_mix|site4_send64_mix_poll1|site_in4|vj_hy41_engram|vj_hy41_core2_*|vj_hy41_gu_s64_*) T=/srv/dev/opt/therock-7.12;; esac      # core builds its two modules with this one (the other needs scratch for hc_site)
++        T=$R; case $n in step|base|site4_rows64_duo|site4_rows64_relay|site4_rows64_relay_m12|site4_send64_duo|site4_send64_mix|site4_send64_mix_poll1|site_in4|vj_hy41_engram|vj_hy41_core2_*|vj_hy41_gu_s64_*) T=/srv/dev/opt/therock-7.12;; esac      # core builds its two modules with this one (the other needs scratch for hc_site)
+         ROCM_PATH=$T $T/bin/hipcc --genco --offload-arch=gfx906 -O3 -I. -fuse-cuid=none -std=c++17 $f -x hip $s -o $O/mod/$n.bundle
+         clang-offload-bundler --type=o --unbundle --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --input=$O/mod/$n.bundle --output=$O/mod/$n.hsaco; rm $O/mod/$n.bundle
+         llvm-objdump -d $O/mod/$n.hsaco > $O/mod/$n.isa

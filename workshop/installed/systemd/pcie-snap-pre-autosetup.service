@@ -1,0 +1,11 @@
+[Unit]
+Description=PCIe link snapshot (amdgpu bound, before MI50 autosetup pp_table upload)
+After=systemd-modules-load.service local-fs.target
+Before=mi50-autosetup.service
+[Service]
+Type=oneshot
+TimeoutStartSec=60
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 100); do [ -r /sys/bus/pci/devices/<pci-45>/pp_dpm_pcie ] && [ -r /sys/bus/pci/devices/<pci-48>/pp_dpm_pcie ] && exit 0; sleep 0.3; done; exit 0'
+ExecStart=/usr/local/sbin/pcie-link-snapshot.sh post-amdgpu-pre-autosetup
+[Install]
+WantedBy=multi-user.target

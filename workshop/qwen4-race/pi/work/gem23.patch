@@ -1,0 +1,197 @@
+--- a/ops/kernels/q4/vj_q4_gemv.hip
++++ b/ops/kernels/q4/vj_q4_gemv.hip
+@@ -508,11 +508,62 @@
+                              a.flags, blockIdx.x, a.rg, blockIdx.y * 8u);
+ }
+ 
+-extern "C" __global__ __launch_bounds__(256) void vj_q4_gemv_m16_q8(const GemvKA a) {
+-    gemv_batched_q8_body<16u>(VJ_GLOBAL_PTR(const void, a.wq), VJ_GLOBAL_PTR(const void, a.wd),
+-                              VJ_GLOBAL_PTR(const int8_t, a.xq), VJ_GLOBAL_PTR(const float, a.xd),
+-                              VJ_GLOBAL_PTR(float, a.y), a.rows, a.cols, a.M, a.x_stride, a.y_stride,
+-                              a.flags, blockIdx.x, a.rg, blockIdx.y * 16u);
++// Prefill: each wave owns an output, each group shares a 16 x 1024
++// activation tile across 16 outputs. One uint4 per thread, not four
++// serial load/wait/store rounds. Keep the 16 accumulators statically
++// indexed and the same lane and K order as gemv_batched_q8_body.
++__device__ __forceinline__ void gemv_tile16(
++    const void* wq, const void* wd, const int8_t* xq, const float* xd, float* y,
++    uint32_t rows, uint32_t cols, uint32_t M, uint32_t xs, uint32_t ys,
++    uint32_t flags, uint32_t wg) {
++    __shared__ uint4 q[16][64];
++    __shared__ float d[16][32];
++    const uint32_t tid = threadIdx.x, lane = tid & 63u, wave = Q4_UNIFORM(tid >> 6);
++    const uint32_t r = wg * 16u + wave, first = blockIdx.y * 16u;
++    const uint32_t nb = cols >> 5, ds = xs >> 5;
++    const Srd sq = make_srd(wq, rows * cols), sd = make_srd(wd, rows * nb * 2u);
++    const Srd sx = make_srd(xq, M * xs), sc = make_srd(xd, M * ds * 4u);
++    float acc[16]{};
++#pragma unroll 1
++    for (uint32_t k = 0; k < cols; k += 1024u) {
++        const uint32_t c = k + lane * 16u;
++        const bool valid = c < cols && r < rows;
++        const uint4 w = valid ? buf_ld<uint4, 3>(sq, lane * 16u, r * cols + k) : uint4{};
++        const uint16_t scale = valid ? buf_ld<uint16_t, 3>(sd, lane & ~1u, r * nb * 2u + (k >> 4)) : 0;
++        const uint32_t m = first + wave;
++        if (m < M && c < cols) q[wave][lane] = buf_ld<uint4>(sx, lane * 16u, m * xs + k);
++        else q[wave][lane] = uint4{};
++        // Two half-waves cover two scale rows; avoid reading the tail.
++        if (tid < 512u) {
++            const uint32_t a = tid >> 5, b = tid & 31u;
++            d[a][b] = first+a < M && (k >> 5)+b < nb ? buf_ld<float>(sc, (a*ds+b)*4u, first*ds*4u + (k>>3)) : 0.f;
++        }
++        __syncthreads();
++        if (valid) {
++            const float ws = f16_bits_to_f32(scale);
++#pragma unroll
++            for (uint32_t t = 0; t < 16u; ++t) {
++                acc[t] = fmaf(ws * d[t][lane >> 1], float(dot16_q8_i32(w, q[t][lane])), acc[t]);
++                if (t & 1u) Q4_SCHED_BARRIER();
++            }
++        }
++        __syncthreads();
++    }
++    if (r >= rows) return;
++    vjred::sum<16u>(acc, 64u, lane);
++    if (lane < 16u && first + lane < M) {
++        float* dst = y + (first + lane)*ys + r;
++        const float out = apply_epilogue(acc[0], flags);
++        if (flags & kGemvAdd) *dst += out;
++        else *dst = out;
++    }
++}
++
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_gemv_m16_q8(const GemvKA a) {
++    gemv_tile16(VJ_GLOBAL_PTR(const void, a.wq), VJ_GLOBAL_PTR(const void, a.wd),
++                VJ_GLOBAL_PTR(const int8_t, a.xq), VJ_GLOBAL_PTR(const float, a.xd),
++                VJ_GLOBAL_PTR(float, a.y), a.rows, a.cols, a.M, a.x_stride, a.y_stride,
++                a.flags, blockIdx.x);
+ }
+ 
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_gemv_m4_q4(const GemvKA a) {
+@@ -572,18 +623,25 @@
+                              seg.flags, bx - first, seg.rg, blockIdx.y * 8u);
+ }
+ 
+-extern "C" __global__ __launch_bounds__(256) void vj_q4_gemv_set_m16_q8(const GemvSetKA) {
++#endif
++#ifdef Q4_EMU
++inline void vj_q4_gemv_set_m16_q8(const GemvSetKA& args) {
++    const auto* a = &args;
++#else
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_gemv_set_m16_q8(const GemvSetKA) {
+     const auto* a = (const __attribute__((address_space(4))) GemvSetKA*)__builtin_amdgcn_kernarg_segment_ptr();
++#endif
+     const uint32_t bx = blockIdx.x;
+     uint32_t s = 0u, first = 0u;
+     while (s + 1u < a->n_segs && bx >= a->seg[s].wg_end) first = a->seg[s++].wg_end;
+     const GemvSeg seg = a->seg[s];
+-    gemv_batched_q8_body<16u>(VJ_GLOBAL_PTR(const void, seg.wq), VJ_GLOBAL_PTR(const void, seg.wd),
+-                              VJ_GLOBAL_PTR(const int8_t, a->xq), VJ_GLOBAL_PTR(const float, a->xd),
+-                              VJ_GLOBAL_PTR(float, seg.y), seg.rows, a->cols, a->M, a->x_stride, seg.y_stride,
+-                              seg.flags, bx - first, seg.rg, blockIdx.y * 16u);
++    gemv_tile16(VJ_GLOBAL_PTR(const void, seg.wq), VJ_GLOBAL_PTR(const void, seg.wd),
++                VJ_GLOBAL_PTR(const int8_t, a->xq), VJ_GLOBAL_PTR(const float, a->xd),
++                VJ_GLOBAL_PTR(float, seg.y), seg.rows, a->cols, a->M, a->x_stride, seg.y_stride,
++                seg.flags, bx - first);
+ }
+ 
++#ifndef Q4_EMU
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_gemv_set_m4_q4(const GemvSetKA) {
+     const auto* a = (const __attribute__((address_space(4))) GemvSetKA*)__builtin_amdgcn_kernarg_segment_ptr();
+     const uint32_t bx = blockIdx.x;
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -475,7 +475,7 @@
+     void dispatch_gemv(RankState& R, const DevMat& W, uint64_t x_f32, uint64_t xq, uint64_t xd, uint64_t xs,
+                        uint64_t y, uint32_t M, uint32_t x_stride, uint32_t y_stride, bool barrier, uint32_t flags = 0) {
+         const bool use_m16 = (W.fmt == kWFmtQ8 && M >= 9u);
+-        const uint32_t rg = use_m16 ? 1u : ((W.rows >= 1024u) ? 2u : 1u);
++        const uint32_t rg = use_m16 ? 4u : ((W.rows >= 1024u) ? 2u : 1u);
+         const uint32_t gx = (W.rows + (rg * 4u) - 1u) / (rg * 4u);
+         if (W.fmt == kWFmtBF16) {
+             GemvKKA ka{W.wq, 0, 0, x_f32, 0, 0, y, W.rows, W.cols, M, x_stride, y_stride, flags, rg, 0};
+@@ -496,7 +496,7 @@
+             } else if (W.fmt == kWFmtQ8 && W.cols >= 4096u && W.rows <= 512u) {
+                 R.q.dispatch(R.k.gemv_m4_q8_4w, ka, barrier, W.rows, (M + 3u) / 4u, 1, 256);
+             } else if (use_m16) {
+-                R.q.dispatch(R.k.gemv_m16_q8, ka, barrier, gx, (M + 15u) / 16u, 1, 256);
++                R.q.dispatch(R.k.gemv_m16_q8, ka, barrier, gx, (M + 15u) / 16u, 1, 1024);
+             } else if (W.fmt == kWFmtQ8 && M >= 5u) {
+                 R.q.dispatch(R.k.gemv_m8_q8, ka, barrier, gx, (M + 7u) / 8u, 1, 256);
+             } else {
+@@ -522,7 +522,7 @@
+         uint32_t total_wg = 0;
+         for (size_t i = 0; i < list.size(); ++i) {
+             const DevMat& W = *list[i].first;
+-            const uint32_t rg = use_m16 ? 1u : ((W.rows >= 1024u) ? 2u : 1u);
++            const uint32_t rg = use_m16 ? 4u : ((W.rows >= 1024u) ? 2u : 1u);
+             const uint32_t wg = (W.rows + (rg * 4u) - 1u) / (rg * 4u);
+             total_wg += wg;
+             ka.seg[i] = {W.wq, W.wd, list[i].second, W.rows, W.rows, W.fmt, 0, total_wg, rg};
+@@ -530,7 +530,7 @@
+         if (one_row(M, kMultiSet)) {
+             R.q.dispatch(is_q4 ? R.k.gemv_set_m1_q4 : R.k.gemv_set_m1_q8, ka, barrier, total_wg, 1, 1, 256);
+         } else if (use_m16) {
+-            R.q.dispatch(R.k.gemv_set_m16_q8, ka, barrier, total_wg, (M + 15u) / 16u, 1, 256);
++            R.q.dispatch(R.k.gemv_set_m16_q8, ka, barrier, total_wg, (M + 15u) / 16u, 1, 1024);
+         } else if (!is_q4 && M >= 5u) {
+             R.q.dispatch(R.k.gemv_set_m8_q8, ka, barrier, total_wg, (M + 7u) / 8u, 1, 256);
+         } else {
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -79,8 +79,8 @@
+     ka8.y = addr(ym8_8.data());
+     emu::launch(R / 8, (M + 7) / 8, 1, 256, [&] { vj_q4_gemv_m8_q8(ka8); });
+     std::vector<float> ym16_8(M * R);
+-    GemvKA ka16 = ka8; ka16.rg = 1; ka16.y = addr(ym16_8.data());
+-    emu::launch(R / 4, (M + 15) / 16, 1, 256, [&] { vj_q4_gemv_m16_q8(ka16); });
++    GemvKA ka16 = ka8; ka16.rg = 4; ka16.y = addr(ym16_8.data());
++    emu::launch(R / 16, (M + 15) / 16, 1, 1024, [&] { vj_q4_gemv_m16_q8(ka16); });
+     ka4.M = M; ka4.y = addr(ym4_4.data());
+     emu::launch(R / 8, (M + 3) / 4, 1, 256, [&] { vj_q4_gemv_m4_q4(ka4); });
+ 
+@@ -91,6 +91,36 @@
+     std::printf("test_emu_gemv_q8_q4 (M=1,4,6,8,16): PASS (max_diff < 1e-4)\n");
+ }
+ 
++static void test_emu_tile16() {
++    constexpr uint32_t rows = 29, ys = 32;
++    for (uint32_t k : {1280u, 1536u, 2048u}) {
++        const uint32_t m = k == 1280 ? 17u : 32u, xs = k+32;
++        auto w = synth_qmat(rows, k, kWFmtQ8, 8201, .03f);
++        auto x = synth_f32(m*xs, 8202, -1.f, 1.f);
++        std::vector<int8_t> q(m*xs);
++        std::vector<float> d(m*xs/32);
++        std::vector<int32_t> sums(m*xs/32);
++        quantize_act(x.data(), m*xs, q.data(), d.data(), sums.data());
++        std::vector<float> ref(m*ys, 1.f), single(ref), sibling(ref);
++        const uint32_t flags = kGemvAdd | kGemvScaleQuarter;
++        emu::launch((rows+3)/4, (m+15)/16, 1, 256, [&] {
++            gemv_batched_q8_body<16>(w.wq.data(), w.wd.data(), q.data(), d.data(), ref.data(),
++                                     rows, k, m, xs, ys, flags, blockIdx.x, 1, blockIdx.y*16);
++        });
++        GemvKA a{addr(w.wq.data()), addr(w.wd.data()), addr(q.data()), addr(d.data()), 0,
++                 addr(single.data()), rows, k, m, xs, ys, kWFmtQ8, flags, 4};
++        emu::launch(2, (m+15)/16, 1, 1024, [&] { vj_q4_gemv_m16_q8(a); });
++        GemvSetKA set{};
++        set.xq = a.xq; set.xd = a.xd; set.cols = k; set.M = m; set.x_stride = xs; set.n_segs = 2;
++        set.seg[0] = {a.wq, a.wd, addr(sibling.data()), 11, ys, kWFmtQ8, flags, 1, 4};
++        set.seg[1] = {a.wq+11*k, a.wd+11*k/16, addr(sibling.data()+11), rows-11, ys, kWFmtQ8, flags, 3, 4};
++        emu::launch(3, (m+15)/16, 1, 1024, [&] { vj_q4_gemv_set_m16_q8(set); });
++        assert(!std::memcmp(ref.data(), single.data(), ref.size()*sizeof(float)));
++        assert(!std::memcmp(ref.data(), sibling.data(), ref.size()*sizeof(float)));
++        std::printf("test_emu_tile16 M=%u K=%u: BIT-EXACT PASS\n", m, k);
++    }
++}
++
+ static void test_emu_hc_streams() {
+     auto w = synth_qmat(kHcDim, kHcLr, kWFmtQ8, 8401, .02f);
+     for (uint32_t m : {3u, 4u, 9u, 32u}) {
+@@ -708,6 +738,7 @@
+     test_emu_router_fused();
+     test_emu_mix_down_rows();
+     test_emu_gemv_q8_q4();
++    test_emu_tile16();
+     test_emu_hc_streams();
+     test_emu_hc_and_ple();
+     test_emu_lin_attn();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // First groups read only the pre-site state. Remaining groups do the original
 // projection. The queue barrier before the next site publishes both results.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #include "core/hy41_prefold_abi.hpp"
 namespace vegajet::hy41 {
 __device__ __forceinline__ void prefold_one(const PrefoldKA& a,unsigned r) {
@@ -28,4 +28,4 @@ __device__ __forceinline__ void prefold_one(const PrefoldKA& a,unsigned r) {
 #define VJ_HY_PREFOLD_PRODUCT 1
 #define VJ_HY_ARGS vegajet::hy41::PrefoldKA
 #define VJ_HY_TAIL(args,segment,thread,lds)
-#include "ops/kernels/vj_hy41_q8_row1.hip"
+#include "ops/kernels/hy41/vj_hy41_q8_row1.hip"

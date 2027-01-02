@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The simulator must work on a computer without a GPU: values against numpy, forecasts against times measured on MI50 cards.
+name: IronGate simulator
+on:
+  push:
+    paths: ["tools/irongate/**", "tools/kb/**", ".github/workflows/irongate.yml"]
+  pull_request:
+    paths: ["tools/irongate/**", "tools/kb/**", ".github/workflows/irongate.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  selftest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ llvm python3-numpy
+      - name: Values and measured cases
+        run: /usr/bin/python3 tools/irongate/selftest.py
+      - name: One kernel from the command line
+        run: /usr/bin/python3 tools/irongate/kernel.py tools/irongate/tests/values.hsaco flags --groups 1 --block 64 --args rnd:256,rnd:256,buf:4096
+      - name: Knowledge base
+        run: /usr/bin/python3 tools/kb/search.py activation staging -n 3
+      - name: Compile a gfx906 kernel without a GPU and run it
+        run: |
+          sudo apt-get install -y hipcc libamdhip64-dev
+          HIP_PLATFORM=amd hipcc -O3 --offload-arch=gfx906 --cuda-device-only --no-gpu-bundle-output -o /tmp/b.hsaco tools/irongate/tests/barrier_early.hip
+          /usr/bin/python3 tools/irongate/kernel.py /tmp/b.hsaco

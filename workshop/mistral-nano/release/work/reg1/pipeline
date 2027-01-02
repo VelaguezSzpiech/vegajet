@@ -1,0 +1,25 @@
+from pathlib import Path
+s=Path('tile.hip').read_text().replace('// One wave per output. Each lane loads a 16-byte weight once per K tile.','// Each lane owns ROWS by four outputs. The two Q8 planes are packed in K-major order.').replace('// Wider batches use cached activations to stay within the register budget.','// No cross-lane sum. Each scaled dot is a complete 32-element Q8 block.')
+i=s.index('    const unsigned qs')
+j=s.index('    auto wq',i)
+s=s[:i]+'''    const unsigned qs=3456;
+    const auto* xq=g.xq+m0*qs;
+'''+s[j:]
+i=s.index('#pragma unroll\n        for(unsigned j')
+s=s[:i]+'''        uint4 xa[R],xb[R];float xs[R];
+#pragma unroll
+        for(unsigned r=0;r<R;r++){
+           const auto* x=(const uint4*)(xq+r*qs+u*32);
+           xa[r]=x[0];xb[r]=x[1];
+           xs[r]=*(const float*)(xq+r*qs+3072+u*4);
+        }
+        VJ_SCHED_BARRIER();
+''' +s[i:]
+i=s.index('                unsigned t=m0')
+j=s.index('                int p=',i)
+s=s[:i]+'''                uint4 a0=xa[r],a1=xb[r];
+                float dx=xs[r];
+''' +s[j:]
+s=s.replace('if(SCHED==1)VJ_SCHED_BARRIER();','if(SCHED==1 && r%2==1)VJ_SCHED_BARRIER();').replace('if(SCHED==2)VJ_SCHED_BARRIER();','if(SCHED==2 || j%2==1)VJ_SCHED_BARRIER();')
+s=s.replace('xq+r*qs','xq+(m0+r<a->m?r:0)*qs')
+Path('tilep.hip').write_text(s)

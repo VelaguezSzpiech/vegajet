@@ -1,0 +1,740 @@
+diff --git a/core/hy41_site4.hpp b/core/hy41_site4.hpp
+index 07487bb..821e207 100644
+--- a/core/hy41_site4.hpp
++++ b/core/hy41_site4.hpp
+@@ -3,6 +3,7 @@
+ #include "core/hy41_ffn.hpp"
+ #include "core/hy41_line.hpp"
+ #include <array>
++#include <cstdlib>
+ #include <vector>
+ namespace vegajet::hy41 {
+ // FP32 [8][4][3072] -> [8][3072][4]. Supply two disjoint full matrices.
+@@ -58,9 +59,13 @@ inline bool site_rows_plan(Launch& x, uint32_t M, bool lines = false, int form =
+     x.kernel=form==2 ? "vj_hy41_site4_rows64_relay" : form==1 ? "vj_hy41_site4_rows64_duo" : lines ? "vj_hy41_site4_rows64" : "vj_hy41_site4_rows"; x.gx=M*kSiteSendGroups;
+     return true;
+ }
++inline bool wide_int8_relay_enabled() {
++    const auto on=[](const char* key) { const char* v=std::getenv(key); return v && !std::strcmp(v,"1"); };
++    return on("VJ_HY41_WIDE_INT8_AR") && on("VJ_HY41_WIDE_RELAY");
++}
+ // A wide relay consumes the first scalar site. The bank follows relay
+ // issue order (tag parity need not alternate with an even number of tiles).
+-inline bool site_relay_plan(Launch& x, unsigned rows, unsigned bank, uint64_t offset) {
++inline bool site_relay_plan(Launch& x, unsigned rows, unsigned bank, uint64_t offset, bool int8_relay=false) {
+     if (!x.kernel || std::strcmp(x.kernel,"vj_hy41_site4_send") || x.bytes!=sizeof(SiteKA) ||
+         x.gx!=kSiteSendGroups || x.gy!=1 || x.block!=2*kSiteThreads || rows<=kSiteRowsMax || rows>kRelayRows || bank>1) return false;
+     SiteKA a; std::memcpy(&a,x.ka,sizeof a);
+@@ -73,7 +78,8 @@ inline bool site_relay_plan(Launch& x, unsigned rows, unsigned bank, uint64_t of
+         e.rx[p]+=offset+relay_box(p,e.card,bank)-(2*p+(e.tag&1))*half;
+     }
+     a.s.M=rows; a.pad=bank;
+-    x.kernel="vj_hy41_site4_rows64_relay_m12"; x.gx=rows*kRelayGroups;
++    x.kernel=int8_relay ? "vj_hy41_site4_rows64_relay_m12_int8" : "vj_hy41_site4_rows64_relay_m12";
++    x.gx=rows*kRelayGroups;
+     std::memcpy(x.ka,&a,sizeof a);
+     return true;
+ }
+diff --git a/core/hy41_synth_guard.hpp b/core/hy41_synth_guard.hpp
+index a7b744c..7ca526a 100644
+--- a/core/hy41_synth_guard.hpp
++++ b/core/hy41_synth_guard.hpp
+@@ -532,7 +532,7 @@ public:
+         need(gy==1);
+         Launch x{}; x.kernel=name; x.gx=gx; x.gy=gy; x.block=block; x.bytes=bytes; std::memcpy(x.ka,ptr,bytes);
+         if (k=="vj_hy41_site4_log" || k=="vj_hy41_site4_send_log") {auto a=get<SiteLogKA>(ptr,bytes); need(!(a.log%8)); mem(a.log,kSiteGroups*kSiteLogWords*8ull); dispatch(c,k=="vj_hy41_site4_log"?"vj_hy41_site4":"vj_hy41_site4_send",gx,gy,block,&a.a,sizeof a.a); return;}
+-        const bool relay12=k=="vj_hy41_site4_rows64_relay_m12";
++        const bool relay12=k=="vj_hy41_site4_rows64_relay_m12" || k=="vj_hy41_site4_rows64_relay_m12_int8";
+         if (relay12 || k=="vj_hy41_site4_rows" || k=="vj_hy41_site4_rows64" || k=="vj_hy41_site4_rows64_duo" || k=="vj_hy41_site4_rows64_relay") {
+             const auto a=get<SiteKA>(ptr,bytes); const unsigned M=a.s.M, l=k!="vj_hy41_site4_rows";
+             need(a.s.partial && !(a.s.ex.tx[c]|a.s.ex.rx[c]));
+diff --git a/core/hy41_wide_step.hpp b/core/hy41_wide_step.hpp
+index 6bdf4e1..4052c69 100644
+--- a/core/hy41_wide_step.hpp
++++ b/core/hy41_wide_step.hpp
+@@ -180,7 +180,7 @@ struct Workspace {
+     std::array<Tile,kPool> tiles;
+     std::vector<RowLaunch> engram;
+     unsigned used=0;
+-    bool relay=false,dense=false,attention=false;
++    bool relay=false,dense=false,attention=false,int8_relay=false;
+     unsigned walk=0;
+ };
+ 
+@@ -207,7 +207,7 @@ inline bool assemble(const Lists& ls,const RowsExperts& e,const Workspace& work,
+                     return fail("wide attention arguments");
+             } else if (dense) {
+                 if (!dense_packet(work,i,x)) return fail("wide dense arguments");
+-            } else if (!site_relay_plan(x,ls.size(),relays++&1,relay_at(work.dense)) || !rows_get(x,root))
++            } else if (!site_relay_plan(x,ls.size(),relays++&1,relay_at(work.dense),work.int8_relay) || !rows_get(x,root))
+                 return fail("wide relay arguments");
+             for (unsigned tile=0;tile<work.used;++tile) {
+                 const auto& t=work.tiles[tile];
+@@ -289,6 +289,7 @@ inline bool merge(const Lists& ls,const std::vector<uint8_t>& bar,RowsOpts opts,
+     if (k<=4 || k>kDr12MaxRows || !opts.independent || opts.striped_raw || !opts.experts || !opts.split)
+         return fail("wide mode");
+     for (auto v:ls) if (!v || v->size()!=bar.size()) return fail("wide scalar list");
++    work.int8_relay=relay && wide_int8_relay_enabled();
+     work.relay=relay; work.dense=dense; work.attention=attention; work.walk=opts.walk ? opts.walk : 16;
+     if (attention && (!opts.attn || opts.kgate)) return fail("wide attention mode");
+     if (dense && (!opts.attn || !opts.dense || opts.kgate || !split_walk_rows_ok(work.walk)))
+@@ -559,7 +560,7 @@ public:
+             if (q.rows==1 && name==y.kernel) {
+                 if (q.x.gx!=y.gx || x.bytes!=y.bytes || std::memcmp(x.ka,y.ka,y.bytes)) return false;
+                 copy(0,0,0);
+-            } else if (name=="vj_hy41_site4_rows64_relay_m12") {
++            } else if (name=="vj_hy41_site4_rows64_relay_m12" || name=="vj_hy41_site4_rows64_relay_m12_int8") {
+                 // Dedicated bank addresses are independent of scalar parity.
+                 copy(offsetof(ExchangeKA,tag),offsetof(ExchangeKA,tag),4);
+                 copy(offsetof(SiteKA,tag),offsetof(SiteKA,tag),4);
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index 169c9fd..329764b 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1544,6 +1544,7 @@ vj_hy41_site_in4 tiled 128
+ vj_hy41_site4_rows64_duo tiled
+ vj_hy41_site4_rows64_relay tiled 115
+ vj_hy41_site4_rows64_relay_m12 tiled 115
++vj_hy41_site4_rows64_relay_m12_int8 tiled
+ vj_hy41_site4_send_log tiled
+ vj_hy41_ffn_out_site tiled
+ vj_hy41_q8s_site8 tiled
+diff --git a/ops/kernels/vj_hy41_relay_m12_int8.hiph b/ops/kernels/vj_hy41_relay_m12_int8.hiph
+new file mode 100644
+index 0000000..a75ee45
+--- /dev/null
++++ b/ops/kernels/vj_hy41_relay_m12_int8.hiph
+@@ -0,0 +1,337 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Standalone -x hip translation unit. Same SiteKA, groups, banks, row pitch,
++// checks and waits as the M12 duo relay. Only the wire representation is lossy.
++#ifdef HY41_EMU
++#include "tests/hy41_emu_amd.hpp"
++#endif
++#include "ops/kernels/vj_hy41_simd.hiph"
++#include "core/hy41_ffn_abi.hpp"
++#include "ops/kernels/vj_hy41_lines.hiph"
++
++namespace vegajet::hy41::relay8 {
++constexpr unsigned lines=4, lanes=lines*4, row_bytes=kSiteWaves*lines*kLineBytes;
++static_assert(kSiteWaves==16 && kSiteThreads==128 && kCards==3 && kDim==3*kCells);
++static_assert(row_bytes<=kSiteLines*kLineBytes && kSiteLines*kLineBytes<=kRelayBank/kRelayRows);
++
++__device__ __forceinline__ unsigned uniform(unsigned x) {
++#ifdef HY41_EMU
++    return x;
++#else
++    return __builtin_amdgcn_readfirstlane(x);
++#endif
++}
++__device__ __forceinline__ unsigned read(unsigned x,unsigned lane) {
++#ifdef HY41_EMU
++    return unsigned(emu::wave_exchange(x)[lane]);
++#else
++    return __builtin_amdgcn_readlane(x,lane);
++#endif
++}
++__device__ __forceinline__ unsigned gather(unsigned x,unsigned lane) {
++#ifdef HY41_EMU
++    return read(x,lane);
++#else
++    return __builtin_amdgcn_ds_bpermute(lane*4,x);
++#endif
++}
++struct Triple { float v[3]; };
++// If just one lane exceeds a quarter of the absmax, keep its full scale
++// and spend two more bits of precision on every other lane. Only an index
++// is needed; 64 means ordinary per-64 absmax. All codes stay in [-127,127].
++struct Quant { unsigned byte; float scale; unsigned peak; };
++__device__ __forceinline__ float lane_scale(float scale,unsigned peak,unsigned lane) {
++    return peak<64 && lane!=peak ? scale*.25f : scale;
++}
++__device__ __forceinline__ Quant quantize(float v) {
++    // Invalid inputs cannot poison the other 63 lanes or reach a float->int
++    // conversion. A zero block has zero codes and a finite, nonzero scale.
++    if (!__builtin_isfinite(v)) v=0;
++    float a=fabsf(v);
++#ifdef HY41_EMU
++    for (unsigned d=1;d<64;d*=2) a=fmaxf(a,__shfl_xor(a,d));
++#else
++    // All values are finite here. Quad DPP, then within each half-wave,
++    // then one scalar maximum across the halves (no LDS allocation).
++    a=fmaxf(a,simd::dpp<0xb1>(a));
++    a=fmaxf(a,simd::dpp<0x4e>(a));
++    a=fmaxf(a,cell_float(__builtin_amdgcn_ds_swizzle(simd::bits(a),31|(4<<10))));
++    a=fmaxf(a,cell_float(__builtin_amdgcn_ds_swizzle(simd::bits(a),31|(8<<10))));
++    a=fmaxf(a,cell_float(__builtin_amdgcn_ds_swizzle(simd::bits(a),31|(16<<10))));
++    const unsigned lo=read(simd::bits(a),0), hi=read(simd::bits(a),32);
++    a=cell_float(lo>hi ? lo : hi); // unsigned order on nonnegative floats
++#endif
++    const float scale=a>0 ? fmaxf(a*(1.f/127.f),0x1p-126f) : 1.f;
++    const uint64_t mask=__builtin_amdgcn_ballot_w64(fabsf(v)>a*.25f);
++    const unsigned peak=__builtin_popcountll(mask)==1 && scale>=0x1p-124f ? __builtin_ctzll(mask) : 64u;
++    const float q=rintf(v*(1.f/lane_scale(scale,peak,threadIdx.x&63)));
++    return {unsigned(int(fminf(127.f,fmaxf(-127.f,q))))&255u,scale,peak};
++}
++__device__ __forceinline__ float unpack(unsigned word,unsigned lane,float scale) {
++    const int code=int((word>>((lane>>4)*8))&255u);
++    return float(code>=128 ? code-256 : code)*scale;
++}
++// Quarters 0..15: x/y/z are the three planes. Byte b belongs to lane
++// quarter+16*b. w of lanes 0..2 holds scales, 4..6 peak indices. Every fourth w
++// is the usual line check. No unchecked header, flag, or second store.
++__device__ __forceinline__ U4 encode(Triple x,unsigned lane,unsigned tag) {
++    unsigned word[3];
++    unsigned meta=0;
++#pragma unroll
++    for (unsigned i=0;i<3;++i) {
++        const auto q=quantize(x.v[i]);
++        if (lane==i) meta=simd::bits(q.scale);
++        if (lane==4+i) meta=q.peak;
++        unsigned w=q.byte | (__shfl_xor(q.byte,16)<<8);
++        word[i]=w | (__shfl_xor(w,32)<<16);
++    }
++    return make_quarter(lane&3,cell_float(word[0]),cell_float(word[1]),cell_float(word[2]),cell_float(meta),tag);
++}
++__device__ __forceinline__ Triple decode(U4 u,unsigned lane) {
++    return {{unpack(gather(u.x,lane&15),lane,lane_scale(cell_float(read(u.w,0)),read(u.w,4),lane)),
++             unpack(gather(u.y,lane&15),lane,lane_scale(cell_float(read(u.w,1)),read(u.w,5),lane)),
++             unpack(gather(u.z,lane&15),lane,lane_scale(cell_float(read(u.w,2)),read(u.w,6),lane))}};
++}
++__device__ __forceinline__ uint64_t address(unsigned wave,unsigned lane) {
++    return wave*lines*kLineBytes+(lane&15)*16u;
++}
++__device__ __forceinline__ Triple partial(const HcSiteKA& a,unsigned wave,unsigned lane) {
++    Triple x;
++#pragma unroll
++    for (unsigned i=0;i<3;++i) x.v[i]=tp<const float>(a.partial)[i*kCells+64*wave+lane];
++    return x;
++}
++// Both hub paths reconstruct the same ordered sum. The hub's own partial
++// stays FP32; only the two incoming partials and the outgoing sum cross BAR0.
++__device__ __forceinline__ bool receive(const HcSiteKA& a,unsigned wave,unsigned lane,Triple& y) {
++    const auto& e=a.ex;
++    const unsigned hub=site_hub(wave);
++    const bool add=e.card==hub;
++    const uint64_t at=address(wave,lane), sum=hub ? e.rx[2] : e.rx[0];
++    const uint64_t left=add ? (hub ? e.rx[0] : e.rx[1]) : sum;
++    const uint64_t right=add ? (hub ? e.rx[1] : e.rx[2]) : sum;
++    const auto own=add ? partial(a,wave,lane) : Triple{};
++    U4 u,b;
++    if (!take_lines(left+at,right+at,lane&3,add ? e.tag : site_sum_tag(e.tag),lane<lanes,u,b)) return false;
++    y=decode(u,lane);
++    if (add) {
++        const auto z=decode(b,lane);
++#pragma unroll
++        for (unsigned i=0;i<3;++i)
++            y.v[i]=((hub ? z.v[i] : own.v[i])+y.v[i])+(hub ? own.v[i] : z.v[i]);
++    }
++    return true;
++}
++__device__ __forceinline__ void send(const HcSiteKA& a,unsigned sender) {
++    const auto& e=a.ex;
++    const unsigned lane=threadIdx.x&63, hub=site_hub(sender*8);
++#pragma unroll 1
++    for (unsigned round=0;round<2;++round) {
++        const unsigned wave=sender*8+round*4+uniform(threadIdx.x>>6);
++        const uint64_t at=address(wave,lane);
++        Triple y;
++        if (e.card==hub) {
++            if (uniform(*tp<const volatile uint32_t>(e.status))) return;
++            if (!receive(a,wave,lane,y)) {
++                if (!lane) *tp<uint32_t>(e.status)=1;
++                return;
++            }
++        } else y=partial(a,wave,lane);
++        const auto msg=encode(y,lane,e.card==hub ? site_sum_tag(e.tag) : e.tag);
++        if (lane<lanes) {
++            if (e.card==hub) {
++                put_cell(e.tx[1]+at,msg);
++                put_cell((hub ? e.tx[0] : e.tx[2])+at,msg);
++            } else put_cell((hub ? e.tx[2] : e.tx[0])+at,msg);
++        }
++    }
++}
++__device__ __forceinline__ bool mix_input(const HcSiteKA& a,unsigned wave,unsigned lane,Triple& y) {
++    if (uniform(*tp<const volatile uint32_t>(a.ex.status)) || !receive(a,wave,lane,y)) return false;
++    // Never mix the unrounded sum on the hub: all three cards must see
++    // exactly the same dequantized values, without a self inbox.
++    if (a.ex.card==site_hub(wave)) {
++#pragma unroll
++        for (unsigned i=0;i<3;++i) {
++            const auto q=quantize(y.v[i]);
++            y.v[i]=unpack(q.byte,0,lane_scale(q.scale,q.peak,lane));
++        }
++    }
++    return true;
++}
++
++// Keep the duo's reduction order (three planes, 32 columns, four quarters,
++// eight groups), but transpose just eight terms per team at a time. The two
++// teams share y, and the same LDS tile later holds the inter-group cells.
++struct Shared {
++    // Odd pitch keeps adjacent columns in distinct LDS banks.
++    float tile[4][64][9], y[3][128], sums[4][33], total[33], last[6];
++    unsigned failed[4];
++};
++static_assert(sizeof(Shared)<=12288);
++__device__ __forceinline__ void reduce(Shared& s,unsigned w,unsigned lane,unsigned base,const float* a) {
++#pragma unroll
++    for (unsigned j=0;j<8;++j) s.tile[w][lane][j]=a[j];
++    wave_wrote();
++    if (lane<16) {
++        const unsigned q=lane>>3;
++        float sum=0;
++#pragma unroll 8
++        for (unsigned i=0;i<32;++i) sum+=s.tile[w][32*q+i][lane&7];
++        s.sums[2*(w&1)+q][base+(lane&7)]=sum;
++    }
++    wave_wrote();
++}
++__device__ __forceinline__ float broadcast(float x,unsigned lane) { return cell_float(read(simd::bits(x),lane)); }
++__device__ __forceinline__ float pick(float a,float b,float c,float d,unsigned i) {
++    return i&2 ? (i&1 ? d : c) : (i&1 ? b : a);
++}
++// Sum layout: A0..3,B0..3,A4..7,B4..7,G00..G33,X0..3,Y,yy,pad.
++__device__ __forceinline__ void finish(Shared& s,const HcSiteKA& a,unsigned group,unsigned lane,const float* post) {
++    const unsigned p=lane%16<10 ? lane%16 : 0, m=lane&7;
++    const unsigned i=(0x3221110000ull>>(4*p))&3, d=(0x3323213210ull>>(4*p))&3;
++    const float inv=rsqrtf(s.total[31]/float(kDim)+kRmsEps);
++    const float wi=inv*pick(post[0],post[1],post[2],post[3],i);
++    const float wd=inv*pick(post[0],post[1],post[2],post[3],d);
++    const float one=s.total[16+p]+(wd*s.total[26+i]+wi*s.total[26+d])+wi*wd*s.total[30];
++    float ss=broadcast(one,0)+broadcast(one,4)+broadcast(one,7)+broadcast(one,9);
++    const float norm=rsqrtf(ss/float(kWide)+kRmsEps);
++    const unsigned j=m+(m&4);
++    const float z=(s.total[j]+inv*s.total[j+4])*norm*tp<const float>(a.scale)[m>>2]+tp<const float>(a.base)[m];
++    const float sg=1.f/(1.f+expf(-z));
++    if (!group && lane>=4 && lane<8) tp<float>(a.post)[lane-4]=sg*kHcMagnitude+kHcEps;
++    float pre[4];
++#pragma unroll
++    for (unsigned n=0;n<4;++n) pre[n]=broadcast(sg+kHcEps,n);
++    const float both=(i==d ? 1.f : 2.f)*pick(pre[0],pre[1],pre[2],pre[3],i)*pick(pre[0],pre[1],pre[2],pre[3],d);
++    ss=0;
++#pragma unroll
++    for (unsigned n=0;n<10;++n) ss=fmaf(broadcast(both,n),broadcast(one,n),ss);
++    if (!lane) {
++#pragma unroll
++        for (unsigned n=0;n<4;++n) s.last[n]=pre[n];
++        s.last[4]=inv; s.last[5]=rsqrtf(ss/float(kDim)+kRmsEps);
++    }
++}
++
++extern "C" __global__ __launch_bounds__(256,1)
++#ifndef HY41_EMU
++__attribute__((amdgpu_num_vgpr(40)))
++#endif
++void vj_hy41_site4_rows64_relay_m12_int8(const SiteKA args) {
++    const unsigned block=blockIdx.x, group=block%kRelayGroups;
++    const auto k=site_row_args(args,block/kRelayGroups);
++    const auto& a=k.s;
++    if (group>=kSiteGroups) { send(a,group-kSiteGroups); return; }
++    __shared__ Shared s;
++    const unsigned w=uniform(threadIdx.x>>6), team=w>>1, lane=threadIdx.x&63, t=threadIdx.x&127;
++    const unsigned col=group*128+t;
++    float post[4];
++#pragma unroll
++    for (unsigned j=0;j<4;++j) post[j]=tp<const float>(a.post)[j];
++    // Team 1 starts the first eight Gram terms while team 0 waits.
++    Triple y{};
++    const bool bad=!team && !mix_input(a,group*2+w,lane,y);
++    if (!lane) s.failed[w]=bad;
++    float terms[8]={};
++#pragma unroll 1
++    for (unsigned i=0;i<3;++i) {
++        const unsigned c=col+i*kCells;
++        float x[4];
++#pragma unroll
++        for (unsigned j=0;j<4;++j) x[j]=tp<const float>(a.streams)[j*kDim+c];
++        if (team) {
++            terms[0]+=x[0]*x[0]; terms[1]+=x[0]*x[1]; terms[2]+=x[0]*x[2]; terms[3]+=x[0]*x[3];
++            terms[4]+=x[1]*x[1]; terms[5]+=x[1]*x[2]; terms[6]+=x[1]*x[3]; terms[7]+=x[2]*x[2];
++        } else {
++            const float v=i==0 ? y.v[0] : i==1 ? y.v[1] : y.v[2];
++            s.y[i][t]=v;
++            const float yg=v*tp<const float>(a.post_norm)[c];
++            terms[0]+=x[2]*x[3]; terms[1]+=x[3]*x[3];
++#pragma unroll
++            for (unsigned j=0;j<4;++j) terms[j+2]+=x[j]*yg;
++            terms[6]+=yg*yg; terms[7]+=v*v;
++        }
++    }
++    reduce(s,w,lane,team ? 16 : 24,terms);
++    __syncthreads();
++    if (s.failed[0]|s.failed[1]) { if (!threadIdx.x) *tp<uint32_t>(a.ex.status)=1; return; }
++    // Stream one plane at a time: four packed matrices reuse each x.
++#pragma unroll
++    for (unsigned j=0;j<8;++j) terms[j]=0;
++#pragma unroll 1
++    for (unsigned i=0;i<3;++i) {
++        const unsigned start=group*128+i*kCells;
++        const float yg=s.y[i][t]*tp<const float>(a.post_norm+4ull*start)[t];
++        float x[4];
++#pragma unroll
++        for (unsigned j=0;j<4;++j) x[j]=tp<const float>(a.streams+4ull*(start+j*kDim))[t];
++#pragma unroll
++        for (unsigned m=0;m<4;++m) {
++            // Two outstanding matrix vectors at a time without spilling.
++            if (m==2) __builtin_amdgcn_sched_barrier(0);
++            const auto f=tp<const simd::WideQ>(a.fn+16ull*((team*4+m)*kDim+start))[t];
++            const float v[]={simd::flt(f.x),simd::flt(f.y),simd::flt(f.z),simd::flt(f.w)};
++            float q=0;
++#pragma unroll
++            for (unsigned j=0;j<4;++j) {
++                terms[m]+=v[j]*x[j];
++                q+=v[j]*post[j];
++            }
++            terms[m+4]+=q*yg;
++        }
++    }
++    reduce(s,w,lane,team*8,terms);
++    __syncthreads();
++    if (threadIdx.x<kSiteCells) {
++        float cell[3];
++#pragma unroll
++        for (unsigned i=0;i<3;++i) {
++            const unsigned n=3*lane+i;
++            cell[i]=n==32 ? 0 : ((s.sums[0][n]+s.sums[1][n])+s.sums[2][n])+s.sums[3][n];
++        }
++        put_cell(k.sync+(group*kSiteCells+lane)*16ull,make_cell(cell[0],cell[1],cell[2],k.tag));
++    }
++    if (!w) {
++        U4 u,b;
++        const unsigned left=lane<44 ? lane : 0;
++        const bool ok=take_cells(k.sync+left*16ull,k.sync+(left+44)*16ull,k.tag,u,b);
++        const bool all=whole_wave(ok);
++        if (!lane) s.failed[0]=!all;
++        if (all) {
++            // 88 checked cells, reused tile (no other wave reads it now).
++            if (lane<44) {
++                const unsigned r=lane/kSiteCells, c=lane%kSiteCells;
++                s.tile[0][3*c][r]=cell_float(u.x); s.tile[0][3*c+1][r]=cell_float(u.y); s.tile[0][3*c+2][r]=cell_float(u.z);
++                s.tile[0][3*c][r+4]=cell_float(b.x); s.tile[0][3*c+1][r+4]=cell_float(b.y); s.tile[0][3*c+2][r+4]=cell_float(b.z);
++            }
++            wave_wrote();
++            if (lane<32) {
++                float sum=0;
++#pragma unroll
++                for (unsigned i=0;i<8;++i) sum+=s.tile[0][lane][i];
++                s.total[lane]=sum;
++            }
++            wave_wrote();
++            finish(s,a,group,lane,post);
++        }
++    }
++    __syncthreads();
++    if (s.failed[0]) { if (!threadIdx.x) *tp<uint32_t>(a.ex.status)=1; return; }
++    // One owner for both outputs: no stream load races a sibling's store.
++    if (!team) {
++#pragma unroll 1
++        for (unsigned i=0;i<3;++i) {
++            const unsigned c=col+i*kCells;
++            const float z=s.y[i][t]*s.last[4]*tp<const float>(a.post_norm)[c];
++            float cur=0;
++#pragma unroll
++            for (unsigned j=0;j<4;++j) {
++                auto p=tp<float>(a.streams)+j*kDim+c;
++                const float v=*p+z*post[j];
++                *p=v; cur+=v*s.last[j];
++            }
++            tp<float>(a.out)[c]=cur*s.last[5]*tp<const float>(a.next_norm)[c];
++        }
++    }
++}
++} // namespace vegajet::hy41::relay8
+diff --git a/tests/test_hy41_relay_m12_int8.cpp b/tests/test_hy41_relay_m12_int8.cpp
+new file mode 100644
+index 0000000..0f29eba
+--- /dev/null
++++ b/tests/test_hy41_relay_m12_int8.cpp
+@@ -0,0 +1,269 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// g++ -std=c++20 -O2 -ffp-contract=off -DHY41_EMU -I. -fsanitize=address,undefined ...
++#include "core/hy41_wide_step.hpp"
++#include <cassert>
++#include <cmath>
++#include <cstdio>
++#include <random>
++#include "ops/kernels/vj_hy41_relay_m12_int8.hiph"
++using namespace vegajet::hy41;
++namespace r8=vegajet::hy41::relay8;
++
++struct Error {
++    double e2=0, ref2=0, sum=0, peak=0;
++    unsigned n=0;
++    void add(float got,float ref) {
++        assert(std::isfinite(got));
++        const double e=double(got)-ref;
++        e2+=e*e; ref2+=double(ref)*ref; sum+=e; peak=std::max(peak,std::abs(e)); ++n;
++    }
++    double rel() const { return ref2 ? std::sqrt(e2/ref2) : std::sqrt(e2); }
++    void report(const char* label) const {
++        std::printf("%s n=%u relL2=%.10g max_abs=%.10g bias=%.10g\n",label,n,rel(),peak,sum/n);
++        assert(rel()<.01 && std::abs(sum/n)<1.e-4);
++    }
++};
++
++static void dispatch() {
++    SiteKA k{}; k.s.M=1; k.s.partial=64; k.s.ex.card=1; k.s.ex.tag=1;
++    for (unsigned p:{0,2}) {
++        k.s.ex.tx[p]=0x10000000ull*(p+1)+3*kRows*kCells*sizeof(Cell);
++        k.s.ex.rx[p]=0x20000000ull+(2*p+1)*kRows*kCells*sizeof(Cell);
++    }
++    auto src=ffn_launch("vj_hy41_site4_send","site",0,kSiteSendGroups,256,k);
++    auto legacy=src;
++    assert(site_relay_plan(legacy,12,1,wide::kRelayAt));
++    for (auto relay:{"","0","1"}) for (auto flag:{"","0","1","true","10"}) {
++        auto set=[](const char* key,const char* v) { if (*v) setenv(key,v,1); else unsetenv(key); };
++        set("VJ_HY41_WIDE_RELAY",relay); set("VJ_HY41_WIDE_INT8_AR",flag);
++        const bool on=!std::strcmp(relay,"1") && !std::strcmp(flag,"1");
++        assert(wide_int8_relay_enabled()==on);
++        auto x=src;
++        assert(site_relay_plan(x,12,1,wide::kRelayAt,wide_int8_relay_enabled()));
++        assert(!std::strcmp(x.kernel,on ? "vj_hy41_site4_rows64_relay_m12_int8" : "vj_hy41_site4_rows64_relay_m12"));
++        assert(x.gx==12*kRelayGroups && x.block==256 && !std::memcmp(x.ka,legacy.ka,sizeof k));
++    }
++    for (unsigned m:{0,1,4,13}) { auto x=src; assert(!site_relay_plan(x,m,0,wide::kRelayAt,true)); }
++}
++
++// Independently construct each wire image and return the decoded plane.
++static void pack(const float* in,float* out,Line* lines,unsigned i) {
++    float a=0;
++    for (unsigned j=0;j<64;++j) a=std::max(a,std::abs(in[j]));
++    const float scale=a ? a*(1.f/127.f) : 1.f;
++    lines[0].v[4*i+3]=std::bit_cast<uint32_t>(scale);
++    unsigned peak=64,count=0;
++    for (unsigned j=0;j<64;++j) if (std::abs(in[j])>a*.25f) { peak=j; ++count; }
++    if (count!=1 || scale<0x1p-124f) peak=64;
++    lines[1].v[4*i+3]=peak;
++    for (unsigned j=0;j<64;++j) {
++        const float step=peak==64 || j==peak ? scale : scale/4;
++        const int q=int(std::nearbyint(in[j]*(1.f/step)));
++        assert(q>=-127 && q<=127);
++        lines[(j%16)/4].v[4*(j%4)+i]|=uint32_t(uint8_t(q))<<(8*(j/16));
++        out[j]=float(q)*step;
++    }
++}
++
++// Check the complete fused site too. The emulator serializes groups, so
++// preseed the other groups' checked cells with independently computed sums.
++// Run group zero last (it sets the post vector for the next site).
++static void fused(SiteKA k,const float* y) {
++    std::mt19937 rand(90);
++    auto fill=[&](unsigned n,float factor) {
++        std::vector<float> v(n);
++        for (auto& f:v) f=factor*(int(rand()%257)-128);
++        return v;
++    };
++    auto streams=fill(kWide,1.f/128), fn=fill(8*kWide,1.f/8192), g=fill(kDim,1.f/128), ng=fill(kDim,1.f/128);
++    const auto old=streams;
++    float post[]={.5f,.375f,-.5f,.25f}, scale[]={.1f,.2f}, base[]={.1f,.2f,.3f,.4f,-.2f,-.3f,-.4f,-.5f};
++    std::vector<float> out(kDim);
++    auto& a=k.s;
++    a.streams=uintptr_t(streams.data()); a.fn=uintptr_t(fn.data()); a.post=uintptr_t(post);
++    a.post_norm=uintptr_t(g.data()); a.next_norm=uintptr_t(ng.data()); a.out=uintptr_t(out.data());
++    a.base=uintptr_t(base); a.scale=uintptr_t(scale); a.mixes=8;
++    std::array<U4,kSiteGroups*kSiteCells> sync{};
++    k.sync=uintptr_t(sync.data()); k.tag=65432;
++    float total[33]{};
++    for (unsigned group=0;group<8;++group) {
++        float quarters[4][33]{};
++        for (unsigned t=0;t<128;++t) {
++            float sums[33]{};
++            for (unsigned i=0;i<3;++i) {
++                const unsigned c=i*kCells+128*group+t;
++                const float yg=y[c]*g[c];
++                for (unsigned m=0;m<8;++m) {
++                    const unsigned j=m+(m&4);
++                    float q=0;
++                    for (unsigned z=0;z<4;++z) {
++                        const float v=fn[4*(m*kDim+c)+z];
++                        sums[j]+=v*streams[z*kDim+c]; q+=v*post[z];
++                    }
++                    sums[j+4]+=q*yg;
++                }
++                unsigned j=16;
++                for (unsigned z=0;z<4;++z) {
++                    const float x=streams[z*kDim+c];
++                    for (unsigned d=z;d<4;++d) sums[j++]+=x*streams[d*kDim+c];
++                    sums[26+z]+=x*yg;
++                }
++                sums[30]+=yg*yg; sums[31]+=y[c]*y[c];
++            }
++            for (unsigned j=0;j<32;++j) quarters[t/32][j]+=sums[j];
++        }
++        float local[33]{};
++        for (unsigned j=0;j<32;++j) {
++            for (auto& q:quarters) local[j]+=q[j];
++            total[j]+=local[j];
++        }
++        for (unsigned j=0;j<11;++j) sync[group*11+j]=make_cell(local[3*j],local[3*j+1],local[3*j+2],k.tag);
++    }
++    const auto expected=sync;
++    const float inv=1.f/std::sqrt(total[31]/kDim+kRmsEps);
++    float gram[10], ss=0;
++    for (unsigned i=0,j=0;i<4;++i) for (unsigned d=i;d<4;++d,++j) {
++        const float u=post[i]*inv,v=post[d]*inv;
++        gram[j]=total[16+j]+(v*total[26+i]+u*total[26+d])+u*v*total[30];
++        if (d==i) ss+=gram[j];
++    }
++    const float norm=1.f/std::sqrt(ss/kWide+kRmsEps);
++    float act[8];
++    for (unsigned m=0;m<8;++m) {
++        const unsigned j=m+(m&4);
++        const float z=(total[j]+inv*total[j+4])*norm*scale[m/4]+base[m];
++        act[m]=1.f/(1.f+std::exp(-z))*(m<4 ? 1.f : kHcMagnitude)+kHcEps;
++    }
++    ss=0;
++    for (unsigned i=0,j=0;i<4;++i) for (unsigned d=i;d<4;++d,++j)
++        ss=std::fma((i==d ? 1.f : 2.f)*act[i]*act[d],gram[j],ss);
++    const float inv2=1.f/std::sqrt(ss/kDim+kRmsEps);
++    for (int group=7;group>=0;--group) {
++        emu::g_only=group;
++        emu::launch(8,1,1,256,[&]{r8::vj_hy41_site4_rows64_relay_m12_int8(k);});
++        assert(!*reinterpret_cast<unsigned*>(a.ex.status));
++        assert(!std::memcmp(expected.data(),sync.data(),sizeof sync));
++    }
++    emu::g_only=-1;
++    for (unsigned j=0;j<4;++j) assert(post[j]==act[j+4]);
++    for (unsigned c=0;c<kDim;++c) {
++        float cur=0;
++        for (unsigned j=0;j<4;++j) {
++            const float p[]={.5f,.375f,-.5f,.25f};
++            const float v=old[j*kDim+c]+y[c]*inv*g[c]*p[j];
++            assert(streams[j*kDim+c]==v); cur+=v*act[j];
++        }
++        assert(out[c]==cur*inv2*ng[c]);
++    }
++}
++
++static void run(unsigned rows,unsigned bank,Error& fp32,Error& fp16) {
++    std::array<std::vector<float>,3> x;
++    std::array<std::vector<uint8_t>,3> mail,expected;
++    std::array<SiteKA,3> args{};
++    unsigned status[3]{};
++    const unsigned tag=bank ? 65535 : 1;
++    std::mt19937 rand(300*rows+bank);
++    for (unsigned card=0;card<3;++card) {
++        mail[card].assign(kRelayBytes,0xa5); expected[card]=mail[card];
++        x[card].resize(rows*kDim);
++        for (unsigned j=0;j<rows*kDim;++j) {
++            float v=float(int(rand()%65537)-32768)/32768.f;
++            switch ((j/kDim)%5) {
++            case 0: if (j%kDim==63+card*128) v=card==1 ? -16.f : 16.f; break;
++            case 1: v=0; break;
++            case 2: v=-std::abs(v); break;
++            case 3: v=std::ldexp(v,int((j/64)%15)-11); break;
++            case 4: v=std::ldexp(v,int(rand()%8)-6); break;
++            }
++            x[card][j]=v;
++        }
++    }
++    for (unsigned c=0;c<3;++c) {
++        auto& a=args[c].s; auto& e=a.ex;
++        a.M=rows; a.partial=uintptr_t(x[c].data()); e.card=c; e.tag=tag; e.status=uintptr_t(status+c);
++        for (unsigned p=0;p<3;++p) if (p!=c) {
++            e.tx[p]=uintptr_t(mail[p].data())+relay_box(c,p,bank);
++            e.rx[p]=uintptr_t(mail[c].data())+relay_box(p,c,bank);
++        }
++    }
++    Error local;
++    for (unsigned row=0;row<rows;++row) {
++        std::array<float,kDim> decoded{};
++        for (unsigned sender=0;sender<2;++sender) {
++            const unsigned h=sender*2;
++            for (unsigned card:{1u,2-h,h}) {
++                const auto k=site_row_args(args[card],row);
++                emu::launch(1,1,1,256,[&]{r8::send(k.s,sender);});
++                assert(!status[card]);
++            }
++            for (unsigned w=sender*8;w<sender*8+8;++w) {
++                Line payload[3][4]{};
++                for (unsigned i=0;i<3;++i) {
++                    const unsigned col=i*kCells+64*w, at=row*kDim+col;
++                    float tmp[3][64], sum[64];
++                    for (unsigned p=0;p<3;++p) {
++                        if (p==h) std::copy_n(x[p].data()+at,64,tmp[p]);
++                        else pack(x[p].data()+at,tmp[p],payload[p],i);
++                    }
++                    for (unsigned l=0;l<64;++l) sum[l]=(tmp[0][l]+tmp[1][l])+tmp[2][l];
++                    pack(sum,decoded.data()+col,payload[h],i);
++                }
++                for (unsigned p=0;p<3;++p) {
++                    for (auto& line:payload[p]) line.check=line_check(line.v,p==h ? site_sum_tag(tag) : tag);
++                    for (unsigned to=0;to<3;++to) if (p!=to && (p==h || to==h)) {
++                        const auto off=((2*(p-(p>to))+bank)*12ull+row)*16384+w*256;
++                        std::memcpy(expected[to].data()+off,payload[p],256);
++                    }
++                }
++            }
++        }
++        for (unsigned p=0;p<3;++p) {
++            auto k=site_row_args(args[p],row);
++            emu::launch(16,1,1,64,[&]{
++                r8::Triple y;
++                assert(r8::mix_input(k.s,blockIdx.x,threadIdx.x,y));
++                for (unsigned i=0;i<3;++i) assert(y.v[i]==decoded[i*kCells+64*blockIdx.x+threadIdx.x]);
++            });
++            if (rows==12 && row==0 && bank) fused(k,decoded.data());
++        }
++        for (unsigned j=0;j<kDim;++j) {
++            const unsigned pos=row*kDim+j;
++            const float r=(x[0][pos]+x[1][pos])+x[2][pos];
++            local.add(decoded[j],r); fp32.add(decoded[j],r);
++            fp16.add(decoded[j],float(_Float16(r)));
++        }
++    }
++    assert(mail==expected); // also untouched bank, unused rows, halves and padding
++    std::fprintf(stderr,"M=%u bank=%u relL2=%.10g\n",rows,bank,local.rel());
++    assert(local.rel()<.01);
++    auto k=site_row_args(args[0],rows-1);
++    k.s.ex.tag=tag==1 ? 2 : 1;
++    emu::launch(1,1,1,256,[&]{r8::send(k.s,0);});
++    assert(status[0]==1 && mail==expected);
++    k.s.ex.tag=tag;
++    status[0]=7; // do not overwrite a prior failure or publish new sums
++    emu::launch(1,1,1,256,[&]{r8::send(k.s,0);});
++    assert(status[0]==7 && mail==expected);
++    emu::launch(1,1,1,64,[&]{r8::Triple y; assert(!r8::mix_input(k.s,0,threadIdx.x,y));});
++    status[0]=0;
++    *reinterpret_cast<uint8_t*>(k.s.ex.rx[1]+12)^=1; // torn scale
++    emu::launch(1,1,1,64,[&]{r8::Triple y; assert(!r8::mix_input(k.s,0,threadIdx.x,y));});
++    auto peer=site_row_args(args[1],rows-1);
++    *reinterpret_cast<uint8_t*>(peer.s.ex.rx[0]+64+12)^=1; // torn sum peak index
++    emu::launch(1,1,1,64,[&]{r8::Triple y; assert(!r8::mix_input(peer.s,0,threadIdx.x,y));});
++}
++int main() {
++    static_assert(kRelayBytes==786432 && r8::row_bytes==4096 && kSiteLines*kLineBytes==13312);
++    dispatch();
++    emu::launch(1,1,1,64,[]{
++        const unsigned l=threadIdx.x;
++        const auto q=r8::quantize(l==0 ? NAN : l==1 ? INFINITY : l==2 ? -INFINITY : -1.f);
++        assert(q.byte==(l<3 ? 0u : 129u) && q.scale==1.f/127.f);
++    });
++    Error fp32,fp16;
++    for (unsigned m=1;m<=12;++m) for (unsigned b=0;b<2;++b) run(m,b,fp32,fp16);
++    fp32.report("FP32"); fp16.report("FP16-rounded sum");
++    std::printf("PASS 3 cards, M=1..12, both banks, tags, status, fused site, dispatch; %u -> %u B/row, inbox %llu B\n",
++                kSiteLines*kLineBytes,r8::row_bytes,(unsigned long long)kRelayBytes);
++}
+diff --git a/tools/hy41_ffn_build.sh b/tools/hy41_ffn_build.sh
+index 338fe1d..6ae9a41 100755
+--- a/tools/hy41_ffn_build.sh
++++ b/tools/hy41_ffn_build.sh
+@@ -29,6 +29,7 @@ site4_rows64|ops/kernels/vj_hy41_site.hip|-DVJ_HY_SITE4 -DVJ_HY_SITE_SEND -DVJ_H
+ site4_rows64_duo|ops/kernels/vj_hy41_site_duo.hip|-DVJ_HY_DUO_ROWS
+ site4_rows64_relay|ops/kernels/vj_hy41_site_duo.hip|-DVJ_HY_DUO_RELAY
+ site4_rows64_relay_m12|ops/kernels/vj_hy41_site_duo.hip|-DVJ_HY_DUO_RELAY_M12
++$([ "$1" = emu ] || echo 'site4_rows64_relay_m12_int8|ops/kernels/vj_hy41_relay_m12_int8.hiph|-ffp-contract=off -mllvm -disable-machine-licm')
+ site4_send64_duo|ops/kernels/vj_hy41_site_duo.hip|
+ site4_send64_mix|ops/kernels/vj_hy41_site_duo.hip|-DVJ_HY_DUO_MIX
+ site4_send64_mix_poll1|ops/kernels/vj_hy41_site_duo.hip|-DVJ_HY_DUO_MIX -DVJ_HY_POLL1
+@@ -92,7 +93,7 @@ emu) while IFS='|' read -r n s f; do [ -n "$n" ] || continue; [ -n "$ONLY" ] &&
+ kernels) R=${VJ_HY_ROCM:-/opt/rocm-6.4.1}; export ROCM_PATH=$R PATH=$R/bin:$R/llvm/bin:$PATH
+     printf 'step|ops/kernels/vj_hy41_step.hip|-ffp-contract=off\nbase|ops/kernels/vj_kfd_base.hip|-ffp-contract=off\n%s\n' "$V" | while IFS='|' read -r n s f; do
+         [ -n "$ONLY" ] && [ "$ONLY" != $n ] && continue
+-        T=$R; case $n in step|base|site4_rows64_duo|site4_rows64_relay|site4_rows64_relay_m12|site4_send64_duo|site4_send64_mix|site4_send64_mix_poll1|site_in4|vj_hy41_engram|vj_hy41_core2_*|vj_hy41_gu_s64_*) T=/srv/dev/opt/therock-7.12;; esac      # core builds its two modules with this one (the other needs scratch for hc_site)
++        T=$R; case $n in step|base|site4_rows64_duo|site4_rows64_relay|site4_rows64_relay_m12|site4_rows64_relay_m12_int8|site4_send64_duo|site4_send64_mix|site4_send64_mix_poll1|site_in4|vj_hy41_engram|vj_hy41_core2_*|vj_hy41_gu_s64_*) T=/srv/dev/opt/therock-7.12;; esac      # core builds its two modules with this one (the other needs scratch for hc_site)
+         ROCM_PATH=$T $T/bin/hipcc --genco --offload-arch=gfx906 -O3 -I. -fuse-cuid=none -std=c++17 $f -x hip $s -o $O/mod/$n.bundle
+         clang-offload-bundler --type=o --unbundle --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --input=$O/mod/$n.bundle --output=$O/mod/$n.hsaco; rm $O/mod/$n.bundle
+         llvm-objdump -d $O/mod/$n.hsaco > $O/mod/$n.isa

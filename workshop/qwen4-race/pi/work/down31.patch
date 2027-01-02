@@ -1,0 +1,56 @@
+--- a/ops/kernels/q4/vj_q4_moe_grp.hip
++++ b/ops/kernels/q4/vj_q4_moe_grp.hip
+@@ -627,7 +627,7 @@
+             }
+         } else {
+             // Routed experts (Q4/Q5K/Q6K): issue 2 rows back-to-back per pair before first wait;
+-            // dot row A then row B so row A's VGPRs die early (<=40 VGPR 6-wave occupancy!).
++            // both rows use the same quantized activation and task metadata.
+ #pragma unroll 1
+             for (uint32_t pair = 0u; pair < 2u; ++pair) {
+                 uint4 wa0{}, wa1{}, wb0{}, wb1{};
+@@ -636,37 +636,26 @@
+                 load_pass(pair * 2u + 1u, wb0, wb1, whb0, whb1, dmb);
+                 Q4_SCHED_BARRIER();
+                 const uint32_t ra = row0 + (pair * 2u) * rows_per_pass;
+-                if (ra < kD) {
+-#pragma unroll 1
+-                    for (uint32_t t = 0u; t < cnt; ++t) {
+-                        float pa = 0.0f;
+-                        if (g < nb) {
+-                            const uint4 x0 = s_hq[t * 32u + (g << 1)];
+-                            const uint4 x1 = s_hq[t * 32u + ((g << 1) | 1u)];
+-                            pa = dot32_any<F>(wa0, wa1, wha0, wha1, dma, x0, x1, s_hd[t * 16u + g], s_hs[t * 16u + g]);
+-                        }
+-                        const float va = narrow ? vjred::sum8_dpp(pa) : sum16_dpp(pa);
+-                        if (g == 0u) {
+-                            const uint32_t mt = Q4_UNIFORM((m_pack >> (t << 3)) & 0xFFu);
+-                            const uint32_t slt = Q4_UNIFORM((s_pack >> (t << 3)) & 0xFFu);
+-                            slot_out[(uint64_t(mt) * 9u + slt) * kD + ra] = va;
+-                        }
+-                    }
+-                }
++                // kD divides evenly into both 64- and 128-row groups.
++                static_assert(kD % 128u == 0u);
+                 const uint32_t rb = ra + rows_per_pass;
+                 if (rb < kD) {
+ #pragma unroll 1
+                     for (uint32_t t = 0u; t < cnt; ++t) {
+-                        float pb = 0.0f;
++                        float pa = 0.0f, pb = 0.0f;
+                         if (g < nb) {
+                             const uint4 x0 = s_hq[t * 32u + (g << 1)];
+                             const uint4 x1 = s_hq[t * 32u + ((g << 1) | 1u)];
++                            pa = dot32_any<F>(wa0, wa1, wha0, wha1, dma, x0, x1, s_hd[t * 16u + g], s_hs[t * 16u + g]);
++                            Q4_SCHED_BARRIER();
+                             pb = dot32_any<F>(wb0, wb1, whb0, whb1, dmb, x0, x1, s_hd[t * 16u + g], s_hs[t * 16u + g]);
+                         }
++                        const float va = narrow ? vjred::sum8_dpp(pa) : sum16_dpp(pa);
+                         const float vb = narrow ? vjred::sum8_dpp(pb) : sum16_dpp(pb);
+                         if (g == 0u) {
+                             const uint32_t mt = Q4_UNIFORM((m_pack >> (t << 3)) & 0xFFu);
+                             const uint32_t slt = Q4_UNIFORM((s_pack >> (t << 3)) & 0xFFu);
++                            slot_out[(uint64_t(mt) * 9u + slt) * kD + ra] = va;
+                             slot_out[(uint64_t(mt) * 9u + slt) * kD + rb] = vb;
+                         }
+                     }

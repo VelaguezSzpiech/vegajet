@@ -9,7 +9,7 @@
 //   [+544..+575] pad (32 B to 64B alignment)
 // Per-tile sync counters padded to 64 B each (24 * 64 = 1536 B) to eliminate L2 atomic cache-line contention.
 #pragma once
-#include "ops/kernels/vj_hy41_gu_lut_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_gu_lut_abi.hpp"
 
 namespace vegajet::hy41 {
 

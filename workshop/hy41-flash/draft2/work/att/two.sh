@@ -1,0 +1,2 @@
+cd /srv/dev-bulk/builds/hy41/draft2/w4
+SIM_TL=/srv/dev-bulk/builds/hy41/draft2/att/tf timeout 400 python3 -B tools/hy41_core_val_sim.py /srv/dev-bulk/builds/hy41/draft2/eng9/mod/vj_hy41_lin.hsaco /srv/dev-bulk/builds/hy41/draft2/eng9/mod/vj_hy41_q8s_attn.hsaco /srv/dev-bulk/builds/hy41/draft2/att/mod/vj_hy41_lin.hsaco > /srv/dev/projects/hy41-flash/draft2/work/att/query2.log 2>&1; echo rc=$? >> /srv/dev/projects/hy41-flash/draft2/work/att/query2.log

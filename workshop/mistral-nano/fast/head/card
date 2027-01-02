@@ -1,0 +1,6 @@
+set -eu
+gpuq verify
+export VJ_ALLOW_GPU=1 LD_LIBRARY_PATH=/srv/dev/opt/therock-7.12/lib
+B=/srv/dev-bulk/builds/m5n/fast
+R=/srv/dev-bulk/builds/m5n/release
+exec "$B/head/cold" /srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4-MTP.gguf 54318558368 "$B/freq64.ids" "$R/work/diag/real10.bin"

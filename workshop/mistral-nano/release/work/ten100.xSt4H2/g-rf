@@ -1,0 +1,6 @@
+[autotune] Compiled 2 variants in 1.41s -> 2 gate survivors
+
+=== TOP SURVIVORS ===
+# 1 v000 VGPR=41 LDS= 2064 x4/w=0.00 us=None gbs=None sp=None par=None | {'M5N_GROUP': 4}
+# 2 v001 VGPR=41 LDS= 2064 x4/w=0.00 us=None gbs=None sp=None par=None | {'M5N_GROUP': 8}
+[autotune] Best saved to /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/rf1/best.hsaco

@@ -6,7 +6,7 @@
 //   --synth           (synthetic weights in exact real shapes; --dense-fmt q8|q4 --exp-fmt q8|q4)
 //   --gguf PATH       (native lossless unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_XL + optional --ple-gguf PATH)
 //   --chats N         (batched multi-chat decode, e.g. 1, 4, 8, 12, 16, 24)
-//   --prefill N       (prompt length, chunked at --chunk <= 32 per safety policy)
+//   --prefill N       (prompt length, chunked at --chunk, up to VJ_Q4_PREFILL_CHUNK)
 //   --verify-ref      (checks GPU output against CPU q4_ref.hpp on synthetic model)
 //   --profile         (per-kernel HSA dispatch timing breakdown)
 #include <algorithm>
@@ -69,7 +69,7 @@ struct CliOpts {
     uint32_t chats = 1;
     uint32_t tokens = 32;
     uint32_t prefill = 16;
-    uint32_t chunk = 16;
+    uint32_t chunk = prefill_chunk;
     uint32_t max_seq = 4096;
     bool verify_ref = false;
     bool verify_mtp = false;
@@ -148,8 +148,8 @@ static CliOpts parse_args(int argc, char** argv) {
         else if (a == "--no-ple") o.no_ple = true;
         else vjhsa::die("unknown arg: " + a);
     }
-    if (o.chunk == 0 || o.chunk > kMaxBatch)
-        vjhsa::die("--chunk must be 1..32 (safety rule: never >= 64 on MI50 card 45)");
+    if (o.chunk == 0 || o.chunk > prefill_chunk)
+        vjhsa::die("--chunk must be positive and within VJ_Q4_PREFILL_CHUNK (default 32)");
     if (o.adaptive < 0 || o.adaptive > int(kQ4MaxCheck) - 1) vjhsa::die("--adaptive must be 0..7: the check takes 8 rows");
     if (o.lookup < 0 || o.lookup > int(kQ4MaxCheck) - 1) vjhsa::die("--lookup must be 0..7: the check takes 8 rows");
     if (o.ranks != 1 && o.ranks != 3) vjhsa::die("--ranks must be 1 or 3");

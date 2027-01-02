@@ -1,0 +1,3 @@
+set -eu
+gpuq verify
+exec ./splaybench ../wavesplit/group_87392*bin

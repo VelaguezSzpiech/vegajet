@@ -1,0 +1,43 @@
+{
+ "claim": "Dense products of a 128-row batch as one even stream of tiles: every group gets the same number of 64 x 64 x 32 tiles, whatever the shape. Today 960 wave slots run 1056, 1440, 2112 or 2496 equal groups, so the last round is mostly empty; and router and kv_a are cut into 24 chunks. All products that read the same input (q_a, gate, kv_a; router, routed_down, shared gate and up) share one launch.",
+ "mechanism": "parallelize",
+ "baseline_us": 906.0,
+ "forecast_us": 575.0,
+ "inputs": [
+  {
+   "value": 906.0,
+   "label": "MEASURED",
+   "source": "pq/work/gaps128.log: Q8 and router, us per token over 42 layers, prefill/work/cards/v7-128-c0.log"
+  },
+  {
+   "value": 0.7,
+   "label": "DERIVED",
+   "source": "pq/work/sim_tail_effect.log: same kernel, 960 groups 217.6 us (floor 151.9, 0.70 of the FP32 peak), 1056 groups 379.1 us"
+  },
+  {
+   "value": 385.1,
+   "label": "DERIVED",
+   "source": "pq/work/gaps128.log: FP32 floor of the same products"
+  }
+ ],
+ "iron_rule": [
+  [
+   "prove",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--proposal",
+   "p.json"
+  ]
+ ],
+ "refuted_if": "on card 0 at 64 rows the dense products of one window layer plus one FFN layer save less than 250 us, or relL2 > 1e-6 against double",
+ "impact": {
+  "rows": 128,
+  "step_us_saved": 331.0,
+  "unit": "us per token, sum of kernels, without exchange"
+ },
+ "cpu_check": {
+  "none": "not built yet: this proof comes before the kernel; no card run may use it in this state"
+ }
+}

@@ -1,0 +1,1 @@
+Nov 09 17:00:17 workstation python3[2902]: !!! 17:00:17 TRIPPED: clock pin sclk=923 mclk=350 busy=99% for 5s -> killed [strata:235864]

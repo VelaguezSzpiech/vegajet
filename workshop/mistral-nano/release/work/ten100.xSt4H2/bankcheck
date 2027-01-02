@@ -1,0 +1,7 @@
+set -eu
+S=$(realpath ../../src)
+export TMPDIR="$PWD"
+python3 -B ringcheck.py
+sed -i 's|#include "safe_retain.inc"|#include "bank/tools/m5n/m5n_retained.inc"|' ringcheck.cpp
+bash checkring
+python3 -B "$S/tests/m5n_fast_emu/poll_check.py" ../n32bank/*.co | tail -2

@@ -1,0 +1,41 @@
+--- a/scripts/ornith-arm-strata.sh
++++ b/scripts/ornith-arm-strata.sh
+@@ -111,7 +111,7 @@
+   echo "[plan] arm=$ARM depth=$DEPTH engine=${SHIPPED:-0}:$BIN split=${SPLIT:-0}"
+   echo "[plan] args: --model $MODEL --expert-slots ${SLOTS:-0} --cpu-threads ${T:-12} --mtp ${MTP} --max-context ${CTX} ${EXTRA[*]:-}"
+   [[ ${SPLIT:-0} == 1 ]] && echo "[plan] split env: PACK=1 PACK_FILE=$PACK_FILE RAM_GB=$RAM_GB PROFILE=$PROFILE FRAC=$SPLIT_FRAC CACHE_MB=$SPLIT_CACHE_MB"
+-  echo "[plan] memory_limit=$MEMORY_LIMIT; instrumentation DTIME=${STRATA_Q36_DTIME-unset} PROFILE_OUT=${STRATA_Q36_PROFILE_OUT-unset} DECODE_ONLY=${STRATA_Q36_PROFILE_DECODE_ONLY-unset}"
++  echo "[plan] memory_limit=$MEMORY_LIMIT; instrumentation DTIME=${STRATA_Q36_DTIME-unset} PROFILE_OUT=${STRATA_Q36_PROFILE_OUT-unset} DECODE_ONLY=${STRATA_Q36_PROFILE_DECODE_ONLY-unset} PACK_STREAM=${STRATA_Q36_PACK_STREAM-unset} BORROW_STAGING=${STRATA_Q36_BORROW_STAGING-unset}"
+   echo "[plan] request: turns.json q2/q3, max_tokens $MAXTOK, temperature 0, top_k 1, seed 42, stream=true (TTFT + decode split)"
+   echo "[plan] acceptance for a split row: engine log line 'split: N RAM-tier experts pinned'"
+ }
+@@ -203,7 +203,7 @@
+ fi
+ 
+ # Presence enables these switches in this engine, even when the supplied string is "0".
+-for var in STRATA_Q36_DTIME STRATA_Q36_PROFILE_DECODE_ONLY; do
++for var in STRATA_Q36_DTIME STRATA_Q36_PROFILE_DECODE_ONLY STRATA_Q36_PACK_STREAM STRATA_Q36_BORROW_STAGING; do
+   if [[ -v $var ]]; then envs+=(-e "$var=${!var}"); fi
+ done
+ if [[ -n ${STRATA_Q36_PROFILE_OUT:-} ]]; then
+--- a/scripts/test_ornith_arm_strata.py
++++ b/scripts/test_ornith_arm_strata.py
+@@ -30,7 +30,8 @@
+                 max_context=65536, mtp=0, expert_slots=9, engine_bin='/bin/true')))
+             env = {**os.environ, 'ROOT': d, 'CONFIG_FILE': str(profile), 'CONFIG_ONLY': '1', 'T': '6',
+                    'STRATA_Q36_DTIME': '1', 'STRATA_Q36_PROFILE_DECODE_ONLY': '1',
+-                   'STRATA_Q36_PROFILE_OUT': str(root / 'counts.bin')}
++                   'STRATA_Q36_PROFILE_OUT': str(root / 'counts.bin'),
++                   'STRATA_Q36_PACK_STREAM': '0', 'STRATA_Q36_BORROW_STAGING': '1'}
+             result = subprocess.run(['bash', str(SCRIPT), 'unit', '60000'], env=env,
+                                     capture_output=True, text=True)
+             self.assertEqual(result.returncode, 0, result.stderr)
+@@ -44,6 +45,8 @@
+             self.assertEqual(settings['memory_limit'], '44g')
+             self.assertEqual(settings['container_env']['STRATA_Q36_DTIME'], '1')
+             self.assertEqual(settings['container_env']['STRATA_Q36_PROFILE_DECODE_ONLY'], '1')
++            self.assertEqual(settings['container_env']['STRATA_Q36_PACK_STREAM'], '0')
++            self.assertEqual(settings['container_env']['STRATA_Q36_BORROW_STAGING'], '1')
+             self.assertEqual(settings['container_env']['STRATA_Q36_PROFILE_OUT'], '/profile-out/counts.bin')
+             self.assertTrue(settings['instrumentation'])
+             self.assertIn(str(root) + ':/profile-out:rw', settings['extra_mounts'])

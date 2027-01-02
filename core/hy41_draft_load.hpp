@@ -4,7 +4,7 @@
 // vectors become FP32. kv_b_proj is cut per head into k_b TRANSPOSED [512 j][192 i] and
 // v_b [256 j][512], the form of the target's sparse kernels (hy41_attn_layout.hpp: k_b [nh*512][192], v_b [nv][512]).
 #pragma once
-#include "ops/kernels/vj_hy41_rows_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_rows_abi.hpp"
 #include "core/hy41_draft.hpp"
 
 #include <algorithm>

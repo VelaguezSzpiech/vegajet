@@ -1,0 +1,95 @@
+{
+  "prefix": 0,
+  "clients": 1,
+  "seconds": 1.392833398997027,
+  "metrics": [
+    {
+      "id": 95,
+      "prompt": 124,
+      "cached": 0,
+      "generated": 256,
+      "visible": 0,
+      "finish": "length",
+      "prefill_ms": 129.7,
+      "decode_ms": 1258.991,
+      "drafted": 233,
+      "accepted": 102,
+      "sent_ns": 56615043708325,
+      "done_ns": 56616434361461,
+      "lane": 1,
+      "lanes": 4,
+      "chunk": 32,
+      "k_hist": [
+        1,
+        74,
+        77,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "steps_by_rows": [
+        1,
+        74,
+        77,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "extra": [
+    {
+      "i": 0,
+      "id": "nano-95",
+      "elapsed": 1.3924128110011225,
+      "usage": {
+        "prompt_tokens": 124,
+        "completion_tokens": 256,
+        "total_tokens": 380,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "prefill_ms": 129.7,
+        "decode_ms": 1258.991,
+        "drafted": 233,
+        "accepted": 102
+      },
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "ok": false,
+      "found": []
+    }
+  ]
+}

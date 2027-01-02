@@ -1,0 +1,78 @@
+From 18b72bf75b0f99c04ace743595b0c4520b9898b9 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 15:14:19 +0100
+Subject: [PATCH 17/23] Trace consecutive prompt intervals without changing
+ heat checks or launches
+
+---
+ tools/hy41_prompt.cpp | 31 ++++++++++++++++++++++++++++---
+ 1 file changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/tools/hy41_prompt.cpp b/tools/hy41_prompt.cpp
+index 098c85e3..8313a3a3 100644
+--- a/tools/hy41_prompt.cpp
++++ b/tools/hy41_prompt.cpp
+@@ -65,7 +65,11 @@ struct Prompt::Impl {
+     struct Lists { std::vector<std::vector<pre::Launch>> of; std::vector<rp::WindowSeg> segs; uint32_t tag = 0, next = 0; std::string error; } lists[2];
+     [[noreturn]] void stop(const std::string& e) const { h.stop("prompt: " + e); std::abort(); }
+     void launch(uint32_t c, const char* name, uint32_t gx, uint32_t gy, uint32_t block, const void* ka, uint32_t bytes) const { const auto* k = h.dev->get_kernel(c, name); if (!k || !h.dev->enqueue_kernel(c, *k, gx * block, gy, 1, block, 1, 1, ka, bytes, true)) stop(std::string("launch refused: ") + name); }
+-    void go() const { for (uint32_t c = 0; c < kCards; ++c) if (!h.dev->submit_batch(c)) stop("submit"); for (uint32_t c = 0; c < kCards; ++c) if (!h.dev->wait_idle(c)) stop("card " + std::to_string(c) + " did not finish"); }
++    void go(Clock::time_point* submitted = nullptr) const {
++        for (uint32_t c = 0; c < kCards; ++c) if (!h.dev->submit_batch(c)) stop("submit");
++        if (submitted) *submitted = Clock::now();
++        for (uint32_t c = 0; c < kCards; ++c) if (!h.dev->wait_idle(c)) stop("card " + std::to_string(c) + " did not finish");
++    }
+     void up(uint32_t c, uint64_t va, const void* src, uint64_t n) const { if (!h.copies->into(c, va, 0, n)) stop(h.copies->error); if (!h.dev->upload_to_vram(c, va, src, n)) stop("upload"); }
+     void down(uint32_t c, void* dst, uint64_t va, uint64_t n) const { if (!h.copies->span(c, va, n)) stop(h.copies->error); if (!h.dev->download_from_vram(c, dst, va, n)) stop("read back"); }
+     void fill0(uint32_t c, uint64_t va, uint64_t bytes) const { if (!h.copies->span(c, va, bytes)) stop(h.copies->error); const CopyKA k{va, 0, bytes / 4u}; launch(c, "vj_hy41_pre_copy", uint32_t((k.words + 255u) / 256u), 1, 256, &k, sizeof k); }
+@@ -196,24 +200,45 @@ uint32_t Prompt::read(const std::vector<uint32_t>& tok, Times& t, uint32_t from,
+     const uint32_t s0 = first_batch & 1u; first.get(); if (!p.rows[s0].error.empty()) p.stop(p.rows[s0].error); const auto real = [&](uint32_t i) { return std::min(p.N, n - i * p.N); }; p.build(p.lists[s0], s0, from, real(first_batch), p.tag, batches > first_batch + 1u); struct Best { float v; uint32_t id; } best[kCards]{};
+     for (uint32_t c = 0; c < kCards; ++c) for (const auto& q : Impl::inputs(s0 ? p.b2[c] : p.b[c], p.rows[s0])) p.up(c, q.dst, q.src->data(), q.src->size() * 4u);
+     const auto wrapped = [&](uint32_t tag) { return tag > tag_most ? 2u - (tag & 1u) : tag; };
++    // Host-only intervals. Fence time includes execution on the cards, NOT three additive waits.
++    // Do not change segment boundaries, pacing, stamp selection or the order of the checks.
++    const bool intervals = std::getenv("HY41_PRE_INTERVALS") != nullptr;
++    auto edge = intervals ? Clock::now() : t1;
+     for (uint32_t i = first_batch; i < batches; ++i) {
++        double rows = 0, submit = 0, fence = 0, pace = 0;
+         const uint32_t s = i & 1u, o = s ^ 1u; const bool more = i + 1u < batches; const auto& x = p.lists[s]; if (!x.error.empty()) p.stop(x.error); if (x.tag != p.tag) p.stop("list of another batch"); if (vj_quiesce_requested()) p.stop("interrupted before position " + std::to_string(i * p.N));
+         std::future<void> ahead; if (more) ahead = std::async(std::launch::async, [&, i, o] { p.read_rows(p.rows[o], tok, (i + 1u) * p.N); if (!p.rows[o].error.empty()) return; uint64_t at = 0; for (const auto& q : Impl::inputs(p.b[0], p.rows[o])) { std::memcpy(static_cast<uint8_t*>(p.staged[o].host_ptr) + at, q.src->data(), q.src->size() * 4u); at += (q.src->size() * 4u + 255u) & ~255ull; } p.build(p.lists[o], o, (i + 1u) * p.N, real(i + 1u), wrapped(x.next), i + 2u < batches); });
+         static const char* const watch = std::getenv("HY41_PRE_STAMP"); const bool timed = (watch && ("," + std::string(watch) + ",").find("," + std::to_string(i) + ",") != std::string::npos) || (watch && !std::strcmp(watch, "last") && i + 2u == batches); const auto b0 = Clock::now();      // HY41_PRE_STAMP=30,40 or last (the last full one): these batches with the clock of the card behind every launch
++        auto start = b0;
+         for (const rp::WindowSeg& g : x.segs) {
+-            if (more && &g == &x.segs.back()) { const auto w0 = Clock::now(); ahead.get(); t.rows_wait_us += uint64_t(us(w0, Clock::now())); if (!p.rows[o].error.empty()) p.stop(p.rows[o].error);      // inputs of the next batch into the other set: nobody reads it before this window ends
++            if (more && &g == &x.segs.back()) { const auto w0 = Clock::now(); ahead.get(); rows = us(w0, Clock::now()); t.rows_wait_us += uint64_t(rows); if (!p.rows[o].error.empty()) p.stop(p.rows[o].error);      // inputs of the next batch into the other set: nobody reads it before this window ends
+                 for (uint32_t c = 0; c < kCards; ++c) { uint64_t at = 0; for (const auto& q : Impl::inputs(o ? p.b2[c] : p.b[c], p.rows[o])) { const uint64_t bytes = q.src->size() * 4u; if (!p.h.copies->into(c, q.dst, 0, bytes) || at + bytes > p.staged_bytes) p.stop("host inputs: " + p.h.copies->error); const CopyKA k{q.dst, p.staged[o].va + at, bytes / 4u}; p.launch(c, "vj_hy41_pre_copy", uint32_t((k.words + 255u) / 256u), 1, 256, &k, sizeof k); at += (bytes + 255u) & ~255ull; } } }
+             for (uint32_t c = 0; c < kCards; ++c) for (size_t j = g.begin[c]; j < g.end[c]; ++j) { const pre::Launch& q = x.of[c][j]; if (!p.h.order->launch(c, q.kernel.c_str(), q.ka, q.bytes, Order::file) || !p.h.order->may(Order::file)) p.stop(p.h.order->error.empty() ? "the weights are not in the order of the file" : p.h.order->error); p.launch(c, q.kernel.c_str(), q.gx, q.gy, q.block, q.ka, q.bytes); if (timed) p.stamp_in(c, uint32_t(j)); }
+-            p.go(); if (breathe && &g != &x.segs.back()) breathe(uint32_t(x.segs.size()));
++            Clock::time_point issued;
++            p.go(intervals ? &issued : nullptr);
++            const auto done = intervals ? Clock::now() : start;
++            if (breathe && &g != &x.segs.back()) breathe(uint32_t(x.segs.size()));
++            if (intervals) {
++                submit += us(start, issued); fence += us(issued, done);
++                start = Clock::now(); pace += us(done, start);
++            }
+         }
+         if (timed) for (uint32_t c = 0; c < kCards; ++c) {
+             std::vector<uint64_t> v(x.of[c].size()); p.down(c, v.data(), p.scratch[c], v.size() * 8u); std::map<std::string, std::pair<uint32_t, double>> sum;
+             for (size_t j = 1; j < v.size(); ++j) { auto& q = sum[(is_sparse(x.of[c][j].layer) ? "sparse " : "window ") + x.of[c][j].kernel + " " + x.of[c][j].what]; ++q.first, q.second += double(v[j] - v[j - 1]) / 25.0; }
+             std::printf("PRESTAMP batch %u card %u: %.1f ms from the first launch to the last, %.1f ms on the host\n", i, c, double(v.back() - v[0]) / 25e3, us(b0, Clock::now()) / 1e3); for (const auto& [k, q] : sum) std::printf("PRESTAMP batch %u card %u %9.1f us %4u x %s\n", i, c, q.second, q.first, k.c_str());
+         }
++        const auto logged = intervals ? Clock::now() : start;
+         p.tag = wrapped(x.next); if (p.tag != x.next && more) for (uint32_t c = 0; c < kCards; ++c) p.up(c, p.b[c].inbox, empty.data(), box_bytes(p.N));      // tags start again: idle cards, empty boxes
+         for (uint32_t c = 0; c < kCards; ++c) { uint32_t st = 1; p.down(c, &st, p.b[c].status, 4); if (st) p.stop("card " + std::to_string(c) + ": exchange timed out in batch " + std::to_string(i) + ", status " + std::to_string(st)); if (!more) { p.down(c, &best[c], p.b[c].best, 8); if (!std::isfinite(best[c].v)) p.stop("the best value is not finite"); } }
++        const auto checked = intervals ? Clock::now() : logged;
+         if (progress && !progress(std::min(n, (i + 1u) * p.N), us(t1, Clock::now()) / 1e3) && more) { p.rearrange(Order::decode, t.card_to_decode_us); return UINT32_MAX; }
++        if (intervals) {
++            const auto end = Clock::now();
++            std::fprintf(stderr, "PREINTERVAL batch=%u parts=%zu stamp=%d wall_us=%.2f setup_us=%.2f rows_us=%.2f submit_us=%.2f fence_us=%.2f breathe_us=%.2f log_us=%.2f status_us=%.2f progress_us=%.2f\n",
++                         i, x.segs.size(), int(timed), us(edge, end), us(edge, b0), rows, submit - rows, fence, pace, us(start, logged), us(logged, checked), us(checked, end));
++            edge = end;  // charge this print to the next setup
++        }
+     }
+     const uint32_t row = real(batches - 1u) - 1u; std::vector<float> group(32u * kDim), one(kDim), card0;      // cur: [group][column][32 rows]
+     for (uint32_t c = 0; c < kCards; ++c) { const pre::ModelBuffers& q = (batches - 1u) & 1u ? p.b2[c] : p.b[c]; p.down(c, group.data(), q.cur + uint64_t(row / 32u) * 32u * kDim * 4u, group.size() * 4u); for (uint32_t k = 0; k < kDim; ++k) one[k] = group[k * 32u + row % 32u]; if (!c) card0 = one; else if (std::memcmp(card0.data(), one.data(), one.size() * 4u)) p.stop("the cards hold different last hidden values"); p.up(c, p.step[c].cur, one.data(), one.size() * 4u); }
+-- 
+2.43.0
+

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Host side of vj_hy41_q8_row1.hip: splits the workgroups over the matrices of one launch and proves every address of every lane.
 #pragma once
-#include "ops/kernels/vj_hy41_q8_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8_abi.hpp"
 
 #include <algorithm>
 #include <initializer_list>

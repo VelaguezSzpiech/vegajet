@@ -1,0 +1,14 @@
+import statistics as st,sys,collections as c
+for f in sys.argv[1:]:
+ g=c.defaultdict(list)
+ for l in open(f+'.log'):
+  if l.startswith('CASE'):case=tuple(map(int,l.split()[1:]))
+  if not (l.startswith('PART V 20 ')and 'idle=' in l):continue
+  a=c.Counter()
+  for p in l.split()[4:]:
+    k,t=p.split('=');x=k.split('/')[0]
+    b='open' if x=='tile2d' or k.endswith(('/776','/1000')) else 'dense' if 'gemv' in x or x in ('direct','ep','merge64','wave64','norm64','pure5','vj_m5n_fmv') else 'up' if 'stage2' in x or k in ('routed/4400','routed/4200') else 'down' if 'down_mix' in x or 'routed' in x else 'plan' if x in ('pick','scatter','group8') else 'AR' if 'ar_mix' in x or 'up_lat' in x else 'other'
+    a[b]+=float(t)*.001
+  a['ms']=float(l.split()[3]);g[case].append(a)
+ for case,v in g.items():
+  print(f,case,len(v),' '.join(f'{k}={st.median(x[k] for x in v[1:]):.2f}' for k in ('ms','open','dense','up','down','plan','AR','other')))

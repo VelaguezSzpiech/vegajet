@@ -1,0 +1,28 @@
+commit dcc499d80355da7003efe8440dc04bfc2f886eba
+Author: VegaJet Coordinator <vegajet@local>
+Date:   Fri Dec 25 13:04:09 2026 +0100
+
+    VJ_VA_SLIDE=1: another start address per process (from ds41 b9811fad), off by default
+    
+    Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+    Claude-Session: <session-link>
+
+diff --git a/core/kfd_runtime.cpp b/core/kfd_runtime.cpp
+index 2832faea..414b9945 100644
+--- a/core/kfd_runtime.cpp
++++ b/core/kfd_runtime.cpp
+@@ -796,6 +796,14 @@ bool Device::prepare_compute(double vram_arena_gib, size_t host_pinned_mb, std::
+     }
+     va_cursor_ = align_up(std::max<uint64_t>(common_base, 0x0000001000000000ULL), 0x200000ULL);
+     va_limit_  = common_limit;
++    // VJ_VA_SLIDE=1 (from ds41 b9811fad): another start address in every process, in steps of 512 GB (one page-directory entry). All programs
++    // start at the same address otherwise; fresh processes faulted on a queue page that was mapped (25 Dec 2026), and a translation left over
++    // from the process before is the suspected, unproven cause. The low 39 bits, and with them all cache sets, stay the same.
++    if (const char* v = std::getenv("VJ_VA_SLIDE"); v && !std::strcmp(v, "1")) {
++        const uint64_t step = 1ull << 39, k = uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) / 1000 % 127 + 1;
++        if (va_cursor_ + k * step + (1ull << 38) < va_limit_) va_cursor_ += k * step;
++        std::fprintf(stderr, "[vegajet::kfd] address slide: start 0x%llx\n", (unsigned long long)va_cursor_);
++    }
+ 
+     if (vram_arena_gib > 31.0) vram_arena_gib = 31.0;
+     const uint64_t arena_bytes = align_up(static_cast<uint64_t>(vram_arena_gib * 1024.0 * 1024.0 * 1024.0), 0x200000ULL);

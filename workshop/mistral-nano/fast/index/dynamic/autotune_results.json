@@ -1,0 +1,258 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "IDX_SHARDS": 8,
+        "IDX_UNROLL": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v000.hsaco",
+      "compile_ms": 3446.3,
+      "vgpr": 24,
+      "lds": 0,
+      "text": 3124,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "IDX_SHARDS": 8,
+        "IDX_UNROLL": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v001.hsaco",
+      "compile_ms": 3132.7,
+      "vgpr": 24,
+      "lds": 0,
+      "text": 3780,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "IDX_SHARDS": 8,
+        "IDX_UNROLL": 16
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v002.hsaco",
+      "compile_ms": 2787.2,
+      "vgpr": 24,
+      "lds": 0,
+      "text": 5092,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "IDX_SHARDS": 16,
+        "IDX_UNROLL": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v003.hsaco",
+      "compile_ms": 3105.5,
+      "vgpr": 26,
+      "lds": 0,
+      "text": 3292,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v004",
+      "macros": {
+        "IDX_SHARDS": 16,
+        "IDX_UNROLL": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v004.hsaco",
+      "compile_ms": 3168.9,
+      "vgpr": 26,
+      "lds": 0,
+      "text": 3948,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v005",
+      "macros": {
+        "IDX_SHARDS": 16,
+        "IDX_UNROLL": 16
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v005.hsaco",
+      "compile_ms": 2880.6,
+      "vgpr": 26,
+      "lds": 0,
+      "text": 5260,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v006",
+      "macros": {
+        "IDX_SHARDS": 32,
+        "IDX_UNROLL": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v006.hsaco",
+      "compile_ms": 3287.4,
+      "vgpr": 30,
+      "lds": 0,
+      "text": 3644,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v007",
+      "macros": {
+        "IDX_SHARDS": 32,
+        "IDX_UNROLL": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v007.hsaco",
+      "compile_ms": 3641.6,
+      "vgpr": 30,
+      "lds": 0,
+      "text": 4300,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v008",
+      "macros": {
+        "IDX_SHARDS": 32,
+        "IDX_UNROLL": 16
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v008.hsaco",
+      "compile_ms": 4887.1,
+      "vgpr": 30,
+      "lds": 0,
+      "text": 5612,
+      "x4_per_wait": 0.0
+    }
+  ],
+  "survivors": [
+    {
+      "id": "v000",
+      "macros": {
+        "IDX_SHARDS": 8,
+        "IDX_UNROLL": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v000.hsaco",
+      "compile_ms": 3446.3,
+      "vgpr": 24,
+      "lds": 0,
+      "text": 3124,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "IDX_SHARDS": 8,
+        "IDX_UNROLL": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v001.hsaco",
+      "compile_ms": 3132.7,
+      "vgpr": 24,
+      "lds": 0,
+      "text": 3780,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "IDX_SHARDS": 8,
+        "IDX_UNROLL": 16
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v002.hsaco",
+      "compile_ms": 2787.2,
+      "vgpr": 24,
+      "lds": 0,
+      "text": 5092,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "IDX_SHARDS": 16,
+        "IDX_UNROLL": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v003.hsaco",
+      "compile_ms": 3105.5,
+      "vgpr": 26,
+      "lds": 0,
+      "text": 3292,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v004",
+      "macros": {
+        "IDX_SHARDS": 16,
+        "IDX_UNROLL": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v004.hsaco",
+      "compile_ms": 3168.9,
+      "vgpr": 26,
+      "lds": 0,
+      "text": 3948,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v005",
+      "macros": {
+        "IDX_SHARDS": 16,
+        "IDX_UNROLL": 16
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v005.hsaco",
+      "compile_ms": 2880.6,
+      "vgpr": 26,
+      "lds": 0,
+      "text": 5260,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v006",
+      "macros": {
+        "IDX_SHARDS": 32,
+        "IDX_UNROLL": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v006.hsaco",
+      "compile_ms": 3287.4,
+      "vgpr": 30,
+      "lds": 0,
+      "text": 3644,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v007",
+      "macros": {
+        "IDX_SHARDS": 32,
+        "IDX_UNROLL": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v007.hsaco",
+      "compile_ms": 3641.6,
+      "vgpr": 30,
+      "lds": 0,
+      "text": 4300,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v008",
+      "macros": {
+        "IDX_SHARDS": 32,
+        "IDX_UNROLL": 16
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/dynamic/v008.hsaco",
+      "compile_ms": 4887.1,
+      "vgpr": 30,
+      "lds": 0,
+      "text": 5612,
+      "x4_per_wait": 0.0
+    }
+  ]
+}

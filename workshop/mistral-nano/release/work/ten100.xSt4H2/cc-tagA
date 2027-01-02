@@ -1,0 +1,100 @@
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:1673:18: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<vegajet::m5n::FmvKA>' requested here
+ 1673 |         lv.at(0, kernel(s, bf16 ? s.k.fmv_bf16 : s.k.fmv, vm::FmvKA{w, x, y, rows}, (rows + 3) / 4, M));
+      |                  ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:1678:18: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::LayerNormArgs>' requested here
+ 1678 |         L_.at(1, kernel(s, s.k.layernorm, mk::LayerNormArgs{s.ikf, b.kn_w, b.kn_b, s.ikn, mk::kIdxDim, 1e-6f}, M));
+      |                  ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:1679:18: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::KvAppendArgs>' requested here
+ 1679 |         L_.at(1, kernel(s, s.k.kv_append, mk::KvAppendArgs{s.kf, s.vf, b.kv, pos}, 4, M, 1, 64));
+      |                  ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:1681:18: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::IdxPrepArgs>' requested here
+ 1681 |         L_.at(2, kernel(s, s.k.idx_prep, mk::IdxPrepArgs{s.ikn, s.iqf, s.wp, b.ikey, s.iqrow, s.iw, pos}, M));
+      |                  ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:1694:18: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::AttnQArgs>' requested here
+ 1694 |         L_.at(1, kernel(s, s.k.attn_q, mk::AttnQArgs{s.q_att, s.qrow}, 2, M * nh, 1, 64));
+      |                  ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:1698:25: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::IdxScoreArgs>' requested here
+ 1698 |             L_.at(lv++, kernel(s, s.k.idx_score, mk::IdxScoreArgs{b.ikey, s.iqrow, s.iw, s.score, pos, ctx_rows}, M,
+      |                         ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:1700:25: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::IdxSelectArgs>' requested here
+ 1700 |             L_.at(lv++, kernel(s, s.k.idx_select, mk::IdxSelectArgs{s.score, s.sel, pos, ctx_rows, topk}, M));
+      |                         ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:1702:21: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::AttnChunkArgs>' requested here
+ 1702 |         L_.at(lv++, kernel(s, s.k.attn_chunk,
+      |                     ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:1704:21: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::AttnMergeArgs>' requested here
+ 1704 |         L_.at(lv++, kernel(s, s.k.attn_merge, mk::AttnMergeArgs{s.apart, s.astat, s.o_att, pos, nh, nchunk, topk}, nh, M));
+      |                     ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:2136:26: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<vegajet::m5n::GdpKA>' requested here
+ 2136 |                 lv.at(1, kernel(s, s.k.gdp, a, nh, 4));
+      |                          ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:2153:22: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::RouterArgs>' requested here
+ 2153 |             lv.at(1, kernel(s, s.k.router, ra, M, 1, 1, 64));
+      |                      ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:2154:22: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::QuantArgs>' requested here
+ 2154 |             lv.at(1, kernel(s, s.k.quant, mk::QuantArgs{s.z, s.zq, s.zs, vm::kLatentDim, 0, 1}, vm::kLatentDim / 64,
+      |                      ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:2157:36: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::PlanArgs>' requested here
+ 2157 |             if (M > 1) lv.at(at++, kernel(s, s.k.plan, mk::PlanArgs{s.ids, s.items, s.tokref, s.nitems, M}, 1));
+      |                                    ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:2158:25: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::UpArgs>' requested here
+ 2158 |             lv.at(at++, kernel(s, s.k.up,
+      |                         ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:2161:25: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::DownArgs>' requested here
+ 2161 |             lv.at(at++, kernel(s, s.k.down,
+      |                         ^
+radar.cpp:1662:17: warning: lambda capture 'this' is not used [-Wunused-lambda-capture]
+ 1662 |         return [this, &s, &k, args, gx, gy, gz, block](bool bar) { s.q.dispatch(k, args, bar, gx, gy, gz, block); };
+      |                 ^
+radar.cpp:2166:23: note: in instantiation of function template specialization '(anonymous namespace)::Engine::kernel<m5n::ReduceArgs>' requested here
+ 2166 |             lv.at(at, kernel(s, s.k.reduce, mk::ReduceArgs{s.mpart, s.tokref, s.rw, s.u + size_t(M) * D, kChunk},
+      |                       ^
+radar.cpp:368:20: warning: unused variable 'kItemCap' [-Wunused-const-variable]
+  368 | constexpr uint32_t kItemCap = 10, kChunk = 4, kMaxHs = 1408;
+      |                    ^~~~~~~~
+17 warnings generated.

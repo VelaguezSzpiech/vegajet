@@ -1,0 +1,33 @@
+{
+  "command": [
+    "$HOME/src/llama.cpp/build/bin/llama-bench",
+    "-m",
+    "$HOME/local-ai/models/d-drive/Ornith-1.5-35B-A3B-Abliterated-TIEL_Calibrated-MTPv2-21G-ICE.gguf",
+    "-dev",
+    "Vulkan1",
+    "-ngl",
+    "99",
+    "-p",
+    "8192",
+    "-n",
+    "1024",
+    "-r",
+    "8"
+  ],
+  "elapsed_s": 188.2,
+  "returncode": 0,
+  "outcome": "completed",
+  "samples": 188,
+  "peak_edge_c": 65.0,
+  "peak_junction_c": 81.0,
+  "peak_hbm_c": 70.0,
+  "peak_power_w": 210.0,
+  "fan_rpm_range": [
+    2191,
+    2205
+  ],
+  "fan_modes": [
+    0
+  ],
+  "evidence_prefix": "$HOME/local-ai/results/thermal-fullspeed-20261108-112445"
+}

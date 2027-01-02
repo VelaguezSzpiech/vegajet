@@ -6,8 +6,8 @@
 // sums over fn: one chain; a x b over three planes: fma(2, fma(0, 1 * 1))). tools/hy41_en3_pair.py compares the bits.
 // Groups 0..7: two waves of 64 columns, everything of a column in one lane. Groups 8..15 only send this card's partial. Not for the emulator.
 #define VJ_HY_EN2_HELPERS
-#include "ops/kernels/vj_hy41_engram2.hip"
-#include "ops/kernels/vj_hy41_core_tile.hiph"
+#include "ops/kernels/hy41/vj_hy41_engram2.hip"
+#include "ops/kernels/hy41/vj_hy41_core_tile.hiph"
 #define ALL _Pragma("unroll")
 #ifdef VJ_HY_EN3_ROWS                       // vj_hy41_engram3_rows.hip: the same body for row blockIdx.y of several
 #include "core/hy41_engram3_rows_abi.hpp"

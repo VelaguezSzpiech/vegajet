@@ -18,7 +18,11 @@
 namespace vegajet::vmengine {
 namespace {
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "%d: %s: %s\n", __LINE__, #x, why.c_str()); return 1; } } while (0)
-struct Body { uint64_t x, pre, y, ring; uint32_t pos, pad; };
+// Use the supported scalar HC-pre transport layout: x, premix, output, two u32s.
+// This CPU oracle deliberately interprets the last scalar as position; it is not an HC math test.
+// Position is a normal patch and the fixture's ring belongs to the submitting rank, not a row VA.
+struct Body { uint64_t x, pre, y; uint32_t n, pos; };
+static_assert(sizeof(Body) == 32 && offsetof(Body, pos) == 28);
 struct Cache {
     uint32_t kv[3]{}, history[256]{};
 };
@@ -57,7 +61,7 @@ struct Cpu : MockBackend {
     // Models the live VJ_DS41_VERIFY_SHADOW finding: the plan's scalar TargetSeed program and the batched verify
     // kernels can produce different argmaxes from identical state (different reduction schedules).
     bool corrupt_scalar_only = false;
-    bool execute(uint64_t ko, const uint8_t* bytes) {
+    bool execute(uint32_t rank, uint64_t ko, const uint8_t* bytes) {
         if (ko == 1) {
             Body a; std::memcpy(&a, bytes, sizeof a);
             auto* x = reinterpret_cast<const float*>(a.x);
@@ -67,7 +71,7 @@ struct Cpu : MockBackend {
             for (unsigned j = 0; j < 32; ++j) y[(j + a.pos) % 32] = x[j];
             // Synthetic Engram bigram table: a gated one-hot residual whose
             // winner depends on the preceding token, not just row position.
-            auto& cache = *reinterpret_cast<Cache*>(a.ring);
+            auto& cache = buffers.at(rank).cache;
             unsigned tok = 0;
             while (tok < 32 && !x[tok]) ++tok;
             if (tok == 32 || !a.pos || a.pos >= 256) return false;
@@ -90,15 +94,15 @@ struct Cpu : MockBackend {
         } else return false; // includes any redundant generic argmax
         return true;
     }
-    bool submit_token(uint32_t, const std::vector<kfd::TokenLaunch>& ls, const std::vector<uint8_t>&, std::string*) override {
+    bool submit_token(uint32_t rank, const std::vector<kfd::TokenLaunch>& ls, const std::vector<uint8_t>&, std::string*) override {
         ++steps;
         const bool saved = corrupt;
         corrupt |= corrupt_scalar_only;
-        for (const auto& l : ls) if (!execute(l.kernel_object, l.direct_kernarg)) { corrupt = saved; return false; }
+        for (const auto& l : ls) if (!execute(rank, l.kernel_object, l.direct_kernarg)) { corrupt = saved; return false; }
         corrupt = saved;
         return true;
     }
-    bool submit_batch_dispatches(uint32_t, const std::vector<BatchDispatch>& ds, std::string*) override {
+    bool submit_batch_dispatches(uint32_t rank, const std::vector<BatchDispatch>& ds, std::string*) override {
         if (!ds.empty() && std::all_of(ds.begin(), ds.end(), [](const auto& d) { return d.kernel_object == 3; })) {
             if (reject_undo) return false;
             ++undo_submitted;
@@ -107,7 +111,7 @@ struct Cpu : MockBackend {
             if (d.kernel_object == 2) ++batches;
             const bool saved = corrupt;
             corrupt |= corrupt_batch_only;
-            if (!execute(d.kernel_object, d.kernarg)) return false;
+            if (!execute(rank, d.kernel_object, d.kernarg)) return false;
             corrupt = saved;
         }
         return true;
@@ -153,7 +157,7 @@ struct Ds41PrefillSafetyTest {
             s.ds41_undo[0] = {uintptr_t(mem.cache.kv), uintptr_t(mem.undo), 3, 4};
             // Interior pointer like the second main-hidden tap, also an unrelated
             // lifetime's exact base. It must use the containing row's 384-byte stride.
-            Body b{s.x_va, s.premix0_va, uintptr_t(values + 68), uintptr_t(&mem.cache), 0, 0};
+            Body b{s.x_va, s.premix0_va, uintptr_t(values + 68), 1, 0};
             // An unrelated lifetime begins at the interior pointer's scalar address.
             // Only the launch's own span may select the 384-byte row stride.
             s.ds41_verify_layout.bytes_per_token = sizeof values;
@@ -192,7 +196,7 @@ struct Ds41PrefillSafetyTest {
                 tl.direct_kernarg = args.data();
                 tl.direct_bytes = sizeof a;
             };
-            add(b, vmplan::Kernel::Ds41Aux, "test_body", 0);
+            add(b, vmplan::Kernel::Ds41Aux, vmds41::kTagHcPre, 0);
             add(h, vmplan::Kernel::Ds41Head, vmds41::kTagHead, -1);
             s.pos_patches.push_back({0, offsetof(Body, pos), 0, 1});
             s.kernarg_host.resize(2 * kKernargBytes);

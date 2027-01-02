@@ -1,0 +1,15 @@
+{
+ "claim": "Real engine: cached per-step patched launch lists and table-row prefetch remove host recording and table reads from the critical path",
+ "baseline_us": 1926.0,
+ "forecast_us": 170.0,
+ "inputs": [
+  {"value": 1024, "label": "MEASURED", "source": "core/work/cards/first5.log recording median, arm ffn+dense old engine"},
+  {"value": 902, "label": "MEASURED", "source": "core/work/cards/first5.log table rows median"},
+  {"value": 1208000, "label": "MEASURED", "source": "core/work/real-dense-cpu.log launch cache patch vs fresh list, 0 differ"}
+ ],
+ "iron_rule": [["what-if", "--hw", "3x_mi50_gfx906", "--model", "hy41_iq3s_tp3", "--workload", "decode_short", "--delta-ms", "-1.5", "--accepted", "4.8", "--target-tok-s", "100"]],
+ "impact": {"rows": 1, "parts": [{"op": "rest", "layers": 42, "delta_us": 36.0}], "step_us_saved": 1512.0},
+ "refuted_if": "New engine output is not byte-equal to first5 dump on the real model, or median recording+rows does not fall by at least 1000 us",
+ "checks": {"correct": "tests/test_hy41_launch_cache.cpp: 1,403,600 launches equal to fresh StepBuilder/fused_arm lists in short and scan regions; card dump equality against first5", "addresses": "same launch bytes equal fresh lists (exchange pointers parity patched); tests/test_hy41_arm_real.cpp real loader plan bounds"},
+ "cpu_check": {"log": "core/work/real-dense-cpu.log"}
+}

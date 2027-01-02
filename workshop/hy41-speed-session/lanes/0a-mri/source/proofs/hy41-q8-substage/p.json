@@ -1,0 +1,30 @@
+{
+  "id": "hy41-q8-substage",
+  "changes": [
+    {
+      "op": "q_a",
+      "format": "Q8_0",
+      "before_us": 6.800,
+      "after_us": 4.798,
+      "before": {"label": "MEASURED", "source": "real16speed beside.tsv q_a+kv_a(+index_k) slowest card step 456.16 us/step = 10.86 us/layer; q_a share 1024/1600 window, 1024/1728 sparse = 6.80 us/layer"},
+      "after": {"label": "DERIVED", "source": "irongate/sim sub_sim_final.log: vj_hy41_q8s_in4 12.33/12.39 -> vj_hy41_q8s_in_sub8 9.03/9.48 us (saves 3.30 window / 2.91 sparse per launch); q_a byte share gives 2.002 us/layer x42"}
+    },
+    {
+      "op": "kv_a",
+      "format": "Q8_0",
+      "before_us": 3.825,
+      "after_us": 2.700,
+      "before": {"label": "MEASURED", "source": "same beside.tsv step; kv_a share 576/1600 window, 576/1728 sparse = 3.825 us/layer"},
+      "after": {"label": "DERIVED", "source": "same sim savings 3.30/2.91 us per launch; kv_a share gives 1.125 us/layer x42"}
+    },
+    {
+      "op": "idx_k",
+      "format": "Q8_0",
+      "before_us": 0.826,
+      "after_us": 0.610,
+      "before": {"label": "MEASURED", "source": "same beside.tsv sparse step; index_k share 128/1728 = 0.826 us per sparse layer (12 layers)"},
+      "after": {"label": "DERIVED", "source": "same sim saving 2.91 us per sparse launch; idx_k share gives 0.216 us/layer x12"}
+    }
+  ],
+  "refuted_if": "Card alternating in4 vs in_sub8 median saves under 80 us/step over window 30 and sparse 12 launches, or any Stage A output exceeds relL2 1e-6 vs double."
+}

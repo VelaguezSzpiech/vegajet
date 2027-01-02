@@ -1,0 +1,14 @@
+    // Independent stock scalar: row-major unpacked weights, 32 signed products,
+    // split-local ascending FMA, then explicit non-adjacent binary tree.
+    float ref(const int8_t* row, unsigned n, unsigned s) const {
+        n%=N; float a[8]={};
+        for (unsigned u=0;u<B;++u) {
+            int dot=0;
+            for (unsigned j=0;j<32;++j) dot+=int(row[32*u+j])*int(q[n*K+32*u+j]);
+            float dx; std::memcpy(&dx,row+K+4*u,4);
+            float& v=a[u/(B/s)]; v=std::fma(float(dot),fp16(d[n*B+u])*dx,v);
+        }
+        if (s==8) for (int j=0;j<4;++j) a[j]+=a[j+4];
+        return (a[0]+a[2])+(a[1]+a[3]);
+    }
+B=96, K=3072, stride X=3456. n%=N belongs only to the fixture with duplicated rows, production N varies. FastSeg: xq=[M][3456] signed bytes with 96 inline FP32 scales. WQ=[N/32][96][2][32][16] packed signed codes. WD=[N/32][96][32] packed binary16 weight scale. Output y[t*y_stride+n]. Every segment has N multiple of 64. No y store outside segment. S=4 or 8, no reassociation. First stage of reduction pairs a[0]+a[2], a[1]+a[3] for 4 splits. Retain the FMA and operation order. A workgroup covers 64 output channels with S waves. Real target N6912/S4 or N6144/S8. Existing API. All weights and scales read ONCE per step. No activation LDS. Leave static LDS at zero. Dynamic LDS at most M*S*64 FP32.

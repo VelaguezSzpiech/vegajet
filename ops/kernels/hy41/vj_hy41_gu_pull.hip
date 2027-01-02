@@ -7,8 +7,8 @@
 #define VJ_HY_EXP_ROLE hy41_gu_pull_dec
 #undef VJ_HY_DOWN
 #define VJ_HY_DOWN 0
-#include "ops/kernels/vj_hy41_exp_row1.hip"
-#include "ops/kernels/vj_hy41_down_sets_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_exp_row1.hip"
+#include "ops/kernels/hy41/vj_hy41_down_sets_abi.hpp"
 
 namespace hy41_gu_pull {
 using namespace vegajet::hy41;

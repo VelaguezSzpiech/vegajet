@@ -1,0 +1,44 @@
+{
+  "schema_version": "2.0",
+  "id": "m5n_mxfp4_routed_expert_stream_m1",
+  "title": "NemoChonk-Nano native UE8M0 MXFP4 routed-expert LUT-perm + v_dot4 kernel (28 layers, top-10, 1376/4096 even)",
+  "description": "Lossless E2M1 nibble-to-int8 v_perm_b32 unpack + v_dot4_i32_i8 with native 1-byte UE8M0 scales (4.25 bpw, avoiding +5.88% FP16-scale overhead). <=48 VGPR (5 waves/SIMD, eta_occ=0.92), <=16 KiB L1I.",
+  "workload": "raw_m1",
+  "scope": "step",
+  "expected_step_ms_delta": -0.45,
+  "expected_accepted": 1,
+  "expected_dispatch_delta": 0,
+  "claims": {
+    "min_speedup": 1.02,
+    "max_dispatch_delta": 0
+  },
+  "kernels": [
+    {
+      "name": "vj_m5n_moe_mxfp4_ue8m0_stream",
+      "abi": {
+        "kernarg_bytes": 256,
+        "hidden_block_count_x_offset": 96
+      },
+      "dispatches": 28,
+      "grid": 240,
+      "active_wgs": 240,
+      "block_size": 256,
+      "vgpr": 46,
+      "sgpr": 56,
+      "lds_bytes": 8192,
+      "dynamic_lds_bytes": 0,
+      "text_bytes": 12288,
+      "vgpr_spill_count": 0,
+      "sgpr_spill_count": 0,
+      "private_segment_fixed_size": 0,
+      "uses_dynamic_stack": false,
+      "hbm_bytes": 314388480,
+      "ops_dp4a": 1183580160,
+      "flops_fp16": 0,
+      "flops_fp32": 0,
+      "bar0_bytes": 43008,
+      "bar0_syncs": 0,
+      "delta_ms": -0.45
+    }
+  ]
+}

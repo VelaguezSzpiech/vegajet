@@ -1,0 +1,111 @@
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -41,6 +41,7 @@
+ #error The optional raw batch requires the merged prompt host.
+ #endif
+ #include "tools/hy41_determinism.hpp"
++#include "tools/hy41/slots/bounded.hpp"
+ #include "core/kfd_device.hpp"
+ #include "core/quiesce.hpp"
+ #include "tools/hy41_golden.hpp"
+@@ -108,8 +109,10 @@
+     for (int i = 1; i < argc; ++i) {
+         const std::string a = argv[i];
+         const auto next = [&] { if (++i >= argc) die(a + " needs a value"); return std::string(argv[i]); };
++        if (raw_width && a == "--arena") die("independent raw forbids overriding the arena");
+         if (a == "--independent-raw") {
+             if (i != 1) die("--independent-raw must be the first option");
++            std::setvbuf(stdout, nullptr, _IOLBF, 0);
+             try { raw_width = slots::raw_width(next()); }
+             catch (const std::exception& e) { die(e.what()); }
+         }
+@@ -305,6 +308,9 @@
+             arms[0].k < raw_width || !arms[0].spec || !arms[0].draft8 || arms[0].mri ||
+             arms[0].dmri || arms[0].on.split_q || arms[0].kgate || arms[0].apart)
+             die("independent raw requires one native Q8 draft-resident row arm and plain cases");
++        if (!slots::bounded_admission(raw_width, context, cache_form, check_bounds, cases) ||
++            !router_bf16 || arena != 0 || prompt_way != 31 || prompt_rows != 128 || prompt_limit != 512)
++            die("two raw slots require the reviewed Q8 262144 context, padding reset and detailed trace");
+         try { raw_batch = std::make_unique<slots::RawBatch>(raw_width, context, cache_form, cases); }
+         catch (const std::exception& e) { die(e.what()); }
+         std::printf("PRIVATE_MODE slots=%u replicated=1 draft_loaded=1 speculation=0 serving=0\n", raw_width);
+@@ -391,6 +397,38 @@
+     }
+     // VJ_VRAM_KERNARG=1 in the environment puts the kernel arguments into card memory: 0.7 to 1.9 us less per launch (MEASURED by lane q8 on one card).
+     // It becomes the default here once lane synth has shown equal results for a whole step.
++    const auto plan_room = [&](uint64_t capacity) {
++        if (!any_draft) die("the merged program runs only with the draft model: arms without one are blocked (12-26)"); const uint32_t set = any_draft8 ? any_draft16 ? 2u : 1u : 0u; if (!any_draft && row_sets > 1u) die("the room of the merged program is not counted for arms with @k and without a draft model"); if (any_draft && !any_draft8) die("the room of the merged program is not counted for arms with the draft model as BF16 only");
++#ifdef HY41_PROMPT_PLANTS      // ROOM_COUNT=1: read off the numbers for the table, the check after loading is left out
++        prompt_count = std::getenv("ROOM_COUNT") != nullptr;
++#endif
++        if (!kRoomDecode[set][0] && !prompt_count) die("the room of this set of arms is not counted");
++        Room room(capacity); std::vector<uint64_t> bytes(kCards), at{1ull << 40, 2ull << 40, 3ull << 40}; std::vector<CardWeights> none; ExpertPack as; as.want = [](uint32_t) { return true; }; as.gu = [](uint8_t*, const uint8_t*, const uint8_t*, uint32_t) {}; as.pair = [](uint8_t*, const uint8_t*, const uint8_t*, uint32_t, uint32_t) {}; as.down = [](uint8_t*, const uint8_t*, uint32_t) {};
++        if (!loader.plan([&](uint32_t c, uint64_t n, const std::string&) { const uint64_t v = at[c]; n = (((n + 3u) & ~3ull) + 255u) & ~255ull; at[c] += n, bytes[c] += n; return v; }, none, {0, 1, 2}, layers, kJoinShared | kJoinUpDown | kRouterBf16, kWhole, &as)) die("room: " + loader.error);
++        for (uint32_t c = 0; c < kCards; ++c) prompt_weight_bytes[c] = bytes[c], room.add(c, "weights", bytes[c]), room.add(c, "decode engine and draft model", kRoomDecode[set][c]);
++        if (far_ctx) {      // what a longer context takes behind the weights, beyond the counted 2048: the same allocations against a counter
++            uint64_t n = 0; const Alloc count = [&](const char*, uint64_t bytes) { n += (bytes + 255u) & ~255ull; return uint64_t(1) << 40; };
++            RowAlloc rows_far(count, row_sets), rows_near(count, row_sets);
++            const auto get_far = [&](const char* w, uint64_t bytes) { return rows_far(w, bytes); }; const auto get_near = [&](const char* w, uint64_t bytes) { return rows_near(w, bytes); };
++            alloc_step(get_near, kTopPositions, layers, false, false); const uint64_t base = n; n = 0; alloc_step(get_far, context, layers, false, true); far::alloc(get_far, context, cache_form, layers);
++            for (uint32_t c = 0; c < kCards; ++c) room.add(c, "packed cache and selected pools", n - base);
++        }
++        if (raw_batch) raw_batch->charge(room);
++        Prompt::plan(room, prompt_way, context, prompt_rows, cache_form); room.print(); if (!room.check()) die(room.error); prompt_room = std::make_unique<Room>(room);
++    };
++    // Same 2 MiB alignment as Device::prepare_compute. Reject the complete
++    // loader, decode, prefill and private KV plan before KFD setup.
++    uint64_t raw_capacity = 0;
++    if (raw_batch) {
++        if (!(arena > 0 && arena <= 30.05)) die("private arena range");
++        raw_capacity = (uint64_t(arena * double(kGiB)) + 0x1fffffu) & ~0x1fffffull;
++        plan_room(raw_capacity);
++        for (uint32_t c = 0; c < kCards; ++c)
++            if (!prompt_room->taken(c, slots::expected_taken(c))) die(prompt_room->error);
++        std::printf("BOUNDED_ROOM slots=2 context=262144 bytes=%llu reserve=%llu\n",
++                    (unsigned long long)raw_capacity, (unsigned long long)kRoomReserve);
++        std::fflush(stdout);
++    }
+     kfd::Device dev;
+     std::string err;
+     // Crash rule 10: code, pinned inputs and exchange buffers first, then the queues. After activation only places inside the card's arena are handed out.
+@@ -433,25 +471,10 @@
+ #ifdef HY41_WITH_PROMPT
+     WeightOrder* const prompt_order = new WeightOrder; UploadGuard* const prompt_copies = new UploadGuard(kCards); std::vector<std::vector<Prompt::Region>> prompt_weights(kCards); Prompt prompt;      // live as long as the program
+     std::function<void(uint32_t, uint64_t, uint64_t, const char*)> prompt_known; std::function<uint64_t(uint32_t, const char*, uint64_t)> prompt_get;
+-    {   // room, added up before the first weight
+-        if (!any_draft) die("the merged program runs only with the draft model: arms without one are blocked (12-26)"); const uint32_t set = any_draft8 ? any_draft16 ? 2u : 1u : 0u; if (!any_draft && row_sets > 1u) die("the room of the merged program is not counted for arms with @k and without a draft model"); if (any_draft && !any_draft8) die("the room of the merged program is not counted for arms with the draft model as BF16 only");
+-#ifdef HY41_PROMPT_PLANTS      // ROOM_COUNT=1: read off the numbers for the table, the check after loading is left out
+-        prompt_count = std::getenv("ROOM_COUNT") != nullptr;
+-#endif
+-        if (!kRoomDecode[set][0] && !prompt_count) die("the room of this set of arms is not counted");
+-        Room room(uint64_t(dev.vram_arena(0).capacity())); std::vector<uint64_t> bytes(kCards), at{1ull << 40, 2ull << 40, 3ull << 40}; std::vector<CardWeights> none; ExpertPack as; as.want = [](uint32_t) { return true; }; as.gu = [](uint8_t*, const uint8_t*, const uint8_t*, uint32_t) {}; as.pair = [](uint8_t*, const uint8_t*, const uint8_t*, uint32_t, uint32_t) {}; as.down = [](uint8_t*, const uint8_t*, uint32_t) {};
+-        if (!loader.plan([&](uint32_t c, uint64_t n, const std::string&) { const uint64_t v = at[c]; n = (((n + 3u) & ~3ull) + 255u) & ~255ull; at[c] += n, bytes[c] += n; return v; }, none, {0, 1, 2}, layers, kJoinShared | kJoinUpDown | kRouterBf16, kWhole, &as)) die("room: " + loader.error);
+-        for (uint32_t c = 0; c < kCards; ++c) prompt_weight_bytes[c] = bytes[c], room.add(c, "weights", bytes[c]), room.add(c, "decode engine and draft model", kRoomDecode[set][c]);
+-        if (far_ctx) {      // what a longer context takes behind the weights, beyond the counted 2048: the same allocations against a counter
+-            uint64_t n = 0; const Alloc count = [&](const char*, uint64_t bytes) { n += (bytes + 255u) & ~255ull; return uint64_t(1) << 40; };
+-            RowAlloc rows_far(count, row_sets), rows_near(count, row_sets);
+-            const auto get_far = [&](const char* w, uint64_t bytes) { return rows_far(w, bytes); }; const auto get_near = [&](const char* w, uint64_t bytes) { return rows_near(w, bytes); };
+-            alloc_step(get_near, kTopPositions, layers, false, false); const uint64_t base = n; n = 0; alloc_step(get_far, context, layers, false, true); far::alloc(get_far, context, cache_form, layers);
+-            for (uint32_t c = 0; c < kCards; ++c) room.add(c, "packed cache and selected pools", n - base);
+-        }
+-        if (raw_batch) raw_batch->charge(room);
+-        Prompt::plan(room, prompt_way, context, prompt_rows, cache_form); room.print(); if (!room.check()) die(room.error); prompt_room = std::make_unique<Room>(room);
+-    }
++    if (!raw_batch) plan_room(dev.vram_arena(0).capacity());
++    else for (uint32_t c = 0; c < kCards; ++c)
++        if (dev.vram_arena(c).capacity() != raw_capacity)
++            die("actual arena capacity differs from preflight");
+     hy41_heat::check(); prompt.open({&dev, prompt_mod, model, table, context, &loader, prompt_copies, prompt_order, [&](uint32_t c, const char* n, uint64_t bytes) { return prompt_get(c, n, bytes); }, [&](uint32_t c, uint64_t va, uint64_t n, const char* what) { prompt_known(c, va, n, what); }, [&](const std::string& e) { die(e); }}, prompt_way, prompt_rows);
+ #endif
+     hy41_heat::check(); if (!dev.activate_compute_ranks(kCards, &err)) die("queue activation: " + err);
+@@ -1004,7 +1027,9 @@
+         std::vector<far::Buffers> packed; if (far_ctx) for (uint32_t c = 0; c < kCards; ++c) packed.push_back(row_set[c][0].far);
+         prompt.attach(w, b, prompt_weights, q8s_scratch, kQ8sStageScratchBytes, packed); prompt_attached = true;
+         if (prompt_hash) { double ms = 0; uint64_t bytes = 0; if (const std::string e = prompt.weights_all(true, ms, bytes); !e.empty()) die("weights: " + e); std::printf("WEIGHTS after loading: numbers of all buffers noted, %.2f GiB on card 0, %.1f ms\n", double(bytes) / double(1ull << 30), ms); }
+-        for (uint32_t c = 0; c < kCards; ++c) { std::printf("ROOM card %u: %llu bytes taken of the arena\n", c, (unsigned long long)dev.vram_arena(c).used()); if (!prompt_count && !prompt_room->taken(c, dev.vram_arena(c).used())) die(prompt_room->error); }
++        for (uint32_t c = 0; c < kCards; ++c) { std::printf("ROOM card %u: %llu bytes taken of the arena\n", c, (unsigned long long)dev.vram_arena(c).used()); if (!prompt_count && !prompt_room->taken(c, dev.vram_arena(c).used())) die(prompt_room->error);
++            if (raw_batch && dev.vram_arena(c).used() != slots::expected_taken(c))
++                die("private allocation differs from planned serial plus one KV cache"); }
+     }
+ #else
+     } else if (order_held != full) { order_held = full; if (full) weight_order.loaded(Order::decode); }      // an arm with experts in another order: this engine reads them again itself and cannot switch
