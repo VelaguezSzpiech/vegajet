@@ -1376,3 +1376,5 @@ vj_ds41_iq1m_gu_m1_f32_iq1s stream
 vj_ds41_iq1m_gu_m1_f32_iq2s stream
 vj_ds41_iq1m_gu_m1_f32_iq2xs stream
 vj_ds41_iq1m_gu_m1_f32_iq2xxs stream
+vj_q4_tg_index_m1 stream
+vj_q4_tg_conv tiled

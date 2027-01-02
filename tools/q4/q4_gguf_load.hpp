@@ -5,6 +5,7 @@
 //      tiled->grouped V-head permutation and TP shard slicing (ranks = 1 or 3).
 //   2) Deterministic synthetic weights in exact real shapes (parameterized dense_fmt / exp_fmt).
 #pragma once
+#include "tools/q4/q4_native_format.hpp"
 #include <sys/mman.h>
 #include <algorithm>
 #include <cmath>
@@ -548,6 +549,8 @@ inline void load_gguf_rank(vjhsa::Queue& q, const std::string& gguf_path, const 
         host_out->eos_token = cfg_out.eos_token;
         vegajet::GgufFile* f_tok = nullptr;
         const auto* t_tok = find_tensor("token_embd.weight", f_tok);
+        if (!native_token_format(t_tok->type) || t_tok->n_dims != 2 || t_tok->ne[0] != kD || t_tok->ne[1] != cfg_out.vocab)
+            vjhsa::die("unsupported token embedding: expected native IQ4_NL or BF16 table with matching shape");
         const uint8_t* ptr = f_tok->tensor_data(*t_tok);
         host_out->tok_is_iq4_nl = (t_tok->type == uint32_t(vegajet::GgmlType::IQ4_NL));
         host_out->tok_raw.assign(ptr, ptr + t_tok->n_bytes());
@@ -567,6 +570,12 @@ inline void load_gguf_rank(vjhsa::Queue& q, const std::string& gguf_path, const 
             if (!host_out->ple_gguf->open(resolved_ple)) vjhsa::die("open PLE gguf: " + host_out->ple_gguf->error());
             const auto* tp = host_out->ple_gguf->tensor("per_layer_token_embd.weight");
             if (!tp) vjhsa::die("per_layer_token_embd.weight missing in " + resolved_ple);
+            if (!native_ple_format(tp->type) || tp->n_dims != 2 || tp->ne[0] != 128u || !tp->ne[1])
+                vjhsa::die("unsupported PLE table: expected native Q8_0 or BF16 rows of 128 values");
+            if (mults.size() < 3 || offs.size() < 16 || vocs.size() < 16)
+                vjhsa::die("unsupported PLE layout: expected 3 multipliers and 16 head ranges");
+            for (size_t i = 0; i < 16; ++i)
+                if (!native_ple_range(tp->ne[1], offs[i], vocs[i])) vjhsa::die("PLE head range is outside the mapped table");
             host_out->ple_mmap_ptr = host_out->ple_gguf->tensor_data(*tp);
             host_out->has_ple = true;
             host_out->ple_is_q8_0 = (tp->type == uint32_t(vegajet::GgmlType::Q8_0));
@@ -839,6 +848,11 @@ inline void load_gguf_rank(vjhsa::Queue& q, const std::string& gguf_path, const 
             vegajet::GgufFile *fg = nullptr, *fu = nullptr;
             const auto* tg = find_tensor(b + "ffn_gate_exps.weight", fg);
             const auto* tu = find_tensor(b + "ffn_up_exps.weight", fu);
+            const auto shape_ok = [&](const GgufTensorInfo& t) {
+                return t.n_dims == 3 && t.ne[0] == kD && t.ne[1] == kFfExp && t.ne[2] == cfg_out.n_experts;
+            };
+            if (!native_gate_up(tg->type, tu->type) || !shape_ok(*tg) || !shape_ok(*tu))
+                vjhsa::die(b + "gate/up experts: expected matching Q4_K or Q5_K tensors with native shape");
             const bool is_q5 = (tg->type == uint32_t(vegajet::GgmlType::Q5_K));
             const size_t src_rb = (kD / 256u) * (is_q5 ? 176u : 144u);
             const uint8_t* pg = fg->tensor_data(*tg);
@@ -873,6 +887,8 @@ inline void load_gguf_rank(vjhsa::Queue& q, const std::string& gguf_path, const 
         {
             vegajet::GgufFile* fd = nullptr;
             const auto* td = find_tensor(b + "ffn_down_exps.weight", fd);
+            if (!native_down(td->type) || td->n_dims != 3 || td->ne[0] != kFfExp || td->ne[1] != kD || td->ne[2] != cfg_out.n_experts)
+                vjhsa::die(b + "down experts: expected native Q5_K or Q6_K tensor with matching shape");
             const bool is_q6 = (td->type == uint32_t(vegajet::GgmlType::Q6_K));
             const size_t src_rb = (kFfExp / 256u) * (is_q6 ? 210u : 176u);
             const uint8_t* pd = fd->tensor_data(*td);

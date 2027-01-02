@@ -19,7 +19,7 @@ xargs -P "${JOBS:-4}" -I{} sh -ec '
 ' sh {}
 
 # The modules of the swarm engine need C++20.
-printf '%s\n' vj_q4_attn vj_q4_check_half vj_q4_draft vj_q4_gdn_check vj_q4_gdn_half vj_q4_mix vj_q4_moe_l vj_q4_rows vj_q4_scan vj_q4_xchg | \
+printf '%s\n' vj_q4_attn vj_q4_check_half vj_q4_draft vj_q4_gdn_check vj_q4_gdn_half vj_q4_mix vj_q4_moe_l vj_q4_rows vj_q4_scan vj_q4_xchg vj_q4_tg_index vj_q4_tg_conv | \
 xargs -P "${JOBS:-4}" -I{} sh -ec '
   k=$1
   nice -n 19 "$rocm/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -ffp-contract=off -std=c++20 -Wno-unused-value \
