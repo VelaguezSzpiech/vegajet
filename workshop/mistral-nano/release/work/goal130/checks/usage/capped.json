@@ -1,0 +1,1 @@
+{"profile": "q8", "replies": [{"lane": 1, "text": "", "finish_reason": "length", "usage": {"prompt_tokens": 66, "completion_tokens": 1, "total_tokens": 67, "prompt_tokens_details": {"cached_tokens": 32}}, "timings": {"prefill_ms": 33.823, "decode_ms": 0.0, "drafted": 0, "accepted": 0}, "error": "No visible answer. Shorten the input or allow more output."}]}

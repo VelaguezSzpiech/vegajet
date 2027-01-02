@@ -1,0 +1,75 @@
+diff --git a/ops/kernels/vj_hy41_split_last.hip b/ops/kernels/vj_hy41_split_last.hip
+index 4498c791..03723527 100644
+--- a/ops/kernels/vj_hy41_split_last.hip
++++ b/ops/kernels/vj_hy41_split_last.hip
+@@ -27,7 +27,11 @@
+ #ifndef VJ_HY_DSTEP
+ #define VJ_HY_DSTEP 1u
+ #endif
++#ifdef VJ_HY_CELLS
++#define VJ_HY_LAST vj_hy41_split_last_cells
++#else
+ #define VJ_HY_LAST vj_hy41_split_last_t
++#endif
+ #else
+ #include "ops/kernels/vj_hy41_walk.hiph"
+ #define VJ_HY_LAST vj_hy41_split_last
+@@ -350,6 +354,17 @@ extern "C" __global__ __launch_bounds__(kSplitLastThreads, 1) __attribute__((amd
+     const auto of = [&](auto x, auto y, auto z) { return glu ? z : in1 ? y : x; };                  // from registers, field by field
+     const uint64_t w = of(a.w[0], a.w[1], a.w[2]), y = of(a.y[0], a.y[1], a.y[2]);
+     const uint32_t fmt = of(uint32_t(kFmtBf16), uint32_t(kFmtQ8), uint32_t(kFmtQ8)), q = of(a.q[0], a.q[1], a.q[2]), i = g - of(0u, e0, e1);
++#ifdef VJ_HY_CELLS
++    // Outgoing blocks consist of three cells of 3, 3 and 2 rows. Never split a cell.
++    constexpr unsigned nr = VJ_HY_ROUTER_CELLS, nd = VJ_HY_CELLS;
++    static_assert((nr == 2 || nr == 3) && nd >= 1 && nd <= 3);
++    const uint32_t block = in1 ? i / nd : i / nr;
++    const uint32_t sub = in1 ? i % nd : i % nr;
++    const uint32_t count = in1 ? nd : nr;
++    const uint32_t nrows = count == 1 ? 8u : count == 2 ? 3u + 2u * sub : 3u - (sub == 2u);
++    const Q8Span u = glu ? q8_units(i, q, a.rem, kQ8SwiGlu) : Q8Span{block * 8u + sub * 3u, nrows};
++    if (one(glu ? (u.n != 8u && u.n != 10u) : u.first + u.n > (in1 ? a.rows[1] : a.rows[0]))) return;
++#else
+     const bool cut = !glu && q == 4u;
+     const uint32_t sub = cut ? i & 1u : 0u, block = cut ? i >> 1 : i;
+     const Q8Span u = glu ? q8_units(i, q, a.rem, kQ8SwiGlu) : Q8Span{block * kSplitBlockRows + sub * 3u, cut ? 3u + 2u * sub : kSplitBlockRows};
+@@ -358,6 +373,7 @@ extern "C" __global__ __launch_bounds__(kSplitLastThreads, 1) __attribute__((amd
+     bad |= glu ? uint32_t(u.n != 8u && u.n != 10u) : in1 ? uint32_t(cut) : uint32_t(!cut);
+ #endif
+     if (one(bad) != 0u) return;
++#endif
+     const uint64_t from = w + uint64_t(u.first) * dense_unit_bytes(12u, fmt);
+ #ifdef VJ_HY_FLAT
+     // The router and routed_down rows go out first: the choice on all three cards waits for the last of them. The shared rows keep two on the way, more would slow the others.
+@@ -365,9 +381,20 @@ extern "C" __global__ __launch_bounds__(kSplitLastThreads, 1) __attribute__((amd
+         if (one(uint32_t(u.n == 8u)) != 0u) flat_q8<8u, 12u, VJ_HY_DEPTH, VJ_HY_STEP>(a.x, from, tid, part);
+         else flat_q8<10u, 12u, VJ_HY_DEPTH, VJ_HY_STEP>(a.x, from, tid, part);
+     }
++#ifdef VJ_HY_CELLS
++    else if (one(uint32_t(in1)) != 0u) {
++        if constexpr (nd == 1) flat_q8<8u, 12u, VJ_HY_DOWN, VJ_HY_DSTEP>(a.x, from, tid, part);
++        else if (one(sub) == 0u || (nd == 3 && one(sub) == 1u)) flat_q8<3u, 12u, 3u, 1u>(a.x, from, tid, part);
++        else if constexpr (nd == 2) flat_q8<5u, 12u, VJ_HY_DOWN, 1u>(a.x, from, tid, part);
++        else flat_q8<2u, 12u, 2u, 1u>(a.x, from, tid, part);
++    } else if (nr == 3 && one(sub) == 2u) flat_bf16<2u, 12u, 2u>(a.x, from, tid, part);
++    else if (nr == 2 && one(sub) == 1u) flat_bf16<5u, 12u, VJ_HY_WIDE>(a.x, from, tid, part);
++    else flat_bf16<3u, 12u, 3u>(a.x, from, tid, part);
++#else
+     else if (one(uint32_t(in1)) != 0u) flat_q8<8u, 12u, VJ_HY_DOWN, VJ_HY_DSTEP>(a.x, from, tid, part);
+     else if (one(sub) != 0u) flat_bf16<5u, 12u, VJ_HY_WIDE>(a.x, from, tid, part);
+     else flat_bf16<3u, 12u, VJ_HY_WIDE>(a.x, from, tid, part);
++#endif
+ #else
+     walk<1u, 12u, 0u>(a.x, 0u, 0u, from, u.n, fmt, tid, part);
+ #endif
+@@ -379,7 +406,11 @@ extern "C" __global__ __launch_bounds__(kSplitLastThreads, 1) __attribute__((amd
+         return;
+     }
+     if (tid < u.n) gp<float>(y)[u.first + tid] = sum12(part + tid * 12u);
++#ifdef VJ_HY_CELLS
++    if (tid >= (u.n + 2u) / 3u) return;
++#else
+     if (tid >= (cut ? 1u + sub : kSplitBlockCells)) return;
++#endif
+     const uint32_t c = sub + tid, k = tid * 3u;
+     const U4 cell = make_cell(sum12(part + k * 12u), sum12(part + (k + 1u) * 12u), c == 2u ? 0.f : sum12(part + (k + 2u) * 12u), a.tag);
+     const uint64_t at = uint64_t(((in1 ? a.rows[0] : 0u) / kSplitBlockRows + block) * kSplitBlockCells + c) * sizeof(Cell);

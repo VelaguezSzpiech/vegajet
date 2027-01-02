@@ -1,0 +1,7 @@
+{
+ "claim":"Bundle only: eliminate thirteen barriers from the Engram projection epilogue, preserving FP32 sum order and outputs bitwise.","baseline_us":265.58,"forecast_us":205.58,
+ "inputs":[{"value":[145.08,120.50],"label":"MEASURED","source":"synth/work/cards/step7.log RANGE 0 control rank1 engram_kv,engram"},{"value":15.125,"label":"DERIVED","source":"retain 50% of epilogue cost after merging 5 reductions into one, plus rounding margin"}],
+ "iron_rule":[["prove","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--proposal","p.json"]],
+ "impact":{"rows":1,"parts":[{"op":"engram_kv","block":"engram","layers":4,"delta_us":15}],"step_us_saved":60},
+ "checks":{"correct":"test_hy41_engram_apply: original bitwise and against double on real gate, bias, norm, scale","addresses":"guarded vectors end at inaccessible pages, same EngramKA and grid"},
+ "cpu_check":{"log":"synth/work/engram9.log"},"refuted_if":"apply exceeds 15.125 us mean, any bit differs vs plain apply, or any spill"}

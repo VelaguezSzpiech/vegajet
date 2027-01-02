@@ -1,0 +1,1 @@
+Discarded standalone 27,120 B LDS pair layout: 47 VGPR, then 41 after serialization (v40 nibble mask). Separate 3-stripe K loop also exceeded budget (46). Next layout: alias the first 512 raw vectors after they are saved, restoring 3-WG LDS capacity and launch bounds. No failed binaries retained. Dynamic latency and parity require coordinator replay.

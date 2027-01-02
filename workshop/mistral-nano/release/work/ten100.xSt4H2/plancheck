@@ -1,0 +1,17 @@
+from routes import *
+import struct
+for m,ids,lg,_,_ in parse('route.bin'):
+ k=ids[10].flatten().copy()
+ for group in (4,8):
+    n=np.bincount(k,minlength=512);p=n<<16|(n+group-1)//group
+    base=np.cumsum(p)-p
+    assert (base[-1]+p[-1])>>16==10*m
+    pos=np.zeros(512,dtype='i')
+    checks=set();w=set()
+    for i,e in enumerate(k):
+       a=pos[e];pos[e]+=1
+       j=(base[e]&65535)+a//group;h=a%group
+       assert 0<=j<10*m
+       checks.add((j,4*(h//2)+(h&1)));w.add((base[e]>>16)+a)
+    assert w==set(range(10*m)) and len(checks)==10*m
+print('two layouts passed')

@@ -1,0 +1,4 @@
+12-25 13:03:41	1	MEASURE	prefill/work/cards/v7-128-c0.log	128 rows, MEASURED kernels: Q8 products 419 above the floor, experts 399, sites 130, values 113, router 102, score 60 us per token
+12-25 13:08:41	1	RANK	all products of the layer lists	2059	1031	128 rows, us per token: dense products 794 and experts 707 are three quarters of the time; the FP32 peak needs 686 in all, so every product kernel must keep its units about 75 % busy
+12-25 13:08:41	1	LOOKUP	own TRIALS: fixed groups leave 2.6 rounds half empty, even stream 283 us, read ahead 279; pre3: digits 24 bits at most 17 %, pipeline over cards dropped; COMMON: launches do not overlap; no earlier trial of touch first, then ask for the next column
+12-25 13:42:19	1	PROVE	pq-even-v10

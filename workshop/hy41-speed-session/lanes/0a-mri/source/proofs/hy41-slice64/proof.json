@@ -1,0 +1,9 @@
+{
+ "claim":"Price one-read 64-position partial attention versus step4 attend only; position-parallel waves reuse each cache row for values, no V mirror or cross-group spin. No additive credit with compact.",
+ "baseline_us":1884.96,"forecast_us":942.48,
+ "inputs":[{"value":1885.12,"label":"MEASURED","source":"synth/work/cards/step4.log final 42 rank0 attend stamps"},{"value":22.44,"label":"DERIVED","source":"half-time threshold per launch"},{"value":16,"label":"ESTIMATE","source":"PROOF.md wave/LDS latency model"}],
+ "iron_rule":[["prove","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--proposal","p.json"]],
+ "impact":{"rows":1,"parts":[{"op":"kv_read","block":"attend","layers":42,"delta_us":22.44}],"step_us_saved":942.48},
+ "refuted_if":"short mean above 22.44 us, less than twofold at 64 positions, nonfinite output or relL2 above 1e-6 vs double",
+ "checks":{"correct":"tools/hy41_slice_probe.cpp real Q/K projected queries, double attention reference","addresses":"probe dimensions, tile coverage, bounded inactive loads, scratch canaries"},"cpu_check":{"log":"attn/work/slice.log"}
+}

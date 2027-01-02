@@ -1,0 +1,6 @@
+== /sys/class/drm/card1/device -> <pci-45>
+0: 2.5GT/s, x8 80Mhz *
+1: 8.0GT/s, x8 773Mhz 
+== /sys/class/drm/card3/device -> <pci-48>
+0: 2.5GT/s, x16 80Mhz *
+1: 8.0GT/s, x16 773Mhz 

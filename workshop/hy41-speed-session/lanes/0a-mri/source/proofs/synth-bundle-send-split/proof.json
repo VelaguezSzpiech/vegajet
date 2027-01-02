@@ -1,0 +1,68 @@
+{
+ "claim": "Real engine, two changes of different parts of the step in one arm: @send (the cells of 79 mixing sites leave from groups of their own) and split_r2 (router and routed_down read once over the three cards, choice of the experts without branches) whose choice kernel is fetched into the L2 by finished waves of the launch before it. Bit equal to the base arm.",
+ "baseline_us": 8642.0,
+ "forecast_us": 8313.0,
+ "inputs": [
+  {
+   "value": 152,
+   "label": "MEASURED",
+   "source": "@send alone: synth/work/cards/real22guard.log, 8306.1 against 8154 us on the cards, case part, 34 steps each, one round, same load, @lean"
+  },
+  {
+   "value": 177,
+   "label": "DERIVED",
+   "source": "split_r2 with the fetch: the choice takes 8.48 us without and 4.16 us with it (MEASURED, own clock, 14760 launches an arm, split/work/cards/splitr3_trace3.log and split/work/NOTES.md 05:46), 41 layers. Not claimed: the 105 to 128 us of split_r2 without the fetch, because its base arm ran with a code list of foreign kernels"
+  },
+  {
+   "value": 216,
+   "label": "MEASURED",
+   "source": "check of the line above on the whole step, same log: 8207.8 without against 7992.3 us with the fetch, case long, 121 steps, one pass, clocks on"
+  },
+  {
+   "value": 329,
+   "label": "DERIVED",
+   "source": "152 + 177; the parts are different launches (sites, ffn_in), nothing runs beside a site"
+  },
+  {
+   "value": 8642,
+   "label": "MEASURED",
+   "source": "base arm with @ahead, new tokens, ffn's ahead_speed"
+  }
+ ],
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.329",
+   "--accepted",
+   "4.8",
+   "--target-tok-s",
+   "100"
+  ]
+ ],
+ "impact": {
+  "rows": 1,
+  "parts": [
+   {
+    "op": "rest",
+    "layers": 1,
+    "delta_us": 329
+   }
+  ],
+  "step_us_saved": 329
+ },
+ "checks": {
+  "correct": "each part 0 logits different on the cards (real22guard 0 of 120, splitr3_trace3 0 of 363 with the fetch); the bundle first in a guard run of a few steps",
+  "addresses": "synth/work/bundle-cpu.log: every launch of three cards at positions 0..1299, damaged launches refused; waits of four steps, lost card, slots; the engine checks every new list again"
+ },
+ "cpu_check": {
+  "log": "synth/work/bundle-cpu.log"
+ },
+ "refuted_if": "both rounds together less than 165 us below the base arm for new tokens, or one best logit differs"
+}

@@ -1,0 +1,16 @@
+set -euo pipefail
+export VJ_ALLOW_GPU=0 TMPDIR="$B/path-c/tmp" LD_LIBRARY_PATH=/srv/dev/opt/therock-7.12/lib
+ulimit -c 0
+bash full tail pick group4 group8 quick >selected.log 2>&1
+grep '5 of 5' ../gate/new.log
+bash build >build3.log 2>&1
+bash bone >bone3.log 2>&1
+bash sim 1 2 3 4 6 8 10 12 16 17 20 24 30
+SUMMARY="$PWD/one.json" /srv/dev/projects/irongate/sim/forecast ./one sim >one.log 2>&1
+test $(grep -c 'QUICK PASS' one.log) -eq 9
+sha256sum mass one quick.hsaco tail.hsaco pick.hsaco group4.hsaco group8.hsaco flush.co r*.bin >screen.sha256
+for f in tail pick group4 group8 quick; do vj check nano -c 0 -- "$PWD/mass" screen 4 0 "$PWD/$f.hsaco" >"../prequeue-$f.log" 2>&1;done
+cd ..
+bash submit 0 mass05 one 1-0 2-1 3-2 4-0 8-1 10-1 12-2 16-0 17-0 20-1 24-1 30-2
+python3 -IB screenhealth.py mass05
+python3 -IB "$B/ras-check" >results/mass05.ras

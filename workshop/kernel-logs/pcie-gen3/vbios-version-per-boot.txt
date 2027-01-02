@@ -1,0 +1,22 @@
+== kernel-boot-9-bfc31217.log
+[13.349065] amdgpu <pci-45>: Fetched VBIOS from ROM BAR
+[13.349072] amdgpu <pci-45>: [drm] ATOM BIOS: 113-D1631711-100
+[14.082721] amdgpu <pci-48>: Fetched VBIOS from ROM BAR
+[14.082732] amdgpu <pci-48>: [drm] ATOM BIOS: 113-D1631711-100
+== kernel-boot-8-2650128c.log
+[10.226201] amdgpu <pci-45>: Fetched VBIOS from platform
+[10.226206] amdgpu <pci-45>: [drm] ATOM BIOS: 113-D1640200-043
+[10.987168] amdgpu <pci-48>: Fetched VBIOS from ROM BAR
+[10.987174] amdgpu <pci-48>: [drm] ATOM BIOS: 113-D1640200-043
+== kernel-boot-4-86f37906.log
+[9.991336] amdgpu <pci-45>: Fetched VBIOS from platform
+[9.991341] amdgpu <pci-45>: [drm] ATOM BIOS: 113-D1640200-043
+[10.766195] amdgpu <pci-48>: Fetched VBIOS from ROM BAR
+[10.766206] amdgpu <pci-48>: [drm] ATOM BIOS: 113-D1640200-043
+== kernel-boot0-48a35097.log
+[10.312899] amdgpu <pci-45>: Fetched VBIOS from platform
+[10.312905] amdgpu <pci-45>: [drm] ATOM BIOS: 113-D1640200-043
+[11.051069] amdgpu <pci-48>: Fetched VBIOS from ROM BAR
+[11.051076] amdgpu <pci-48>: [drm] ATOM BIOS: 113-D1640200-043
+Nov 22 02:02:53 workstation mi50-autosetup.sh[1484]: [mi50-autosetup]   GPU[0]: card=card1 bdf=<pci-45> vbios=113-D1631711-100 vendor=hynix host_link=x8
+Nov 22 02:02:53 workstation mi50-autosetup.sh[1484]: [mi50-autosetup]   GPU[1]: card=card2 bdf=<pci-48> vbios=113-D1631711-100 vendor=hynix host_link=x16

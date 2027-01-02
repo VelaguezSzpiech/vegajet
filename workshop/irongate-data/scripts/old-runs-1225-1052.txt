@@ -1,0 +1,14 @@
+python3 $MNT/coding/projects/irongate/sim/record.py -- /srv/dev-bulk/builds/hy41/split7/site_line_probe /srv/dev-bulk/builds/hy41/split7/mod 
+
+python3 $MNT/coding/projects/irongate/sim/record.py -- /srv/dev-bulk/builds/hy41/prefill/engine_v7/sim_addr /srv/dev-bulk/builds/hy41/prefill/engine_v7/mod 
+
+python3 -B /srv/dev/projects/irongate/sim/record.py --summary $MNT/coding/projects/hy41-flash/ffn/work/rows/d5.json --out $MNT/coding/projects/hy41-flash/ffn/work/rows/d5.jsonl -- /srv/dev-bulk/builds/hy41/ffn/rows/down_probe /srv/dev-bulk/builds/hy41/ffn/join
+
+python3 $MNT/coding/projects/irongate/sim/record.py --summary /srv/dev/projects/ds41-iq1m/dspark/work/sim_v7/moe_uniq_v3_u8.json -- /srv/dev/projects/ds41-iq1m/dspark/work/sim_v7/sim_moe_uniq check 8 
+
+python3 $MNT/coding/projects/irongate/sim/record.py -- /srv/dev-bulk/builds/hy41/draft2/tp/hy41_draft3_sim /srv/dev-bulk/builds/hy41/draft2/tp/mod vj_hy41_draft_mm3lS4 256 4 3 2816 3072 
+
+python3 $MNT/coding/projects/irongate/sim/record.py -- /srv/dev-bulk/builds/hy41/split7/split_probe /srv/dev-bulk/builds/hy41/split7/mod /srv/ai/work/hy4.1-flash-iq3_s-xylolabs/Hy4.1-flash-IQ3_S-00001-of-00002.gguf /srv/dev-bulk/builds/hy41/split2/inputs.f32 1
+
+python3 $MNT/coding/projects/irongate/sim/record.py -- /srv/dev/projects/ds41-iq1m/dsdense/work/exp6/sim_r64 /srv/dev/projects/ds41-iq1m/cldense/work/r64/m6_3.hsaco /srv/dev/projects/ds41-iq1m/dsdense/work/exp6/r64_m6_v5.hsaco r64_m6_v5b 0 
+

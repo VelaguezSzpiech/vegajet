@@ -1,0 +1,4 @@
+data/
+*.so
+*.so.new
+__pycache__/

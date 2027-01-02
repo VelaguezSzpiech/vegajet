@@ -1,0 +1,78 @@
+{
+ "claim": "Decoding with drafts: in ffn_first of 2 to 4 rows the groups that send cells take 8 matrix rows instead of 16 (@walk8, same kernels vj_hy41_split_first2_walk2/_walk4, 240 groups as before). They end earlier, so their cells cross the link while the shared gate/up product still runs. Same tokens.",
+ "mechanism": "host_schedule",
+ "baseline_us": 11713.0,
+ "forecast_us": 11659.0,
+ "baseline_note": "MEASURED: last arm of climb61, round 11713 us code. The comparison is with the same arm with @walk in the same load.",
+ "inputs": [
+  {
+   "label": "MEASURED",
+   "source": "trace9, net of stamp and gap: ffn_first 16.3/19.6/21.7 us at 2/3/4 rows on card 1 (x8 link), 16.2/18.6/19.9 on card 0",
+   "value": 21.7
+  },
+  {
+   "label": "MEASURED",
+   "source": "climb61.log: passes with 1/2/3/4 rows, code 18/25/20/34 of 97, en 15/29/25/38 of 107",
+   "value": 97
+  },
+  {
+   "label": "MEASURED",
+   "source": "peer write over the x8 link, GB/s (decode3 NOTES 12-26 01:55)",
+   "value": 6.85
+  },
+  {
+   "label": "DERIVED",
+   "source": "/srv/dev/projects/hy41-flash/decode3/work/verify/firstlink.log: group ends SIMULATED with cold code (114 cycles a line, private copy of the simulator), cells one after the other over the link: 15.84/19.08/20.32 -> 14.33/16.48/16.73 us on card 1",
+   "value": 90
+  }
+ ],
+ "impact": {
+  "rows": 4,
+  "note": "us a round: 90 code, 94 en if card 1 sets the pace, times 0.6 = 54. If the link is not the cause: 16 less with cold code in the model, 14 more in the plain simulator d6476e8ccf61 (14.49/15.72/15.69 -> 14.50/16.24/16.33).",
+  "parts": [
+   {
+    "op": "router, routed_down and shared gate/up, 2 to 4 rows",
+    "layers": 41,
+    "delta_us": 1.3
+   }
+  ],
+  "step_us_saved": 54.0
+ },
+ "refuted_if": "Fixed before the run by the coordinator. Verify pass not at least 20 us shorter in all four comparisons (two repetitions, code and en) against the base arm of the same load, or any token differs.",
+ "cpu_check": {
+  "log": "/srv/dev/projects/hy41-flash/decode3/work/verify/walk8-test.log"
+ },
+ "simulator": {
+  "version": "d6476e8ccf61",
+  "log": "/srv/dev/projects/hy41-flash/decode3/work/verify/walk8-real.log",
+  "rows_2_3_4_us": {
+   "card1_layer14": [
+    14.45,
+    16.35,
+    16.42
+   ]
+  },
+  "before_us": {
+   "card1_layer14": [
+    14.4,
+    15.6,
+    15.7
+   ]
+  }
+ },
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.054",
+   "--target-tok-s",
+   "100"
+  ]
+ ]
+}

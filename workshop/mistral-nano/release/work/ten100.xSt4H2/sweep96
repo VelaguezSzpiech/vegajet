@@ -1,0 +1,9 @@
+import sys,json,statistics as st
+d=None
+for l in open(sys.argv[1]+'.log'):
+ if l.startswith('LENGTH'):d=l.split()[1::2];r=[]
+ if l.startswith('TEACH')or l.startswith('context'):print(l.strip())
+ if d and l.startswith('VJ_M5N_RESULT'):r.append(json.loads(l.split(' ',1)[1]))
+ if d and l.startswith('VJ_M5N_LANES'):
+    h=json.loads(l.split(' ',1)[1]); print(d,len(r),min(x['cached_tokens'] for x in r),round(st.median(95000/x['decode_ms'] for x in r),2),round(95000/max(x['decode_ms']for x in r),2),'wall',h['tok_s']/10,'pause',h['heat_pause_ms'])
+    d=None

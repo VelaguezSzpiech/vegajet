@@ -1,0 +1,12 @@
+set -eu
+B=/srv/dev-bulk/builds/m5n/fast
+R=/srv/dev-bulk/builds/m5n/release
+cd "$B/joint/dyn1/tests"
+gpuq verify
+export VJ_ALLOW_GPU=1
+export LD_LIBRARY_PATH=/srv/dev/opt/therock-7.12/lib
+sha256sum --quiet -c sel.sha256
+for m in 4 8 12 3 2 6 5 7 9 10 11; do
+ for s in 4 8; do "./cold$m" "$R/work" "$s" real 64; done
+ "./route-cold" "$B/team/route/real12.bin" "$m"
+done

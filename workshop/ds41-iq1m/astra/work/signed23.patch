@@ -1,0 +1,67 @@
+diff --git a/ops/kernels/vj_ds41_iq1m_m1_f32.hip b/ops/kernels/vj_ds41_iq1m_m1_f32.hip
+index 07f5424..cd10541 100644
+--- a/ops/kernels/vj_ds41_iq1m_m1_f32.hip
++++ b/ops/kernels/vj_ds41_iq1m_m1_f32.hip
+@@ -15,6 +15,7 @@
+ 
+ #include "core/ggml_iq_tables.hpp"
+ #include "ops/kernels/vj_ds41_iq1m_abi.hpp"
++#include "ops/kernels/vj_ds41_iq1m_signed.hpp"
+ 
+ #ifndef VJ_IQ_TYPE
+ #define VJ_IQ_TYPE 19
+@@ -94,7 +95,7 @@ struct IqF32Lds {
+ };
+ __device__ __forceinline__ void load_lut(IqF32Lds& s, uint32_t tid) {
+     for (uint32_t i = tid; i < 2048u; i += 256u) {
+-        s.grid_u16[i] = iqt::iq1s_grid_u16[i];
++        s.grid_u16[i] = signed_grid.data[i];
+     }
+ }
+ #elif VJ_IQ_TYPE == 16
+@@ -148,7 +149,7 @@ __device__ __forceinline__ float eval_blk8_f32(GBytePtr __restrict__ blk,
+     #pragma unroll
+     for (uint32_t j = 0u; j < 8u; ++j) {
+         const float xj = s.x[xb + j];
+-        const int32_t w = static_cast<int32_t>((g16 >> (j << 1)) & 3u) - 1;
++        const int32_t w = signed_trit(g16, j);
+         dot = fmaf(static_cast<float>(w), xj, dot);
+         sx += xj;
+     }
+@@ -179,7 +180,7 @@ __device__ __forceinline__ float eval_blk8_f32(GBytePtr __restrict__ blk,
+     #pragma unroll
+     for (uint32_t j = 0u; j < 8u; ++j) {
+         const float xj = s.x[xb + j];
+-        const int32_t w = static_cast<int32_t>((g16 >> (j << 1)) & 3u) - 1;
++        const int32_t w = signed_trit(g16, j);
+         dot = fmaf(static_cast<float>(w), xj, dot);
+         sx += xj;
+     }
+@@ -340,7 +341,9 @@ void VJ_IQ_GU_F32_NAME(IqGuM1F32Args a) {
+         __syncthreads();
+         if (active) {
+             acc_g = eval_blk8_f32(gp_base + blk_off, smem, t, ib, l, acc_g);
++#if VJ_IQ_TYPE != 19
+             __builtin_amdgcn_sched_barrier(0);
++#endif
+             acc_u = eval_blk8_f32(up_base_p + blk_off, smem, t, ib, l, acc_u);
+             blk_off += kBlkBytes;
+         }
+@@ -348,8 +351,17 @@ void VJ_IQ_GU_F32_NAME(IqGuM1F32Args a) {
+     }
+ 
+     if (active) {
++#if VJ_IQ_TYPE == 19
++        // Interleave gate/up on the same permutation addresses.
++        #pragma unroll
++        for (int step = 16; step; step >>= 1) {
++            acc_g += __shfl_xor(acc_g, step);
++            acc_u += __shfl_xor(acc_u, step);
++        }
++#else
+         acc_g = sum32(acc_g);
+         acc_u = sum32(acc_u);
++#endif
+         if (t == 0u) {
+             auto* __restrict__ out = as_global<float>(a.ea_out) +
+                                      static_cast<uint64_t>(slot) * a.ea_stride_elems;

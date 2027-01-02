@@ -1,0 +1,15 @@
+PASS	0,1,2	32	eng8-b32	exact	whole
+PASS	0,1,2	64	v9-b64-code	text-code	whole
+PASS	0,1,2	32	v8-b32-speed	speed	whole
+PASS	0,1,2	64	v10-b64-de	text-de	whole
+PASS	0,1,2	64	v13-b64-tool-n	text-tool	whole
+PASS	0,1,2	64	v13-b64-de-a	text-de	whole
+PASS	0,1,2	64	v13-b64-code-a	text-code	whole
+PASS	0,1,2	64	v13-b64-code-a	exact	whole
+PASS	0,1,2	128	v13-b128-de-a	text-de	whole
+PASS	0,1,2	128	v13-b128-code-a	text-code	whole
+PASS	0,1,2	64	v15-b64-arms	speed	whole,sites_v1,tiles16,savings,values,dense,all UNJUDGED: values dense all
+PASS	0,1,2	64	v15-b64-arms2	speed	whole,sites_v1,savings,dense,latents,math64,all64 UNJUDGED: dense latents math64 all64
+PASS	0,1,2	64	v16-b64-arms1920	speed	whole,latents,exact64,dense,all64 UNJUDGED: dense latents all64
+PASS	0,1,2	64	v17-b64-full1920	speed	exact64,fullmath,full64 UNJUDGED: full64 fullmath
+PASS	0,1,2	64	v17-b64-prod384	speed	exact64,dense,products UNJUDGED: dense products

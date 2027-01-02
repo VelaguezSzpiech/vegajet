@@ -1,0 +1,35 @@
+--- a/ops/kernels/q4/vj_q4_hc_ple.hip
++++ b/ops/kernels/q4/vj_q4_hc_ple.hip
+@@ -240,12 +240,27 @@
+             VJ_GLOBAL_PTR(float, a.inject)[m*kHc+k] = 2.f * sigmoid_dev(raw[kHcLr+k] * .25f);
+     }
+     __syncthreads();
+-#pragma unroll 2
+-    for (uint32_t u = 0; u < TM; ++u) {
+-        if (first + u >= a.M) break;
++    auto gate_at = [&](uint32_t u) {
+         const int32_t dot = dot16_q8_i32(w0, q[u][2*g]) + dot16_q8_i32(w1, q[u][2*g+1]);
+-        const float gate = vjred::sum8_dpp((f16_bits_to_f32(scale) * d[u][g]) * float(dot));
+-        if (!g) gates[u][s][j] = sigmoid_dev(gate);
++        return vjred::sum8_dpp((f16_bits_to_f32(scale) * d[u][g]) * float(dot));
++    };
++    if constexpr (TM == 4u) {
++        // Accumulate all four gates before masking off seven of eight
++        // lanes. Use the first active row for unused tail lanes.
++        float gate[4];
++#pragma unroll
++        for (uint32_t u = 0; u < 4u; ++u) gate[u] = gate_at(first + u < a.M ? u : 0u);
++        if (!g) {
++#pragma unroll
++            for (uint32_t u = 0; u < 4u; ++u) gates[u][s][j] = sigmoid_dev(gate[u]);
++        }
++    } else {
++#pragma unroll 2
++        for (uint32_t u = 0; u < TM; ++u) {
++            if (first + u >= a.M) break;
++            const float gate = gate_at(u);
++            if (!g) gates[u][s][j] = sigmoid_dev(gate);
++        }
+     }
+     __syncthreads();
+     const uint32_t u = t >> 5, lane = t & 31u, m = first + u;

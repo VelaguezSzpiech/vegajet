@@ -1,0 +1,2 @@
+1798224765	clrace3	long2_m12k	dced62d0e243694f104f9841066f3c5188031fbe103d59371721072d8fde32e5	start fault before any kernel	start fault on card 0 at 19:38:16: first upload, copy queue rptr 0, no kernel loaded; card reset alone and tested
+1798224765	main	prose12c	c28ad457710056db710e97646532eea4a099c571b8ffc0482a599fd1c06fb944	never started	never started: refused by the card guard during the reset of card 0; recorded only because another program of the same name had faulted

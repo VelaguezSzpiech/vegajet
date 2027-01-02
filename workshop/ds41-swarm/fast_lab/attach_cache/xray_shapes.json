@@ -1,0 +1,192 @@
+[
+  {
+    "pattern": "layers.N.ffn.experts.N.wN.weight",
+    "format": "VJ_Q3_DOT8",
+    "rows": 2304,
+    "cols": 5120,
+    "count": 10880,
+    "active_mb": 2477.27,
+    "sharded_tp": true,
+    "per_card_mb": 825.76
+  },
+  {
+    "pattern": "layers.N.attn.wo_a.weight",
+    "format": "verbatim",
+    "rows": 8192,
+    "cols": 4096,
+    "count": 40,
+    "active_mb": 1342.18,
+    "sharded_tp": true,
+    "per_card_mb": 447.39
+  },
+  {
+    "pattern": "layers.N.ffn.experts.N.wN.weight",
+    "format": "VJ_Q3_DOT8",
+    "rows": 5120,
+    "cols": 2304,
+    "count": 5440,
+    "active_mb": 1238.63,
+    "sharded_tp": true,
+    "per_card_mb": 412.88
+  },
+  {
+    "pattern": "layers.N.attn.wo_b.weight",
+    "format": "VJ_Q4_DOT8",
+    "rows": 5120,
+    "cols": 8192,
+    "count": 40,
+    "active_mb": 943.72,
+    "sharded_tp": true,
+    "per_card_mb": 314.57
+  },
+  {
+    "pattern": "layers.N.attn.wq_b.weight",
+    "format": "VJ_Q4_DOT8",
+    "rows": 32768,
+    "cols": 1280,
+    "count": 40,
+    "active_mb": 943.72,
+    "sharded_tp": true,
+    "per_card_mb": 314.57
+  },
+  {
+    "pattern": "layers.N.engram.wkv.weight",
+    "format": "verbatim",
+    "rows": 25600,
+    "cols": 6144,
+    "count": 2,
+    "active_mb": 314.57,
+    "sharded_tp": false,
+    "per_card_mb": 314.57
+  },
+  {
+    "pattern": "layers.N.attn.wq_a.weight",
+    "format": "verbatim",
+    "rows": 1280,
+    "cols": 5120,
+    "count": 40,
+    "active_mb": 262.14,
+    "sharded_tp": false,
+    "per_card_mb": 262.14
+  },
+  {
+    "pattern": "layers.N.ffn.shared_experts.wN.weight",
+    "format": "VJ_Q4_DOT8",
+    "rows": 2304,
+    "cols": 5120,
+    "count": 80,
+    "active_mb": 530.84,
+    "sharded_tp": true,
+    "per_card_mb": 176.95
+  },
+  {
+    "pattern": "head.weight",
+    "format": "VJ_Q4_DOT8",
+    "rows": 129280,
+    "cols": 5120,
+    "count": 1,
+    "active_mb": 372.33,
+    "sharded_tp": true,
+    "per_card_mb": 124.11
+  },
+  {
+    "pattern": "layers.N.attn.wkv.weight",
+    "format": "verbatim",
+    "rows": 512,
+    "cols": 5120,
+    "count": 40,
+    "active_mb": 104.86,
+    "sharded_tp": false,
+    "per_card_mb": 104.86
+  },
+  {
+    "pattern": "layers.N.ffn.shared_experts.wN.weight",
+    "format": "VJ_Q4_DOT8",
+    "rows": 5120,
+    "cols": 2304,
+    "count": 40,
+    "active_mb": 265.42,
+    "sharded_tp": true,
+    "per_card_mb": 88.47
+  },
+  {
+    "pattern": "layers.N.hc_attn_fn",
+    "format": "verbatim",
+    "rows": 24,
+    "cols": 20480,
+    "count": 40,
+    "active_mb": 78.64,
+    "sharded_tp": false,
+    "per_card_mb": 78.64
+  },
+  {
+    "pattern": "layers.N.hc_ffn_fn",
+    "format": "verbatim",
+    "rows": 24,
+    "cols": 20480,
+    "count": 40,
+    "active_mb": 78.64,
+    "sharded_tp": false,
+    "per_card_mb": 78.64
+  },
+  {
+    "pattern": "layers.N.ffn.gate.weight",
+    "format": "slice",
+    "rows": 136,
+    "cols": 5120,
+    "count": 40,
+    "active_mb": 55.71,
+    "sharded_tp": false,
+    "per_card_mb": 55.71
+  },
+  {
+    "pattern": "layers.N.attn.indexer.wq_b.weight",
+    "format": "VJ_Q4_DOT8",
+    "rows": 4096,
+    "cols": 1280,
+    "count": 8,
+    "active_mb": 23.59,
+    "sharded_tp": false,
+    "per_card_mb": 23.59
+  },
+  {
+    "pattern": "layers.N.attn.compressor.wkv.weight",
+    "format": "verbatim",
+    "rows": 512,
+    "cols": 5120,
+    "count": 4,
+    "active_mb": 20.97,
+    "sharded_tp": false,
+    "per_card_mb": 20.97
+  },
+  {
+    "pattern": "layers.N.attn.compressor.wgate.weight",
+    "format": "verbatim",
+    "rows": 512,
+    "cols": 5120,
+    "count": 3,
+    "active_mb": 15.73,
+    "sharded_tp": false,
+    "per_card_mb": 15.73
+  },
+  {
+    "pattern": "layers.N.attn.indexer.weights_proj.weight",
+    "format": "verbatim",
+    "rows": 32,
+    "cols": 5120,
+    "count": 8,
+    "active_mb": 2.62,
+    "sharded_tp": false,
+    "per_card_mb": 2.62
+  },
+  {
+    "pattern": "layers.N.attn.wo_a.scale",
+    "format": "verbatim",
+    "rows": 256,
+    "cols": 128,
+    "count": 40,
+    "active_mb": 1.31,
+    "sharded_tp": true,
+    "per_card_mb": 0.44
+  }
+]

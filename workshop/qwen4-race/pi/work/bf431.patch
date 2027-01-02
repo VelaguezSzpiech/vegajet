@@ -1,0 +1,97 @@
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -503,7 +503,7 @@
+         if (W.fmt == kWFmtBF16) {
+             GemvKKA ka{W.wq, 0, 0, x_f32, 0, 0, y, W.rows, W.cols, M, x_stride, y_stride, flags, rg, 0};
+             if (one_row(M, kMultiGemv)) R.q.dispatch(R.k.gemv_bf16, ka, barrier, gx, 1, 1, 256);
+-            else R.q.dispatch(R.k.gemv_bf16_m4, ka, barrier, gx, (M + 3u) / 4u, 1, 256);
++            else R.q.dispatch(R.k.gemv_bf16_m4, ka, barrier, (gx + 1u) / 2u, (M + 3u) / 4u, 1, 512);
+         } else if (W.fmt == kWFmtQ5K) {
+             GemvKKA ka{W.wq, W.wh, W.wd, xq, xd, xs, y, W.rows, W.cols, M, x_stride, y_stride, flags, rg, 0};
+             if (one_row(M, kMultiGemv)) R.q.dispatch(R.k.gemv_q5k, ka, barrier, gx, 1, 1, 256);
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -138,6 +138,27 @@
+     std::printf("test_emu_gemv_m4_exact (K=1024,1280,1536,2048,4096 M=1,3,4,7): BIT-EXACT PASS\n");
+ }
+ 
++static void test_emu_bf16_exact() {
++    constexpr uint32_t rows = 19, ys = 24;
++    for (uint32_t m : {3u, 4u, 17u, 32u}) {
++        const uint32_t k = m == 3 ? 512u : 2048u, xs = k + 32u;
++        auto x = synth_f32(m * xs, 8820 + m, -1.f, 1.f);
++        auto w = synth_bf16(rows * k, 8821 + m, .1f);
++        auto ref = synth_f32(m * ys, 8822 + m, -1.f, 1.f), got = ref;
++        GemvKKA a{addr(w.data()), 0, 0, addr(x.data()), 0, 0, addr(got.data()),
++                  rows, k, m, xs, ys, kGemvAdd, 2u, 0};
++        emu::launch(2, (m + 3u) / 4u, 1, 512, [&] { vj_q4_gemv_bf16_m4(a); });
++        a.M = 1u;
++        for (uint32_t t = 0; t < m; ++t) {
++            a.xq = addr(x.data() + t * xs);
++            a.y = addr(ref.data() + t * ys);
++            emu::launch(3, 1, 1, 256, [&] { vj_q4_gemv_bf16(a); });
++        }
++        assert(!std::memcmp(ref.data(), got.data(), got.size() * sizeof(float)));
++    }
++    std::puts("test_emu_bf16_exact: BIT-EXACT PASS");
++}
++
+ static void test_emu_tile16() {
+     constexpr uint32_t rows = 29, ys = 32;
+     for (uint32_t k : {1280u, 1536u, 2048u}) {
+@@ -1151,6 +1172,7 @@
+     for (uint32_t m : {7u, 16u, 17u, 32u}) test_emu_mix_down_rows(m);
+     test_emu_gemv_q8_q4();
+     test_emu_gemv_m4_exact();
++    test_emu_bf16_exact();
+     test_emu_tile16();
+     test_emu_hc_streams();
+     test_emu_hc_and_ple();
+--- a/ops/kernels/q4/vj_q4_kquant.hip
++++ b/ops/kernels/q4/vj_q4_kquant.hip
+@@ -91,8 +91,9 @@
+ }
+ 
+ // 1b. Batched TM=4 BF16 GEMV (streams BF16 weights ONCE across up to 4 rows for multi-chat & prefill!).
+-// Grid: (ceil(rows / (4*rg)), ceil(M / 4)), block: 256 threads.
+-extern "C" __global__ __launch_bounds__(256) void vj_q4_gemv_bf16_m4(const GemvKKA a) {
++// Eight output waves share a tile. One activation vector per thread,
++// with the BF16 weight request issued before the staging barrier.
++extern "C" __global__ __launch_bounds__(512) void vj_q4_gemv_bf16_m4(const GemvKKA a) {
+     __shared__ float4 s_x[4u * 128u]; // 4 rows x 512 floats = 8 KB LDS
+     const uint32_t m_base = blockIdx.y * 4u;
+     const uint32_t m_rem = m_base < a.M ? (a.M - m_base) : 0u;
+@@ -104,26 +105,23 @@
+     const uint32_t lane = tid & 63u;
+     const Srd sw = make_srd(VJ_GLOBAL_PTR(const void, a.wq), a.rows * a.cols * 2u);
+     const float* x_base = VJ_GLOBAL_PTR(const float, a.xq) + uint64_t(m_base) * a.x_stride;
+-    const uint32_t row0 = blockIdx.x * (a.rg << 2) + wave;
++    const uint32_t row0 = blockIdx.x * (a.rg << 3) + wave;
+     const uint32_t n_iters = a.cols >> 9;
+ 
+ #pragma unroll 1
+     for (uint32_t it = 0u; it < a.rg; ++it) {
+-        const uint32_t r = row0 + (it << 2);
++        const uint32_t r = row0 + (it << 3);
+         const bool in = r < a.rows;
+         float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+ #pragma unroll 1
+         for (uint32_t t = 0u; t < n_iters; ++t) {
+-            for (uint32_t i = tid; i < m_cur * 128u; i += 256u) {
+-                const uint32_t row_t = i >> 7;
+-                const uint32_t c4 = i & 127u;
+-                s_x[i] = reinterpret_cast<const float4*>(x_base + uint64_t(row_t) * a.x_stride + t * 512u)[c4];
+-            }
++            const uint4 w8 = in ? buf_ld<uint4, 3>(sw, lane << 4, r * (a.cols * 2u) + t * 1024u) : uint4{};
++            const uint32_t row_t = tid >> 7;
++            if (row_t < m_cur)
++                s_x[tid] = reinterpret_cast<const float4*>(x_base + uint64_t(row_t) * a.x_stride + t * 512u)[tid & 127u];
+             __syncthreads();
+             if (in) {
+-                const uint4 w8 = buf_ld<uint4, 3>(sw, (t * 64u + lane) << 4, r * (a.cols * 2u));
+-                Q4_SCHED_BARRIER();
+-#pragma unroll 1
++#pragma unroll
+                 for (uint32_t rm = 0u; rm < 4u; ++rm) {
+                     const uint32_t tc = rm < m_cur ? rm : 0u;
+                     const float4 xa = s_x[tc * 128u + (lane << 1)];

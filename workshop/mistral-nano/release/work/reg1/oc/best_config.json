@@ -1,0 +1,15 @@
+{
+  "id": "v000",
+  "macros": {
+    "WIDTH": 10,
+    "ILP": 1,
+    "L1": 0
+  },
+  "ok": true,
+  "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/oc/v000.hsaco",
+  "compile_ms": 1784.6,
+  "vgpr": 42,
+  "lds": 12800,
+  "text": 5776,
+  "x4_per_wait": 0.0
+}

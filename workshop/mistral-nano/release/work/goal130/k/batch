@@ -1,0 +1,6 @@
+set -eu
+gpuq verify
+cd "$(dirname "$(realpath "$0")")"
+bash ../expert/bothjob.sh
+python3 -IB "$PWD/sample.py" "$PWD/packed.jsonl" packed
+python3 -IB "$PWD/sample.py" "$PWD/tune.jsonl" tune

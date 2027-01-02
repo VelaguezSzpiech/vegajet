@@ -1,0 +1,48 @@
+{
+ "claim": "Real engine, @send: the cells of 79 of 85 mixing sites leave from groups of their own, so the groups that mix no longer wait for the confirmation of the peers before they get their own streams and weights; two loading teams, own sums before the wait, scalars by lane. Bit equal.",
+ "baseline_us": 8306.0,
+ "forecast_us": 8154.0,
+ "inputs": [
+  {
+   "value": 152,
+   "label": "MEASURED",
+   "source": "synth/work/cards/real22guard.log: 8306.1 against 8154 us on the cards, prompt and new tokens of case part, 34 steps each, one round, same load, @lean"
+  }
+ ],
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.152",
+   "--accepted",
+   "4.8",
+   "--target-tok-s",
+   "100"
+  ]
+ ],
+ "impact": {
+  "rows": 1,
+  "parts": [
+   {
+    "op": "rest",
+    "layers": 1,
+    "delta_us": 152
+   }
+  ],
+  "step_us_saved": 152
+ },
+ "checks": {
+  "correct": "synth/work/site-send2-cpu.log: 216 cases, all memory equal to site4, also with a lost cell and after an earlier failure; a wrong pair of streams is found. On the cards 0 of 120 best logits differ (real22guard)",
+  "addresses": "SynthGuard checks every launch before it runs; module gate 40 of 40"
+ },
+ "cpu_check": {
+  "log": "synth/work/site-send2-cpu.log"
+ },
+ "refuted_if": "on the cards less than 100 us below the base arm in the short case, or one best logit differs"
+}

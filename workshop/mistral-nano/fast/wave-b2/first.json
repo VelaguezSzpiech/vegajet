@@ -1,0 +1,50 @@
+{
+  "name": "idx2",
+  "bank": "bench-p",
+  "plan": "idx2.plan",
+  "base": "stock",
+  "specs": [
+    "long",
+    "slab",
+    "copy",
+    "adapt",
+    "both"
+  ],
+  "width": 1,
+  "contexts": [
+    8192,
+    1047552
+  ],
+  "arms": {
+    "stock": [
+      2048,
+      0,
+      2
+    ],
+    "long": [
+      2048,
+      2,
+      2
+    ],
+    "slab": [
+      2048,
+      770,
+      2
+    ],
+    "copy": [
+      2048,
+      802,
+      2
+    ],
+    "adapt": [
+      2048,
+      834,
+      3
+    ],
+    "both": [
+      2048,
+      866,
+      3
+    ]
+  }
+}

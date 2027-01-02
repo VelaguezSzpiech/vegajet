@@ -1,0 +1,4 @@
+{"claim":"The fixed 5.5 to 7.3 us of a dense one-row launch are mostly dependent argument loads from host memory; one burst load removes them. Contiguous 16-byte loads bring BF16 and F32 rows to the rate of Q8.",
+"measured":{"gate_w_us":27.37,"gate_full_us":69.06,"slope_GBs":842,"fixed_one_matrix_us":5.5,"fixed_two_matrices_us":7.3,"empty_launch_us":1.27,"group_start_ns":2.6,"head_us":383.0,"log":"kexp/work/cards/pack_2.log, card <pci-0c> (0)"},
+"forecast":{"burst_saves_us_per_launch":"1.5 to 2.5","qakv_us":11.5,"gate_w_us":26.0,"head_us":320,"dense_us_per_token_saved":"about 240 launches x 2 = 480"},
+"refuted_if":"burst saves less than 0.7 us on qakv, or head stays above 345 us, or relL2 > 1e-6"}

@@ -58,6 +58,18 @@ class RepoOnboardingTest(unittest.TestCase):
                 self.assertIn(manifest["commit"], notice)
                 self.assertIn(manifest["license"], notice)
 
+    def test_offline_quickstart_routes_to_real_tools(self):
+        doc = ROOT / "docs" / "OFFLINE_TESTING.md"
+        setup = doc.read_text().split("## Setup", 1)[1].split("## Tools", 1)[0]
+        # Match package names, not an incidental mention of "LLVM" in the prose.
+        packages = next(line for line in setup.splitlines() if "apt-get install" in line).split()
+        for package in ("llvm", "python3-numpy", "python3-msgpack"):
+            self.assertIn(package, packages)
+        for command in ("tools/irongate/selftest.py", "tools/kb/search.py"):
+            self.assertIn(command, doc.read_text())
+            self.assertTrue((ROOT / command).is_file())
+        self.assertIn("ALL PASS", setup)
+
     def test_cpu_container_installs_numpy(self):
         dockerfile = (ROOT / "Dockerfile").read_text()
         cpu = dockerfile.split(" AS cpu-ci", 1)[1].split("\nFROM ", 1)[0]

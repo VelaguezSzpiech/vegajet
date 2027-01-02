@@ -1,0 +1,15 @@
+set -eu
+D=/srv/dev/opt/therock-7.12
+P=/srv/dev/projects/m5n-fast
+B=/srv/dev-bulk/builds/m5n/fast
+export PATH="$D/lib/llvm/bin:$PATH" VJ_ALLOW_GPU=0 TMPDIR="$PWD/tmp"
+run_checked(){ local rc=0; "$@" || rc=$?; sha256sum --quiet -c "$B/PROTECTED.sha256"; return "$rc"; }
+printf 'vj_m5n_compact_down=352\n' >tmp/abi
+for i in plain rows;do
+ args=()
+ if [ "$i" = rows ];then args=(-DM5N_FUSED_ROWS);fi
+ run_checked "$D/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$P" -I"$P/ops/kernels/m5n" -DM5N_EX8 -DM5N_GROUP=4 -DM5N_LONG_SWARM -DM5N_LOW_DOWN "${args[@]}" -x hip compact.hip -o tmp/$i.bundle
+ run_checked clang-offload-bundler --type=o --unbundle --input=tmp/$i.bundle --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output=tmp/$i.co
+ llvm-objdump -d --mcpu=gfx906 tmp/$i.co >tmp/$i.isa
+ python3 -B "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src compact.hip --kernarg-map tmp/abi --require-abi-set tmp/$i.co
+done

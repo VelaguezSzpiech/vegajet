@@ -15,7 +15,7 @@ namespace vegajet::q4 {
 
 class PrefixCache {
 public:
-    static constexpr uint32_t kSpan = 512, kAlign = 32;  // kAlign: whole attention blocks (4 tokens) and whole chunks
+    static constexpr uint32_t kSpan = 512, kAlign = 32;  // Keep snapshot alignment independent of prefill width.
     struct Stats { uint64_t prompts = 0, tokens = 0, reused = 0, saved = 0, evicted = 0; double restore_ms = 0, save_ms = 0; } st;
 
     // bytes: memory per card for snapshots; 0 turns the cache off.
@@ -147,6 +147,9 @@ public:
     }
     int32_t prefill(uint32_t sid, const std::vector<int32_t>& prompt, uint32_t chunk, bool with_mtp, const std::function<void()>& between = {}) {
         const uint32_t P = uint32_t(prompt.size());
+        // Legacy callers (including swarm) request the normal batch width.
+        if (chunk == kMaxBatch) chunk = prefill_chunk;
+        if (!chunk || chunk > prefill_chunk) vjhsa::die("prefill: invalid chunk size");
         if (!P || P > eng.max_seq) vjhsa::die("prefill: prompt is empty or too long");
         with_mtp = with_mtp && eng.cfg.has_mtp;
         // Both cold starts and restores replace the entire running state.

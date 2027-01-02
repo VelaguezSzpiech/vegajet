@@ -1,0 +1,111 @@
+--- a/tools/m5n/build_engine.sh
++++ b/tools/m5n/build_engine.sh
+@@ -167,9 +167,11 @@
+         python3 -B "$src/tools/vj_strict_gate.py" --max-vgpr 48 --src "$d/vj_m5n_$k.hip" \
+             --kernarg-map "$src/tools/m5n/compact_abi.txt" "$out/$n.co"
+     done
+-    for name in rf4 rf8 head8 ring inln short pr32 prwide b2 b3 b6 b7 b9 b10 b11 b30 b34 b38 b42 a5 a11 a17 a21 a23 a29 a34; do
++    for name in rf4 rf8 head8 ring inln short pr32 prwide b2 b3 b6 b7 b9 b10 b11 b30 b34 b38 b42 a5 a11 a17 a21 a23 a29 a34 once2 once3 once4 once5 once6 once7 once8 once9 once10 once11 once12; do
+         flags="-DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30"
++        max_vgpr=48
+         case "$name" in
++            once*) k=once_strip; flags="$flags -DONCE_M=${name#once}"; max_vgpr=40;;
+             rf*) k=route; flags="$flags -DM5N_GROUP=${name#rf}";;
+             head8) k=front;;
+             ring) k=running;;
+@@ -191,7 +193,7 @@
+             $flags -I"$d" -x hip "$d/vj_m5n_$k.hip" -o "$out/$n.hsaco"
+         "$rocm/lib/llvm/bin/clang-offload-bundler" --type=o --unbundle --input="$out/$n.hsaco" \
+             --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$out/$n.co"
+-        python3 -B "$src/tools/vj_strict_gate.py" --max-vgpr 48 --src "$d/vj_m5n_$k.hip" \
++        python3 -B "$src/tools/vj_strict_gate.py" --max-vgpr "$max_vgpr" --src "$d/vj_m5n_$k.hip" \
+             --kernarg-map "$src/tools/m5n/compact_abi.txt" "$out/$n.co"
+     done
+     long_flag="$long_flag -mssse3"
+--- a/tools/m5n/compact_abi.txt
++++ b/tools/m5n/compact_abi.txt
+@@ -13,6 +13,8 @@
+ batch_pick=32
+ recent_ids=184
+ tile2d=640
++once_strip4=640
++once_strip8=640
+ collapse=640
+ norm3072=40
+ vj_m5n_gemm_q8_32x32=72
+--- a/tools/m5n/vj_m5n_engine.cpp
++++ b/tools/m5n/vj_m5n_engine.cpp
+@@ -332,6 +332,7 @@
+     float* tmp;
+ #ifdef M5N_PACKED
+     vjhsa::Kernel group[2], xup[2], fuse8[2], pick, grid[4];
++    vjhsa::Kernel once_strip[13][2];
+ #endif
+ #ifdef M5N_WAVE_SPLIT
+     vjhsa::Kernel split[4][3], pure5, direct[vm::kLaneMaxRows + 1], ep;
+@@ -544,6 +545,12 @@
+     vm::FastPolicy fast_policy{};
+ #endif
+     bool reading_prompt=false;
++#ifdef M5N_PACKED
++    const bool use_once_strip = [] {
++        const char* p = std::getenv("M5N_ONCE_STRIP");
++        return p && !std::strcmp(p, "1");
++    }();
++#endif
+     bool lane_step = false;  // recording a step over several chats, rows as in lane_rows
+     vm::LaneRows lane_rows{};
+     bool replay = [] { const char* p = std::getenv("M5N_REPLAY"); return p && !std::strcmp(p,"1"); }();
+@@ -618,6 +625,13 @@
+             s.sp[44 + v] = K(mod.c_str(), "tile2d");
+             s.red[44 + v] = K(mod.c_str(), "collapse");
+         }
++        if (use_once_strip) {
++            for (unsigned m = 2; m <= 12; ++m) {
++                const auto mod = "once" + std::to_string(m);
++                s.once_strip[m][0] = K(mod.c_str(), "once_strip4");
++                s.once_strip[m][1] = K(mod.c_str(), "once_strip8");
++            }
++        }
+         s.norm3072 = K("inln", "norm3072");
+         s.recent = K("ring", "recent_ids");
+         s.front = K("head8", "batch_front");
+@@ -1732,6 +1746,30 @@
+             }
+             if (a.gate_wgs) a.gate_wgs = a.gdp.nh * ((m + 3) / 4);
+             a.router_wgs *= (m + 7) / 8;
++            // Do not change split selection: it determines the FP32 rounding tree.
++            if (use_once_strip && lane_step && m >= 2 && m <= 12 && (splits == 4 || splits == 8)) {
++                bool eligible = a.nseg != 0;
++                unsigned tiles = 0;
++                for (unsigned j = 0; j < a.nseg; ++j) {
++                    const auto& seg = a.seg[j];
++                    eligible &= seg.cols == 3072 && !seg.xd && seg.rows && !(seg.rows % 64);
++                    tiles += seg.rows / 64;
++                }
++                if (eligible) {
++                    // Stock prefix has a 256-thread ABI. It owns disjoint outputs,
++                    // so retain its incoming dependency and issue dense beside it.
++                    const unsigned prefix = a.gate_wgs + a.router_wgs;
++                    const bool wait = !(up && g.rows != 4096);
++                    if (prefix) s.q.dispatch(s.sp[v], a, wait, prefix);
++                    a.gate_wgs = a.router_wgs = 0;
++                    unsigned end_tile = 0;
++                    for (unsigned j = 0; j < a.nseg; ++j)
++                        a.seg[j].wg_end = (end_tile += a.seg[j].rows / 64);
++                    s.q.dispatch(s.once_strip[m][splits == 8], a, wait && !prefix, tiles, 1, 1, 64 * splits);
++                    if (up) s.q.dispatch(s.ep, t.a, true, (g.rows + 255) / 256, m);
++                    return;
++                }
++            }
+             unsigned end = a.gate_wgs + a.router_wgs, endr = 0, space = 0;
+             for (unsigned j = 0; j < a.nseg; j++) {
+                 auto& seg = a.seg[j];
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1260,3 +1260,5 @@
+ vj_m5n_vote_blocks stream
+ vj_m5n_merge_blocks stream
+ vj_m5n_write_blocks stream
++once_strip4 stream
++once_strip8 stream

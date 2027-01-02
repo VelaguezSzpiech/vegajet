@@ -1,0 +1,81 @@
+{
+ "claim": "Attention core + gate rows (vj_hy41_lin_beside) with the query of a head asked for once and in one trip instead of nine trips one after the other for every block, and four rows of the final sum on their way at a time instead of one. Same launch, groups, arguments, operations and order, so every bit is equal. Kernel vj_hy41_lin_query, switch @query.",
+ "baseline_us": 7504,
+ "forecast_us": 7264,
+ "baseline_note": "7504 MEASURED raw2 with @mix (en). 240 us at position 200; 130 to 240 over positions 0 to 200.",
+ "inputs": [
+  {
+   "name": "attend+gate today with stamp (about 1.6), window / sparse layer, us",
+   "value": [
+    29.2,
+    19.5
+   ],
+   "label": "MEASURED",
+   "source": "draft2/work/cards/raw3.log, card 0"
+  },
+  {
+   "name": "the same in the simulator without stamp, position 200",
+   "value": [
+    29.34,
+    19.5
+   ],
+   "label": "SIMULATED",
+   "source": "draft2/work/att/bits.log, 3d90b9a1ce3b"
+  },
+  {
+   "name": "new form, position 200",
+   "value": [
+    23.45,
+    14.49
+   ],
+   "label": "SIMULATED",
+   "source": "same log"
+  },
+  {
+   "name": "today and new, window layer at 1500, sparse layer at 60000",
+   "value": [
+    44.21,
+    29.69,
+    40.33,
+    27.13
+   ],
+   "label": "SIMULATED",
+   "source": "same log"
+  },
+  {
+   "name": "whole step at 1200 tokens above a new text, today",
+   "value_us": 196,
+   "label": "MEASURED",
+   "source": "synth/work/blocks/GAPS-REAL-0600.md, older base (split_r2)"
+  }
+ ],
+ "refuted_if": "in one load the arm with @query is less than 80 us a step faster than its base on short text, or slower on long text, or a token or a best logit bit differs",
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.240",
+   "--accepted",
+   "1.0",
+   "--target-tok-s",
+   "137"
+  ]
+ ],
+ "cpu_check": {
+  "log": "draft2/work/att/query-check.log"
+ },
+ "simulator": {
+  "version": "3d90b9a1ce3b",
+  "log": "draft2/work/att/query-check.log"
+ },
+ "impact": {
+  "step_us_saved": 240
+ },
+ "derivation": "30 x 5.89 + 12 x 5.01 = 237 us. Weak point: the gain is time spent waiting behind the full queue of the gate rows, and forecasts of less latency did not arrive with @wide and @even. For it: the simulator meets the measured time of today's launch for both kinds of layer, and the gate rows alone end at 22 us (SIMULATED). The simulated gain at long context (about 600 us) is too high: today's step is only 196 us slower at 1200 tokens (MEASURED), the simulator would make it more than 450."
+}

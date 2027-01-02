@@ -1,0 +1,4 @@
+cd /srv/dev/projects/ds41-iq1m/clprefill/work; I="-Istg -Istg/include -Istg/tools -I/usr/include/libdrm"; L="systemd-run --user --scope -q -p MemoryMax=3000M -p MemorySwapMax=0 taskset -c 0-8,12-20 nice -n19"; O=$(ls pre43/obj/*.o | grep -vE "iq_tile_prefill|iq_prefill_decode")
+$L g++ -std=c++17 -O2 -fopenmp -Ipre43/build/generated $I -o test_new stg/tests/test_iq_tile_bounds.cpp $O -lpthread -ldl & $L g++ -std=c++17 -O2 -fopenmp -Iscr/ahead -Ipre43/build/generated $I -o test_ahead stg/tests/test_iq_tile_bounds.cpp $O -lpthread -ldl; wait
+export VJ_TIGHT=1; (VJ_REACH_SURVEY=1 $L ./test_ahead > scr/tight-ahead.log 2>&1 </dev/null) & $L ./test_new > scr/tight-new.log 2>&1 </dev/null; echo "fixed rc=$?"; wait
+grep -aE "REACH|FAIL|^PASS" scr/tight-new.log | cut -c1-120; echo "== old"; grep -aE "REACH card|FAIL|^PASS" scr/tight-ahead.log | cut -c1-130

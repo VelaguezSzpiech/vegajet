@@ -1,0 +1,9 @@
+set -eu
+cd "$W/act"
+export TMPDIR="$PWD"
+for v in 34 5 11 17 21 23; do
+ for k in q p;do
+   bash ../k/compile "$k$v" -DM5N_INLINE_SCALES -DGENERIC=0 -DROWS=$((4+v/12)) -DSPLIT_K=$((v%12 < 6 ? 4 : 8)) -DLOCK=$((v%3)) -x hip "$k.hip"
+ done
+done
+cd "$B"; bash "$W/act/build"

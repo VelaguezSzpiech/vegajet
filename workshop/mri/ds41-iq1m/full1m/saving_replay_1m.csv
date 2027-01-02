@@ -1,0 +1,11 @@
+part,"time on card 0, ms","saved if at its minimum, ms","after our deduction, ms","most that could go, ms"
+copies between the cards,1.17,1.36,0.87,2.24
+attention itself,1.7,1.24,0.8,1.78
+search index,1.4,1.23,0.79,1.41
+"experts, first stage",2.33,1.18,0.75,1.85
+attention matrices,2.92,1.16,0.74,2.81
+"experts, second stage",1.74,1.07,0.69,1.55
+small in-between steps,2.23,1.04,0.67,1.68
+"router, output, lookup memory",0.91,0.53,0.34,0.85
+shared expert,1.55,0.34,0.22,0.39
+attention input,0.9,0.31,0.2,0.89

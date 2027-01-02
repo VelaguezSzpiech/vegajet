@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")"
+umask 077
+test ! -e "$1.log"
+test ! -e "$1.jsonl"
+test -x tiles
+for r in 3 4 5 6;do for split in 1 2 4 8;do for pre in d w;do f=$pre$r$split; test -s "$f.co";test "$(grep -c PASS "$f.gate")" = 2;done; done; done
+for f in dq1 dq2 dq4 dq8 q1 q2; do test -s "$f.co";test "$(grep -c PASS "$f.gate")" = 2;done
+gpuq explain --cards 0
+gpuq run --cards 0 --power-cap 175 --max-sec 180 --wait 120 --stop-on-disconnect --purpose nano-wtiles --desc "W4-specific tile and split-cost screen for eligible captured dense and shared output shapes. Paired Q8 and signed dp8 kernels." -- python3 -IB "$PWD/sample.py" "$PWD/$1.jsonl" sweep >"$1.log" 2>&1 || { tail -7 "$1.log";exit 1; }
+tail -n2 "$1.log"

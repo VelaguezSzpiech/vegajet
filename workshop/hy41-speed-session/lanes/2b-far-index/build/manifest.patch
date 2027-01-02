@@ -1,0 +1,14 @@
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1560,6 +1560,11 @@
+ vj_hy41_far_pack tiled
+ vj_hy41_far_store tiled
+ vj_hy41_far_gather tiled
++vj_hy41_far_pack_indep stream
++vj_hy41_far_gather_indep stream
++vj_hy41_far_store_indep stream
++vj_hy41_stripe_scan_indep stream
++vj_hy41_far_merge_indep stream
+ vj_hy41_far_query stream
+ vj_hy41_out tiled
+ vj_hy41_head_screen4 stream

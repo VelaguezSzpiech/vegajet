@@ -1,0 +1,33 @@
+{
+  "error": null,
+  "reasons": [
+    "70C test ceiling reached"
+  ],
+  "load_seconds": 14.889256715000101,
+  "samples": 31,
+  "requests": [
+    {
+      "request": 0,
+      "seconds": 13.943452942000022,
+      "ttft_s": null,
+      "content_events": 0
+    }
+  ],
+  "stop_returncode": 0,
+  "peak_temps": [
+    45.0,
+    68.0,
+    49.0,
+    45,
+    43,
+    35
+  ],
+  "rpm_range": [
+    1646,
+    2064
+  ],
+  "duty_range": [
+    45.88235294117647,
+    54.90196078431372
+  ]
+}

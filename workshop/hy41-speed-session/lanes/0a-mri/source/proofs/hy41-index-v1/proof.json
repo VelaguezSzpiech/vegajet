@@ -1,0 +1,22 @@
+{
+ "claim": "index scan of a third of the pools per card with an exact merge",
+ "baseline_us": 131.0,
+ "forecast_us": 12.0,
+ "inputs": [
+  {
+   "value": 131.0,
+   "label": "MEASURED",
+   "source": "attn/work/cards/w3.log, merge v1"
+  },
+  {
+   "value": 51.0,
+   "label": "MEASURED",
+   "source": "attn/work/cards/w3.log, a third of 120,000 pools"
+  }
+ ],
+ "refuted_if": "merge above 20 us or the scan of 40,000 pools above 42 us",
+ "checks": {
+  "correct": "tools/hy41_index_probe.cpp on the emulator: exact choice against FP64 order at 5 sizes and 3 simulated cards; stored FP16 values by the common rule",
+  "addresses": "hy41_index_probe --cpu, and every allocation of the emulator ends at an unmapped page"
+ }
+}

@@ -1,0 +1,6 @@
+set -eu
+cd "$B"
+name=$1;bank=$2;plan=$3;wait_sec=$4
+test "$(basename "$plan")" = "$plan"
+arms=$(awk '$1=="variant"&&!seen[$3]++{if(n++) printf ";";printf "%s",$3}' "$B/bench/$plan")
+exec $HOME/.local/bin/vj warm-arms --engine nano --nano-plan "$B/bench/$plan" --arms "$arms" --cards 0,1,2 --max-sec 1800 --wait "$wait_sec" --purpose nano-fast-wave --desc "Measure Nano $bank with one shared build-bound fixture, paired workloads and fixed widths in one load, batch $name." "${@:5}" --cmd $HOME/.local/bin/vj heat-guard -- bash "$B/bench-job" "$name" "$bank" "$plan"

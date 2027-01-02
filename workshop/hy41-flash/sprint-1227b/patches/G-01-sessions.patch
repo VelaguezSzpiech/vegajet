@@ -1,0 +1,1713 @@
+From 14eae21a188274f956a4d1581c623434619a7210 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 17:15:11 +0100
+Subject: [PATCH 1/5] Plan bounded document checkpoints with per-rank stripes
+ and exact replicated-page fan-out
+
+---
+ core/hy41_document.hpp       | 79 ++++++++++++++++++++++++++++++++++++
+ tests/test_hy41_document.cpp | 73 +++++++++++++++++++++++++++++++++
+ 2 files changed, 152 insertions(+)
+ create mode 100644 core/hy41_document.hpp
+ create mode 100644 tests/test_hy41_document.cpp
+
+diff --git a/core/hy41_document.hpp b/core/hy41_document.hpp
+new file mode 100644
+index 00000000..6f72a524
+--- /dev/null
++++ b/core/hy41_document.hpp
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Offline, address-free checkpoint planning for the paired long reader. These
++// descriptors are reconstructed from the local model, NOT parsed from a file.
++// A file codec must authenticate the object and match prompt/model identity
++// before resolving any span to a live allocation. No KFD or filesystem calls.
++#pragma once
++#include "core/hy41_far.hpp"
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <span>
++
++namespace vegajet::hy41::document {
++static_assert(kCards == 3 && kPool == 4);
++constexpr uint32_t all = (1u << kCards) - 1u;
++constexpr uint32_t chunk = 4u << 20; // matches the runtime's pinned copy limit
++
++enum class Part { window, raw, near, keys, screen, packed };
++struct Span {
++    Part part;
++    uint32_t layer, cards;
++    uint64_t offset;   // byte offset in this layer's local buffer of this kind
++    uint32_t bytes;
++};
++
++// A reusable cut must be captured at a fence BEFORE the suffix has modified
++// the rings, after a whole pair. Leave a nonempty tail to reconstruct logits.
++constexpr uint32_t cut(uint32_t n) {
++    return n > kTopPositions && n < kMaxContext ? (n - 1u) & ~127u : 0u;
++}
++
++// Only the FP32 keys and their screens stripe. The packed MLA records of ALL
++// pools remain resident on each rank. Never round a short final stripe up.
++template<class Emit> bool plan(uint32_t n, uint32_t context, uint32_t fmt, Emit emit) {
++    if (context > kMaxContext || context % 128 || n < kTopPositions || n >= context || n % 128 ||
++        fmt > far::kFar5) return false;
++    const uint64_t pools = n / kPool, mirrored = std::min<uint64_t>(pools, kMirroredPools);
++    for (uint32_t l = 0; l < kLayers; ++l) {
++        const auto add = [&](Part kind, uint64_t bytes, uint32_t cards = all, uint64_t start = 0) {
++            for (uint64_t off = 0; off < bytes; off += chunk) {
++                const auto size = uint32_t(std::min<uint64_t>(chunk, bytes - off));
++                if (!emit(Span{kind, l, cards, start + off, size})) return false;
++            }
++            return true;
++        };
++        if (!is_sparse(l)) {
++            if (!add(Part::window, kWindowRing * kCacheRowBytes)) return false;
++            continue;
++        }
++        if (!add(Part::raw, kRawRing * 512u) || !add(Part::near, kTopPositions * kCacheRowBytes) ||
++            !add(Part::packed, far::packed_bytes(n, fmt))) return false;
++        for (auto part : {Part::keys, Part::screen}) {
++            const uint64_t stride = part == Part::keys ? kIdxDim * kIndexKeyBytes : kScreenBytes;
++            if (!add(part, mirrored * stride)) return false;
++            for (uint32_t c = 0; c < kCards; ++c) {
++                const uint64_t local = (pools - mirrored + kCards - 1u - c) / kCards;
++                if (!add(part, local * stride, 1u << c, mirrored * stride)) return false;
++            }
++        }
++    }
++    return true;
++}
++
++// Export of one locally planned group. Only collapse full byte-equal pages;
++// any disagreement (including signed zeros) stores separate rank payloads.
++// A sink failure cancels the entire unpublished object, not just this group.
++using Bytes = std::span<const unsigned char>;
++template<class Write> bool emit_page(const Span& s, const std::array<Bytes, kCards>& views, Write write) {
++    if (!s.bytes || s.bytes > chunk || !s.cards || s.cards > all) return false;
++    for (uint32_t c = 0; c < kCards; ++c)
++        if (views[c].size() != ((s.cards >> c & 1u) ? s.bytes : 0u)) return false;
++    if (s.cards == all && !std::memcmp(views[0].data(), views[1].data(), s.bytes) &&
++                          !std::memcmp(views[0].data(), views[2].data(), s.bytes))
++        return write(all, views[0]);
++    for (uint32_t c = 0; c < kCards; ++c)
++        if ((s.cards >> c & 1u) && !write(1u << c, views[c])) return false;
++    return true;
++}
++} // namespace vegajet::hy41::document
+diff --git a/tests/test_hy41_document.cpp b/tests/test_hy41_document.cpp
+new file mode 100644
+index 00000000..fa922b08
+--- /dev/null
++++ b/tests/test_hy41_document.cpp
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// No cards, no data files. Run with C++20 and assertions enabled.
++#include "core/hy41_document.hpp"
++#include <cassert>
++#include <cstdio>
++#include <random>
++#include <vector>
++using namespace vegajet::hy41;
++using namespace vegajet::hy41::document;
++
++// Independent oracle: walk every pool, using the device's ownership rule.
++static void check(uint32_t n, uint32_t fmt) {
++    uint64_t filled[kCards][kLayers][6]{}, per[kCards]{}, unique = 0;
++    unsigned groups = 0, tiles[kCards]{};
++    for (uint32_t p = 0; p < n / kPool; ++p) for (uint32_t c = 0; c < kCards; ++c)
++        if (far::holds_key(p * kPool, c)) { assert(key_row(p) == tiles[c]); ++tiles[c]; }
++    bool ok = plan(n, kMaxContext, fmt, [&](Span s) {
++        assert(s.bytes && s.bytes <= chunk && !(s.bytes % 4) && !(s.offset % 4));
++        assert(s.layer < kLayers && (s.cards == all || s.cards == 1 || s.cards == 2 || s.cards == 4));
++        for (unsigned c = 0; c < kCards; ++c) if (s.cards & (1u << c)) {
++            auto& at = filled[c][s.layer][unsigned(s.part)]; assert(at == s.offset);
++            at += s.bytes; per[c] += s.bytes;
++        }
++        ++groups; unique += s.bytes; return true;
++    });
++    assert(ok);
++    for (unsigned c = 0; c < kCards; ++c) for (unsigned l = 0; l < kLayers; ++l) {
++        const auto* f = filled[c][l]; const bool sp = is_sparse(l);
++        assert(f[0] == (sp ? 0 : kWindowRing * kCacheRowBytes));
++        assert(f[1] == (sp ? kRawRing * 512u : 0));
++        assert(f[2] == (sp ? kTopPositions * kCacheRowBytes : 0));
++        assert(f[3] == (sp ? tiles[c] * 512ull : 0));
++        assert(f[4] == (sp ? tiles[c] * 144ull : 0));
++        assert(f[5] == (sp ? uint64_t(n - 2048) / 4 * (fmt == 0 ? 2376 : fmt == 1 ? 1864 : 1608) : 0));
++    }
++    if (n == 980096 && fmt == far::kFar5)
++        std::printf("Q5 cut=%u ranks=%llu,%llu,%llu max=%llu best=%llu groups=%u\n", n,
++            (unsigned long long)per[0], (unsigned long long)per[1], (unsigned long long)per[2],
++            (unsigned long long)(per[0]+per[1]+per[2]), (unsigned long long)unique, groups);
++}
++int main() {
++    assert(!cut(0) && !cut(2048) && !cut(kMaxContext) && cut(980144) == 980096 && cut(2176) == 2048);
++    auto yes = [](Span){ return true; };
++    for (unsigned n : {0u, 1024u, 2047u, 2049u, 2112u, 980144u, kMaxContext, ~0u})
++        assert(!plan(n, kMaxContext, 2, yes));
++    assert(!plan(2048, 2176, 3, yes) && !plan(2048, 2175, 0, yes));
++    unsigned seen = 0;
++    assert(!plan(980096, kMaxContext, 2, [&](Span){return ++seen < 19;}) && seen == 19);
++    std::mt19937 rng(31);
++    for (unsigned fmt = 0; fmt < 3; ++fmt) {
++        for (auto n : {2048u, 2176u, kMirrored-128, kMirrored, kMirrored+128, kMirrored+256, 980096u, kMaxContext-128}) check(n, fmt);
++        for (unsigned i = 0; i < 12; ++i) check((16u + rng() % (kMaxContext/128-16)) * 128, fmt);
++    }
++    for (unsigned size : {4u, 16u, 1024u, chunk-4, chunk}) {
++        std::vector<unsigned char> a(size, 0xa5), b(a), d(a);
++        std::array<Bytes, kCards> v{a,b,d}; Span s{Part::packed,0,all,0,size};
++        auto test = [&](unsigned expected){
++            unsigned used = 0, count = 0;
++            const bool ok = emit_page(s, v, [&](uint32_t mask, Bytes data){
++                assert(!(used & mask)); used |= mask; ++count;
++                for (unsigned c = 0; c < kCards; ++c) if (mask & (1u << c))
++                    assert(data.size() == v[c].size() && !std::memcmp(data.data(), v[c].data(), size));
++                return true;
++            });
++            assert(ok && used == s.cards && count == expected);
++        };
++        test(1); b.back() ^= 1; test(3); b.front() ^= 128; test(3);
++        assert(!emit_page(s, v, [](unsigned, Bytes){return false;}));
++        v[0] = {}; assert(!emit_page(s, v, [](unsigned, Bytes){return true;}));
++        v[1] = {}; s.cards = 4; test(1);
++    }
++    puts("PASS checkpoint cut, striped keys/screens, payload bounds and exact page fan-out");
++}
+-- 
+2.43.0
+
+
+From 30410b54d127345ba54f82133154799ceb1415bd Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 17:22:08 +0100
+Subject: [PATCH 2/5] Validate rank coverage and lengths before expanding
+ verified checkpoint payloads
+
+---
+ core/hy41_document.hpp       | 26 +++++++++++++++++++++++++-
+ tests/test_hy41_document.cpp | 27 ++++++++++++++++++++++++---
+ 2 files changed, 49 insertions(+), 4 deletions(-)
+
+diff --git a/core/hy41_document.hpp b/core/hy41_document.hpp
+index 6f72a524..b734a54a 100644
+--- a/core/hy41_document.hpp
++++ b/core/hy41_document.hpp
+@@ -65,8 +65,12 @@ template<class Emit> bool plan(uint32_t n, uint32_t context, uint32_t fmt, Emit
+ // any disagreement (including signed zeros) stores separate rank payloads.
+ // A sink failure cancels the entire unpublished object, not just this group.
+ using Bytes = std::span<const unsigned char>;
++constexpr bool valid_group(const Span& s) {
++    return s.layer < kLayers && s.bytes && s.bytes <= chunk && !(s.bytes % 4) && !(s.offset % 4) &&
++           (s.cards == all || s.cards == 1 || s.cards == 2 || s.cards == 4);
++}
+ template<class Write> bool emit_page(const Span& s, const std::array<Bytes, kCards>& views, Write write) {
+-    if (!s.bytes || s.bytes > chunk || !s.cards || s.cards > all) return false;
++    if (!valid_group(s)) return false;
+     for (uint32_t c = 0; c < kCards; ++c)
+         if (views[c].size() != ((s.cards >> c & 1u) ? s.bytes : 0u)) return false;
+     if (s.cards == all && !std::memcmp(views[0].data(), views[1].data(), s.bytes) &&
+@@ -76,4 +80,24 @@ template<class Write> bool emit_page(const Span& s, const std::array<Bytes, kCar
+         if ((s.cards >> c & 1u) && !write(1u << c, views[c])) return false;
+     return true;
+ }
++
++// One verified group, already bound by the caller to the local span and its
++// position in the authenticated stream. Only the canonical encoding produced
++// above is accepted: one equal page or ordered per-rank pages. Check all
++// lengths and masks before presenting any bytes to the caller. The views
++// borrow the caller's page storage; consume before recycling that storage.
++struct Payload { uint32_t mask; Bytes data; };
++inline bool expand_page(const Span& s, std::span<const Payload> pages, std::array<Bytes, kCards>& views) {
++    views = {};
++    if (!valid_group(s)) return false;
++    if (pages.size() == 1 && pages[0].mask == s.cards && pages[0].data.size() == s.bytes) {
++        for (uint32_t c = 0; c < kCards; ++c) if (s.cards & (1u << c)) views[c] = pages[0].data;
++        return true;
++    }
++    if (s.cards != all || pages.size() != kCards) return false;
++    for (uint32_t c = 0; c < kCards; ++c)
++        if (pages[c].mask != (1u << c) || pages[c].data.size() != s.bytes) return false;
++    for (uint32_t c = 0; c < kCards; ++c) views[c] = pages[c].data;
++    return true;
++}
+ } // namespace vegajet::hy41::document
+diff --git a/tests/test_hy41_document.cpp b/tests/test_hy41_document.cpp
+index fa922b08..a4566449 100644
+--- a/tests/test_hy41_document.cpp
++++ b/tests/test_hy41_document.cpp
+@@ -55,14 +55,35 @@ int main() {
+         std::vector<unsigned char> a(size, 0xa5), b(a), d(a);
+         std::array<Bytes, kCards> v{a,b,d}; Span s{Part::packed,0,all,0,size};
+         auto test = [&](unsigned expected){
+-            unsigned used = 0, count = 0;
++            unsigned used = 0;
++            std::vector<Payload> frames;
+             const bool ok = emit_page(s, v, [&](uint32_t mask, Bytes data){
+-                assert(!(used & mask)); used |= mask; ++count;
++                assert(!(used & mask)); used |= mask; frames.push_back({mask, data});
+                 for (unsigned c = 0; c < kCards; ++c) if (mask & (1u << c))
+                     assert(data.size() == v[c].size() && !std::memcmp(data.data(), v[c].data(), size));
+                 return true;
+             });
+-            assert(ok && used == s.cards && count == expected);
++            assert(ok && used == s.cards && frames.size() == expected);
++            std::array<Bytes, kCards> out;
++            assert(expand_page(s, frames, out));
++            for (unsigned c = 0; c < kCards; ++c) {
++                assert(out[c].size() == v[c].size());
++                if (!v[c].empty()) assert(!std::memcmp(out[c].data(), v[c].data(), size));
++            }
++            const auto refuse = [&](std::vector<Payload> bad) {
++                out = v;
++                assert(!expand_page(s, bad, out));
++                for (auto v : out) assert(v.empty());
++            };
++            refuse({});
++            auto truncated = frames; truncated.back().data = truncated.back().data.first(size - 1); refuse(truncated);
++            auto overlap = frames; overlap.back().mask = 3; refuse(overlap);
++            auto extra = frames; extra.push_back(frames.back()); refuse(extra);
++            if (expected == kCards) {
++                auto duplicate = frames; duplicate.back() = duplicate.front(); refuse(duplicate);
++                auto swapped = frames; std::swap(swapped.front(), swapped.back()); refuse(swapped);
++                frames.pop_back(); refuse(frames);
++            }
+         };
+         test(1); b.back() ^= 1; test(3); b.front() ^= 128; test(3);
+         assert(!emit_page(s, v, [](unsigned, Bytes){return false;}));
+-- 
+2.43.0
+
+
+From aecdacfe28c2fb47a377dc55253c4fc05cf31cf4 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 18:08:47 +0100
+Subject: [PATCH 3/5] Bound exact reader cuts in RAM and verify encrypted,
+ atomic restart checkpoints
+
+---
+ core/hy41_document.hpp       |   4 +-
+ core/hy41_sessions.cpp       | 302 +++++++++++++++++++++++++++++++++++
+ core/hy41_sessions.hpp       |  73 +++++++++
+ tests/test_hy41_document.cpp |   6 +-
+ tests/test_hy41_sessions.cpp | 134 ++++++++++++++++
+ 5 files changed, 515 insertions(+), 4 deletions(-)
+ create mode 100644 core/hy41_sessions.cpp
+ create mode 100644 core/hy41_sessions.hpp
+ create mode 100644 tests/test_hy41_sessions.cpp
+
+diff --git a/core/hy41_document.hpp b/core/hy41_document.hpp
+index b734a54a..5c8ff622 100644
+--- a/core/hy41_document.hpp
++++ b/core/hy41_document.hpp
+@@ -32,7 +32,9 @@ constexpr uint32_t cut(uint32_t n) {
+ // Only the FP32 keys and their screens stripe. The packed MLA records of ALL
+ // pools remain resident on each rank. Never round a short final stripe up.
+ template<class Emit> bool plan(uint32_t n, uint32_t context, uint32_t fmt, Emit emit) {
+-    if (context > kMaxContext || context % 128 || n < kTopPositions || n >= context || n % 128 ||
++    // Short system/tool prefixes are also valid: the reader zeroes all near
++    // rows and rings on a cold start. Keep those zeros on resume too.
++    if (context > kMaxContext || context <= kTopPositions || context % 128 || n < 512 || n >= context || n % 128 ||
+         fmt > far::kFar5) return false;
+     const uint64_t pools = n / kPool, mirrored = std::min<uint64_t>(pools, kMirroredPools);
+     for (uint32_t l = 0; l < kLayers; ++l) {
+diff --git a/core/hy41_sessions.cpp b/core/hy41_sessions.cpp
+new file mode 100644
+index 00000000..9da8ac12
+--- /dev/null
++++ b/core/hy41_sessions.cpp
+@@ -0,0 +1,302 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#include "core/hy41_sessions.hpp"
++#include <openssl/evp.h>
++#include <openssl/rand.h>
++#include <fcntl.h>
++#include <sys/file.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <cerrno>
++#include <cstdio>
++#include <ctime>
++#include <memory>
++#include <stdexcept>
++
++namespace vegajet::hy41 {
++namespace {
++using namespace document;
++using Buffer = std::vector<unsigned char>;
++struct File {
++    int fd;
++    explicit File(int f) : fd(f) {}
++    File(const File&) = delete;
++    ~File() { if (fd >= 0) close(fd); }
++};
++constexpr int files = 32;
++constexpr uint64_t ttl = 7 * 86400;
++std::string name(int i) { return "hy41-v1-" + std::to_string(i); }
++bool private_file(int fd, struct stat& st) {
++    return fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
++           !(st.st_mode & 077) && st.st_nlink == 1;
++}
++bool transfer(int fd, unsigned char* p, size_t n, bool writing) {
++    while (n) {
++        ssize_t got = writing ? write(fd, p, n) : read(fd, p, n);
++        if (got < 0 && errno == EINTR) continue;
++        if (got <= 0) return false;
++        p += got; n -= got;
++    }
++    return true;
++}
++// Two independent authenticated records: a small searchable manifest and a
++// streaming body bound to the manifest's digest. No plaintext on disk.
++class Record {
++    std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> ctx{EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free};
++    int fd;
++    bool writing;
++    Buffer scratch;
++public:
++    Record(int f, bool w) : fd(f), writing(w) {}
++    bool start(Bytes key, Bytes aad) {
++        unsigned char nonce[12]; int out = 0;
++        return ctx && (!writing || RAND_bytes(nonce, sizeof nonce) == 1) &&
++               transfer(fd, nonce, sizeof nonce, writing) &&
++               EVP_CipherInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, key.data(), nonce, writing) == 1 &&
++               EVP_CipherUpdate(ctx.get(), nullptr, &out, aad.data(), int(aad.size())) == 1;
++    }
++    bool put(Bytes data) {
++        scratch.resize(data.size() + 16); int n = 0;
++        return EVP_CipherUpdate(ctx.get(), scratch.data(), &n, data.data(), int(data.size())) == 1 &&
++               size_t(n) == data.size() && transfer(fd, scratch.data(), n, true);
++    }
++    bool get(unsigned char* data, size_t len) {
++        int n = 0;
++        return transfer(fd, data, len, false) && EVP_CipherUpdate(ctx.get(), data, &n, data, int(len)) == 1 && size_t(n) == len;
++    }
++    bool finish() {
++        unsigned char tag[16], tail[16]; int n = 0;
++        if (!writing && (!transfer(fd, tag, sizeof tag, false) ||
++            EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, sizeof tag, tag) != 1)) return false;
++        return EVP_CipherFinal_ex(ctx.get(), tail, &n) == 1 && !n && (!writing ||
++               (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, sizeof tag, tag) == 1 && transfer(fd, tag, sizeof tag, true)));
++    }
++};
++}
++
++Sessions::Sessions(Config cfg) : cfg_(std::move(cfg)) {
++    if (!cfg_.slots || cfg_.slots > 32 || !cfg_.ram || cfg_.ram > (32ull << 30) || cfg_.disk > (256ull << 30) ||
++        cfg_.identity.size() != 64 || !plan(512, cfg_.context, cfg_.format, [](Span){ return true; }))
++        throw std::invalid_argument("invalid session limits, identity or layout");
++    if (!cfg_.disk) return;
++    File key(open(cfg_.key_file.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
++    struct stat st{};
++    if (!private_file(key.fd, st) || st.st_size != 32 || !transfer(key.fd, key_.data(), 32, false))
++        throw std::invalid_argument("session key must be a private 32-byte file");
++    File dir(open(cfg_.directory.c_str(), O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC));
++    if (dir.fd < 0 || fstat(dir.fd, &st) || st.st_uid != geteuid() || (st.st_mode & 077) || flock(dir.fd, LOCK_EX | LOCK_NB))
++        throw std::invalid_argument("session directory must be private and exclusively held");
++    dir_ = dir.fd; dir.fd = -1;
++    // Only the single writer may clean its own interrupted publication.
++    unlinkat(dir_, ".hy41-v1.tmp", 0);
++}
++Sessions::~Sessions() {
++    OPENSSL_cleanse(key_.data(), key_.size());
++    if (dir_ >= 0) close(dir_);
++}
++
++bool Sessions::reserve(uint64_t bytes) {
++    if (bytes > cfg_.ram) return false;
++    while (used_ > cfg_.ram - bytes || entries_.size() >= cfg_.slots) {
++        used_ -= entries_.back().bytes;
++        entries_.pop_back();
++    }
++    return true;
++}
++void Sessions::publish(Entry&& e) {
++    entries_.push_front(std::move(e));
++    used_ += entries_.front().bytes;
++}
++
++// Validate the full plan before presenting even the first page to upload.
++bool Sessions::walk(const Entry& e, const Write& visit) const {
++    size_t i = 0;
++    return plan(e.ids.size(), cfg_.context, cfg_.format, [&](Span s) {
++        if (i == e.frames.size() || e.frames[i].empty()) return false;
++        const unsigned count = e.frames[i][0] == s.cards ? 1 : kCards;
++        if (e.frames.size() - i < count) return false;
++        Payload pages[kCards];
++        for (unsigned j = 0; j < count; ++j) {
++            Bytes f = e.frames[i++];
++            if (f.empty()) return false;
++            pages[j] = {f.front(), f.subspan(1)};
++        }
++        std::array<Bytes, kCards> out;
++        if (!expand_page(s, {pages, count}, out)) return false;
++        for (unsigned c = 0; c < kCards; ++c)
++            if (!out[c].empty() && !visit(c, s, out[c])) return false;
++        return true;
++    }) && i == e.frames.size();
++}
++bool Sessions::inspect(const Entry& e, Digest& digest, const Stop& stop) const {
++    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> h(EVP_MD_CTX_new(), EVP_MD_CTX_free);
++    auto add = [&](const void* p, size_t n) { return EVP_DigestUpdate(h.get(), p, n) == 1; };
++    uint32_t shape[] = {1, cfg_.context, cfg_.format, kCards, kLayers, kMirrored, uint32_t(e.scope.size()), uint32_t(e.ids.size())};
++    if (!h || EVP_DigestInit_ex(h.get(), EVP_sha256(), nullptr) != 1 || !add(shape, sizeof shape) ||
++        !add(cfg_.identity.data(), cfg_.identity.size()) || !add(e.scope.data(), e.scope.size()) ||
++        !add(e.ids.data(), e.ids.size() * 4)) return false;
++    for (const auto& f : e.frames) if (stop() || !add(f.data(), f.size())) return false;
++    return EVP_DigestFinal_ex(h.get(), digest.data(), nullptr) == 1 &&
++           walk(e, [](uint32_t, Span, Bytes){ return true; });
++}
++
++bool Sessions::save(Ids ids, const std::string& scope, const Read& read, const Stop& stop) try {
++    if (scope.empty() || scope.size() > 65 || ids.size() >= cfg_.context || stop()) return false;
++    uint64_t minimum = ids.size_bytes();
++    if (!plan(ids.size(), cfg_.context, cfg_.format, [&](Span s){ minimum += 1 + s.bytes; return minimum <= cfg_.ram; })) return false;
++    Entry e; e.ids.assign(ids.begin(), ids.end()); e.scope = scope; e.bytes = ids.size_bytes();
++    std::array<Buffer, kCards> buffers;
++    if (!plan(ids.size(), cfg_.context, cfg_.format, [&](Span s) {
++        std::array<Bytes, kCards> views{};
++        for (uint32_t c = 0; c < kCards; ++c) if (s.cards >> c & 1) {
++            buffers[c].resize(s.bytes);
++            if (stop() || !read(c, s, buffers[c].data())) return false;
++            views[c] = buffers[c];
++        }
++        return emit_page(s, views, [&](uint32_t mask, Bytes data) {
++            e.bytes += data.size() + 1;
++            if (!reserve(e.bytes)) return false;
++            auto& f = e.frames.emplace_back(data.size() + 1);
++            f[0] = mask; std::memcpy(f.data() + 1, data.data(), data.size());
++            return true;
++        });
++    }) || !inspect(e, e.digest, stop)) return false;
++    publish(std::move(e));
++    if (dir_ >= 0) persist(entries_.front(), stop);
++    return true;
++} catch (const std::bad_alloc&) { return false; }
++
++// The sole plaintext field is a bounded row count. The authenticated header
++// carries exact IDs, config, namespace, issue time and the ordered body hash.
++bool Sessions::metadata(int fd, Entry& e, bool writing) const {
++    uint32_t n = e.ids.size();
++    if (!transfer(fd, reinterpret_cast<unsigned char*>(&n), 4, writing) || !n || n != boundary(n) || n >= cfg_.context) return false;
++    const uint32_t aad[] = {0x31434a56, cfg_.context, cfg_.format, n};
++    Record r(fd, writing);
++    if (!r.start(key_, {reinterpret_cast<const unsigned char*>(aad), sizeof aad})) return false;
++    Buffer data(8 + 64 + 66 + 32 + 4 * n);
++    uint64_t now = time(nullptr), stamp = now;
++    if (writing) {
++        std::memcpy(data.data(), &stamp, 8);
++        std::memcpy(data.data()+8, cfg_.identity.data(), 64);
++        data[72] = e.scope.size();
++        std::memcpy(data.data()+73, e.scope.data(), e.scope.size());
++        std::memcpy(data.data()+138, e.digest.data(), 32);
++        std::memcpy(data.data()+170, e.ids.data(), 4*n);
++        return r.put(data) && r.finish();
++    }
++    if (!r.get(data.data(), data.size()) || !r.finish() || !data[72] || data[72] > 65 ||
++        std::memcmp(data.data()+8, cfg_.identity.data(), 64)) return false;
++    std::memcpy(&stamp, data.data(), 8);
++    if (stamp > now || now - stamp >= ttl) return false;
++    e.scope.assign(reinterpret_cast<const char*>(data.data()+73), data[72]);
++    std::memcpy(e.digest.data(), data.data()+138, 32);
++    e.ids.resize(n); std::memcpy(e.ids.data(), data.data()+170, 4*n);
++    e.bytes = 4*n;
++    return true;
++}
++
++bool Sessions::load(int fd, Entry& e, const Stop& stop, const Entry* verify) {
++    Record r(fd, false); size_t i = 0;
++    if (!r.start(key_, e.digest) || !plan(e.ids.size(), cfg_.context, cfg_.format, [&](Span s) {
++        unsigned count = 1;
++        for (unsigned j = 0; j < count; ++j) {
++            e.bytes += 1 + s.bytes;
++            if (stop() || e.bytes > cfg_.ram || (!verify && !reserve(e.bytes))) return false;
++            Buffer f(s.bytes + 1);
++            if (!r.get(f.data(), f.size())) return false;
++            if (!j && s.cards == all && f.front() == 1) count = kCards;
++            if (f.front() != (count == 1 ? s.cards : 1u << j)) return false;
++            if (verify) {
++                if (i >= verify->frames.size() || f != verify->frames[i++]) return false;
++            } else e.frames.push_back(std::move(f));
++        }
++        return true;
++    })) return false;
++    unsigned char extra;
++    if (!r.finish() || read(fd, &extra, 1) != 0) return false;
++    if (verify) return i == verify->frames.size();
++    Digest d;
++    return inspect(e, d, stop) && d == e.digest;
++}
++
++void Sessions::persist(const Entry& e, const Stop& stop) {
++    constexpr char tmp[] = ".hy41-v1.tmp";
++    const uint64_t size = e.bytes + 4 + 170 + 2 * (12 + 16);
++    if (size > cfg_.disk || stop()) return;
++    // Quota includes the staging file. Evict oldest first, and never follow
++    // a link or truncate an existing path. Only these 32 names are ours.
++    struct Slot { int i; uint64_t size; time_t age; };
++    std::vector<Slot> slots; int target = -1; uint64_t total = 0;
++    for (int i = 0; i < files; ++i) {
++        struct stat st{};
++        if (fstatat(dir_, name(i).c_str(), &st, AT_SYMLINK_NOFOLLOW)) {
++            if (errno != ENOENT) return;
++            if (target < 0) target = i;
++        } else {
++            if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_nlink != 1 || st.st_size < 0 || uint64_t(st.st_size) > (33ull<<30)) return;
++            total += st.st_size; slots.push_back({i, uint64_t(st.st_size), st.st_mtime});
++        }
++    }
++    std::sort(slots.begin(), slots.end(), [](auto a, auto b){ return a.age < b.age; });
++    for (auto s : slots) {
++        if (total + size <= cfg_.disk) break;
++        if (unlinkat(dir_, name(s.i).c_str(), 0)) return;
++        total -= s.size; target = s.i;
++    }
++    if (target < 0) target = slots.front().i;
++    File f(openat(dir_, tmp, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600));
++    if (f.fd < 0) return;
++    struct Cleanup { int dir; const char* path; ~Cleanup(){ unlinkat(dir, path, 0); } } cleanup{dir_, tmp};
++    Entry header; header.ids = e.ids; header.scope = e.scope; header.digest = e.digest;
++    if (!metadata(f.fd, header, true)) return;
++    Record r(f.fd, true);
++    if (!r.start(key_, e.digest)) return;
++    for (const auto& frame : e.frames) if (stop() || !r.put(frame)) return;
++    Entry check;
++    if (!r.finish() || fsync(f.fd) || lseek(f.fd, 0, SEEK_SET) || !metadata(f.fd, check, false) ||
++        check.ids != e.ids || check.scope != e.scope || check.digest != e.digest || !load(f.fd, check, stop, &e) || stop()) return;
++    if (renameat(dir_, tmp, dir_, name(target).c_str()) || fsync(dir_)) std::perror("session checkpoint publication");
++}
++
++Sessions::Hit Sessions::restore(Ids ids, const std::string& session, const std::string& group,
++                                uint32_t shared, const Write& write, const Stop& stop) try {
++    auto match = [&](const Entry& e) {
++        return e.ids.size() < ids.size() && (e.scope == session ||
++               (!group.empty() && e.scope == group && e.ids.size() <= shared)) &&
++               std::equal(e.ids.begin(), e.ids.end(), ids.begin());
++    };
++    struct Candidate { uint32_t n; int file; };
++    std::vector<Candidate> hits;
++    for (const auto& e : entries_) if (match(e)) hits.push_back({uint32_t(e.ids.size()), -1});
++    auto open_slot = [&](int i) {
++        return openat(dir_, name(i).c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
++    };
++    if (dir_ >= 0) for (int i = 0; i < files; ++i) {
++        if (stop()) return {};
++        File f(open_slot(i)); struct stat st{}; Entry h;
++        if (private_file(f.fd, st) && uint64_t(st.st_size) <= cfg_.disk && uint64_t(st.st_size) <= cfg_.ram + 230 &&
++            metadata(f.fd, h, false) && match(h)) hits.push_back({uint32_t(h.ids.size()), i});
++    }
++    std::stable_sort(hits.begin(), hits.end(), [](auto a, auto b){ return a.n > b.n; });
++    for (auto [n, file] : hits) {
++        if (stop()) return {};
++        if (file < 0) {
++            auto it = std::find_if(entries_.begin(), entries_.end(), [&](auto& e){ return e.ids.size() == n && match(e); });
++            if (it == entries_.end()) continue;
++            Digest d;
++            if (!inspect(*it, d, stop) || d != it->digest) {
++                used_ -= it->bytes; entries_.erase(it); continue;
++            }
++            entries_.splice(entries_.begin(), entries_, it);
++        } else {
++            File f(open_slot(file)); Entry e; struct stat st{};
++            if (!private_file(f.fd, st) || uint64_t(st.st_size) > cfg_.disk || !metadata(f.fd, e, false) ||
++                e.ids.size() != n || !match(e) || !load(f.fd, e, stop)) continue;
++            publish(std::move(e));
++        }
++        if (!walk(entries_.front(), write)) return {}; // caller must cold-init or abort after a failed transfer
++        return {n, file < 0 ? "session-ram" : "session-disk"};
++    }
++    return {};
++} catch (const std::bad_alloc&) { return {}; }
++} // namespace vegajet::hy41
+diff --git a/core/hy41_sessions.hpp b/core/hy41_sessions.hpp
+new file mode 100644
+index 00000000..f566beba
+--- /dev/null
++++ b/core/hy41_sessions.hpp
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Single owner: the serial serve loop. Only canonical, non-final reader tiles
++// may enter this cache. All addresses are resolved from this process's rows.
++#pragma once
++#include "core/hy41_document.hpp"
++#include <functional>
++#include <list>
++#include <string>
++#include <vector>
++
++namespace vegajet::hy41 {
++class Sessions {
++public:
++    using Span = document::Span;
++    using Bytes = document::Bytes;
++    using Ids = std::span<const uint32_t>;
++    using Read = std::function<bool(uint32_t, Span, unsigned char*)>;
++    using Write = std::function<bool(uint32_t, Span, Bytes)>;
++    using Stop = std::function<bool()>;
++    struct Config {
++        uint32_t context, format, slots;
++        uint64_t ram, disk; // total payload bytes, not per slot
++        std::string identity, directory, key_file;
++    };
++    struct Hit { uint32_t rows = 0; const char* source = "miss"; };
++    explicit Sessions(Config);
++    ~Sessions();
++    Sessions(const Sessions&) = delete;
++    Sessions& operator=(const Sessions&) = delete;
++    // One namespace per private session. A group can ONLY see explicitly
++    // exported system/tools cuts, and only through this request's own limit.
++    Hit restore(Ids, const std::string& session, const std::string& group, uint32_t shared,
++                const Write&, const Stop&);
++    bool save(Ids, const std::string& scope, const Read&, const Stop&);
++    uint64_t resident() const { return used_; }
++    size_t count() const { return entries_.size(); }
++    static constexpr uint32_t boundary(uint32_t n) { return n < 512 ? 0 : n & ~127u; }
++    template<class Row> static uint64_t base(const Row& r, Span s) {
++        const auto l = s.layer;
++        switch (s.part) {
++        case document::Part::window: return r.b.window[l];
++        case document::Part::raw: return r.b.raw[l];
++        case document::Part::near: return r.b.sparse[l];
++        case document::Part::keys: return r.b.keys[l];
++        case document::Part::screen: return r.b.screen[l];
++        case document::Part::packed: return r.far.packed[l];
++        }
++        return 0;
++    }
++private:
++    using Buffer = std::vector<unsigned char>;
++    using Digest = std::array<unsigned char, 32>;
++    struct Entry {
++        std::string scope;
++        std::vector<uint32_t> ids;
++        std::vector<Buffer> frames; // one mask followed by one page, strictly plan order
++        Digest digest{};
++        uint64_t bytes = 0;
++    };
++    Config cfg_;
++    std::list<Entry> entries_; // front = MRU
++    uint64_t used_ = 0;
++    int dir_ = -1;
++    Digest key_{};
++    bool reserve(uint64_t);
++    void publish(Entry&&);
++    bool inspect(const Entry&, Digest&, const Stop&) const;
++    bool walk(const Entry&, const Write&) const;
++    void persist(const Entry&, const Stop&);
++    bool metadata(int fd, Entry&, bool writing) const;
++    bool load(int fd, Entry&, const Stop&, const Entry* verify = nullptr);
++};
++} // namespace vegajet::hy41
+diff --git a/tests/test_hy41_document.cpp b/tests/test_hy41_document.cpp
+index a4566449..685918c1 100644
+--- a/tests/test_hy41_document.cpp
++++ b/tests/test_hy41_document.cpp
+@@ -31,7 +31,7 @@ static void check(uint32_t n, uint32_t fmt) {
+         assert(f[2] == (sp ? kTopPositions * kCacheRowBytes : 0));
+         assert(f[3] == (sp ? tiles[c] * 512ull : 0));
+         assert(f[4] == (sp ? tiles[c] * 144ull : 0));
+-        assert(f[5] == (sp ? uint64_t(n - 2048) / 4 * (fmt == 0 ? 2376 : fmt == 1 ? 1864 : 1608) : 0));
++        assert(f[5] == (sp && n > 2048 ? uint64_t(n - 2048) / 4 * (fmt == 0 ? 2376 : fmt == 1 ? 1864 : 1608) : 0));
+     }
+     if (n == 980096 && fmt == far::kFar5)
+         std::printf("Q5 cut=%u ranks=%llu,%llu,%llu max=%llu best=%llu groups=%u\n", n,
+@@ -41,14 +41,14 @@ static void check(uint32_t n, uint32_t fmt) {
+ int main() {
+     assert(!cut(0) && !cut(2048) && !cut(kMaxContext) && cut(980144) == 980096 && cut(2176) == 2048);
+     auto yes = [](Span){ return true; };
+-    for (unsigned n : {0u, 1024u, 2047u, 2049u, 2112u, 980144u, kMaxContext, ~0u})
++    for (unsigned n : {0u, 384u, 2047u, 2049u, 2112u, 980144u, kMaxContext, ~0u})
+         assert(!plan(n, kMaxContext, 2, yes));
+     assert(!plan(2048, 2176, 3, yes) && !plan(2048, 2175, 0, yes));
+     unsigned seen = 0;
+     assert(!plan(980096, kMaxContext, 2, [&](Span){return ++seen < 19;}) && seen == 19);
+     std::mt19937 rng(31);
+     for (unsigned fmt = 0; fmt < 3; ++fmt) {
+-        for (auto n : {2048u, 2176u, kMirrored-128, kMirrored, kMirrored+128, kMirrored+256, 980096u, kMaxContext-128}) check(n, fmt);
++        for (auto n : {512u, 1024u, 1920u, 2048u, 2176u, kMirrored-128, kMirrored, kMirrored+128, kMirrored+256, 980096u, kMaxContext-128}) check(n, fmt);
+         for (unsigned i = 0; i < 12; ++i) check((16u + rng() % (kMaxContext/128-16)) * 128, fmt);
+     }
+     for (unsigned size : {4u, 16u, 1024u, chunk-4, chunk}) {
+diff --git a/tests/test_hy41_sessions.cpp b/tests/test_hy41_sessions.cpp
+new file mode 100644
+index 00000000..ebe200bb
+--- /dev/null
++++ b/tests/test_hy41_sessions.cpp
+@@ -0,0 +1,134 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// CPU, real TP3 span sizes; no model, GPU or installed cache needed.
++#include "core/hy41_sessions.hpp"
++#include <cassert>
++#include <chrono>
++#include <cstdio>
++#include <filesystem>
++#include <fstream>
++#include <random>
++#include <sys/stat.h>
++#include <unistd.h>
++using namespace vegajet::hy41;
++namespace fs = std::filesystem;
++using S = Sessions;
++using Clock = std::chrono::steady_clock;
++static constexpr uint64_t MiB = 1u << 20;
++static auto running = []{ return false; };
++static unsigned char pattern(unsigned c, S::Span s) {
++    // Replicas agree except one layer, where all three cards dissent.
++    return (s.layer * 31 + unsigned(s.part) * 11 + (s.offset >> 19) + (s.layer == 1 ? c : 0)) % 251;
++}
++static bool fill(unsigned c, S::Span s, unsigned char* dst) {
++    std::memset(dst, pattern(c, s), s.bytes); return true;
++}
++static size_t uploaded;
++static const unsigned char* damage;
++static bool check(unsigned c, S::Span s, S::Bytes src) {
++    assert(src.size() == s.bytes && (s.cards >> c & 1));
++    const auto value = pattern(c, s);
++    assert(std::all_of(src.begin(), src.end(), [=](auto b){return b == value;}));
++    uploaded += src.size(); damage = src.data(); return true;
++}
++static void flip(const fs::path& p, size_t i) {
++    std::fstream f(p, std::ios::in | std::ios::out | std::ios::binary);
++    f.seekg(i); auto b = f.get(); assert(b != EOF); f.seekp(i); f.put(char(b ^ 4)); assert(f);
++}
++int main() {
++    std::mt19937 rng(31);
++    std::vector<uint32_t> ids(3451);
++    for (auto& v : ids) v = rng() % kVocab;
++    auto prefix = [&](size_t n){ return S::Ids(ids).first(n); };
++    const std::string a = "S" + std::string(64, 'a'), b = "S" + std::string(64,'b'), g = "G" + std::string(64,'a');
++    S::Config config{4096, far::kFar8, 2, 256*MiB, 0, std::string(64, '1'), {}, {}};
++    auto hit = [&](S& s, const std::string& user, unsigned n, const char* source, unsigned shared=0) {
++        uploaded = 0;
++        auto h = s.restore(ids, user, shared ? g : "", shared, check, running);
++        assert(n == h.rows && std::string(h.source) == source);
++        size_t bytes = 0;
++        if (n) assert(document::plan(n, config.context, config.format, [&](S::Span span){
++            bytes += (span.cards == document::all ? 3 : 1) * span.bytes; return true;
++        }));
++        assert(bytes == uploaded);
++    };
++    {
++        S s(config);
++        assert(!s.save(prefix(511), a, fill, running));
++        assert(!s.save(prefix(2177), a, fill, running));
++        int stops=0;
++        assert(!s.save(prefix(1280), a, fill, [&]{ return ++stops == 8; }));
++        assert(!s.count());
++        assert(s.save(prefix(1024), g, fill, running));
++        assert(s.save(prefix(2304), a, fill, running));
++        hit(s, b, 0, "miss"); hit(s, b, 0, "miss", 1023);
++        hit(s, b, 1024, "session-ram", 1024);
++        hit(s, a, 2304, "session-ram", 1024);
++        ids[2303] ^= 1; hit(s, a, 1024, "session-ram", 1024); ids[2303] ^= 1;
++        hit(s, a, 2304, "session-ram");
++        const_cast<unsigned char*>(damage)[0] ^= 1;
++        hit(s, a, 0, "miss"); // not one upload before validation
++        assert(s.count() == 1 && s.save(prefix(1920), b, fill, running));
++        hit(s, a, 1024, "session-ram", 1024);
++        assert(s.save(prefix(2176), a, fill, running));
++        hit(s, b, 0, "miss"); // B was LRU
++        assert(s.count() == 2 && s.resident() <= config.ram);
++        assert(!s.restore(prefix(2176), a, {}, 0, check, running).rows); // non-empty tail
++        assert(!s.restore(ids, a, {}, 0, [](auto...){ return false; }, running).rows);
++        auto tiny = config; tiny.ram = 4096; S t(tiny);
++        assert(!t.save(prefix(1024), a, fill, running) && !t.count());
++    }
++    auto path = (fs::temp_directory_path()/"hy41-test-XXXXXX").string();
++    assert(mkdtemp(path.data()));
++    fs::path dir(path);
++    config.directory = dir; config.key_file = dir/"key"; config.disk = 192*MiB;
++    { std::ofstream file(config.key_file); for (int i=0; i<32; ++i) file.put(char(rng())); }
++    assert(!chmod(config.key_file.c_str(),0600));
++    const auto f = dir/"hy41-v1-0";
++    auto start = Clock::now();
++    {
++        S s(config);
++        bool refused = false;
++        try { S locked(config); } catch (const std::invalid_argument&) { refused = true; }
++        assert(refused);
++        assert(s.save(prefix(2304), a, fill, running));
++        assert(fs::file_size(f) == s.resident() + 230);
++        assert(!fs::exists(dir/".hy41-v1.tmp"));
++    }
++    auto written = Clock::now();
++    {
++        S s(config);
++        hit(s, b, 0, "miss");
++        hit(s, a, 2304, "session-disk");
++    }
++    auto loaded = Clock::now();
++    printf("CPU checkpoint %zu bytes, capture+verify+fsync %.1f ms; restart+lookup+validate+oracle %.1f ms\n",
++        size_t(fs::file_size(f)),std::chrono::duration<double,std::milli>(written-start).count(),
++        std::chrono::duration<double,std::milli>(loaded-written).count());
++    for (int change=0; change<3; ++change) {
++        auto cfg=config;
++        if (change==0) cfg.identity[0]='2';
++        if (change==1) cfg.context=8192;
++        if (change==2) cfg.format=far::kFar5;
++        S s(cfg); hit(s,a,0,"miss");
++    }
++    flip(config.key_file, 1); { S s(config); hit(s,a,0,"miss"); } flip(config.key_file, 1);
++    for (auto offset : std::vector<size_t>{0, 23, 1000000, fs::file_size(f)-1}) {
++        flip(f,offset); S s(config); hit(s,a,0,"miss"); flip(f,offset);
++    }
++    { std::ofstream file(f, std::ios::app); file.put(0); }
++    { S s(config); hit(s,a,0,"miss"); }
++    fs::resize_file(f, fs::file_size(f)-2);
++    { S s(config); hit(s,a,0,"miss"); assert(s.save(prefix(1024), g, fill, running)); }
++    { S s(config); hit(s,a,1024,"session-disk",1024); }
++    config.disk = 90*MiB;
++    {
++        S s(config); assert(s.save(prefix(1024), a, fill, running));
++        size_t sum = 0;
++        for (auto& x : fs::directory_iterator(dir)) if (x.path().filename().string().starts_with("hy41-")) sum += x.file_size();
++        assert(sum <= config.disk);
++    }
++    config.disk=1;
++    { S s(config); assert(s.save(prefix(1024), b, fill, running)); hit(s,b,1024,"session-ram"); }
++    fs::remove_all(dir);
++    puts("PASS sessions: exact IDs, shared cap, edit, LRU, quota, cancellation, corruption, restart, config and key isolation");
++}
+-- 
+2.43.0
+
+
+From 593ce81b62cab678bfadb1bb8a863a44ae8a3023 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 18:08:47 +0100
+Subject: [PATCH 4/5] Opt in to private and shared reader cuts from the live
+ server and replay real agent turns
+
+---
+ core/hy41_serve.hpp                 | 27 +++++++-
+ tests/hy41_sprint/session_client.py | 87 ++++++++++++++++++++++++++
+ tools/hy41_engine.cpp               | 24 +++++++
+ tools/hy41_engine_rows.inc          | 46 +++++++++++++-
+ tools/hy41_live/hy41_serve.py       | 22 ++++---
+ tools/hy41_live/hy41_sessions.py    | 97 +++++++++++++++++++++++++++++
+ tools/hy41_live/vegajet-hy41        |  7 ++-
+ 7 files changed, 298 insertions(+), 12 deletions(-)
+ create mode 100644 tests/hy41_sprint/session_client.py
+ create mode 100644 tools/hy41_live/hy41_sessions.py
+
+diff --git a/core/hy41_serve.hpp b/core/hy41_serve.hpp
+index c17c93f7..57697447 100644
+--- a/core/hy41_serve.hpp
++++ b/core/hy41_serve.hpp
+@@ -10,6 +10,7 @@
+ #include "core/hy41_layout.hpp"
+ #include <algorithm>
+ #include <chrono>
++#include <charconv>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -22,7 +23,11 @@ namespace vegajet::hy41 {
+ class Serve {
+ public:
+     static constexpr uint32_t kBack = 500u;
+-    struct Request { std::string id; uint32_t gen = 0; bool drafts = true; std::vector<uint32_t> tokens, stop; std::string session; bool ram = false, fresh = false; };
++    struct Request { std::string id; uint32_t gen = 0; bool drafts = true; std::vector<uint32_t> tokens, stop; std::string session; bool ram = false, fresh = false;
++        bool multi = false;
++        std::string group;
++        uint32_t shared = 0, anchor = 0;
++    };
+     std::string active_session;
+     void begin(const Request& r) {
+         if (r.fresh || r.session != active_session) { held.clear(); snap = 0; }
+@@ -89,6 +94,26 @@ private:
+         if (*e) {
+             const std::string policy(e);
+             if (policy == " off") { r.fresh = true; r.session = "!"; }
++#ifdef HY41_SESSION_CACHE
++            else if (!policy.rfind(" multi:", 0)) {
++                const auto a = policy.find(':', 7), b = policy.find(':', a+1), c = policy.find(':', b+1);
++                if (a == std::string::npos || b == std::string::npos || c == std::string::npos) return false;
++                const auto valid = [](const std::string& k) {
++                    return k.size() == 64 && k.find_first_not_of("0123456789abcdef") == std::string::npos;
++                };
++                const auto field = [&](size_t start, size_t end, uint32_t& v) {
++                    auto result = std::from_chars(policy.data()+start, policy.data()+end, v);
++                    return result.ec == std::errc{} && result.ptr == policy.data()+end && v < n;
++                };
++                auto user = policy.substr(7, a-7), group = policy.substr(a+1, b-a-1);
++                if (!valid(user) || (group != "-" && !valid(group)) || !field(b+1, c, r.shared) ||
++                    !field(c+1, policy.size(), r.anchor) || (group == "-" && r.shared)) return false;
++                r.session = "S" + user;
++                if (group != "-") r.group = "G" + group;
++                // Never reuse a legacy live/snapshot prefix, or generated rows.
++                r.fresh = r.multi = true;
++            }
++#endif
+             else {
+                 r.ram = policy.rfind(" ram:", 0) == 0;
+                 if (!r.ram && policy.rfind(" live:", 0)) return false;
+diff --git a/tests/hy41_sprint/session_client.py b/tests/hy41_sprint/session_client.py
+new file mode 100644
+index 00000000..954b1c43
+--- /dev/null
++++ b/tests/hy41_sprint/session_client.py
+@@ -0,0 +1,87 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Replay public tool turns from two local Pi JSONLs. Do not copy prompts into logs."""
++from concurrent.futures import ThreadPoolExecutor
++from pathlib import Path
++import copy
++import json
++import secrets
++import sys
++import urllib.request
++
++TOOLS = [{'type': 'function', 'function': {'name': name, 'description': desc,
++          'parameters': {'type': 'object', 'properties': {arg: {'type': 'string'}}}}}
++         for name, desc, arg in [('read', 'Read a local file.', 'path'), ('bash', 'Run a shell command.', 'command')]]
++
++
++def turns(filename):
++    messages = [dict(role='system', content=Path('AGENTS.md').read_text())]
++    result = []
++    with open(filename) as lines:
++        for line in lines:
++            msg = json.loads(line).get('message', {})
++            role = msg.get('role')
++            if role not in ('user', 'assistant', 'toolResult'):
++                continue
++            parts = msg['content']
++            text = ''.join(c['text'] for c in parts if c['type'] == 'text')
++            if role == 'assistant':
++                result.append(messages.copy())
++                if len(result) == 3:
++                    return result
++                calls = [{'type': 'function', 'id': c['id'], 'function': {'name': c['name'], 'arguments': c['arguments']}}
++                         for c in parts if c['type'] == 'toolCall']
++                messages.append(dict(role=role, content=text, tool_calls=calls))
++            elif role == 'toolResult':
++                messages.append(dict(role='tool', content=text, tool_call_id=msg['toolCallId']))
++            else:
++                messages.append(dict(role=role, content=text))
++    raise ValueError('need at least three assistant turns')
++
++
++def run(port, a, b, count=8):
++    url = f'http://127.0.0.1:{port}/v1/chat/completions'
++    sessions = [secrets.token_hex(32) for _ in range(5)]
++    a0, a1, a2 = turns(a)
++    b0, b1, _ = turns(b)
++    edited = copy.deepcopy(a2)
++    edited[-1]['content'] = 'edited: ' + edited[-1]['content']
++    cases = [('A0', a0, 0), ('B0', b0, 1), ('A1', a1, 0), ('B1', b1, 1),
++             ('A2', a2, 0), ('rewind', a0, 0), ('edit', edited, 0)]
++    def ask(tag, messages, index, mode, group=True):
++        q = dict(messages=messages, tools=TOOLS, max_tokens=count, return_token_ids=True, prefix_cache=mode)
++        if mode == 'multi':
++            q['cache_session'] = sessions[index]
++            if group:
++                q['cache_group'] = sessions[-1]
++        req = urllib.request.Request(url, json.dumps(q).encode(), {'Content-Type': 'application/json'})
++        with urllib.request.urlopen(req, timeout=180) as response:
++            out = json.load(response)
++        t = out['timings']
++        assert out['token_ids'] and t['reused_tokens'] == out['usage']['prompt_tokens_details']['cached_tokens']
++        row = dict(tag=tag, mode=mode, n=out['usage']['prompt_tokens'], kept=t['reused_tokens'],
++                   source=t['prefix_source'], ttft=t['first_token_ms'], prompt=t['prompt_ms'])
++        print('REPLAY', json.dumps(row), flush=True)
++        return out['token_ids'], row
++    cold, warm = {}, {}
++    for tag, m, i in cases:
++        cold[tag] = ask(tag, m, i, 'off')
++        assert cold[tag][1]['kept'] == 0
++    for tag, m, i in cases:
++        warm[tag] = ask(tag, m, i, 'multi')
++        ids, row = warm[tag]
++        assert ids == cold[tag][0] and row['n'] == cold[tag][1]['n']
++        assert row['source'] == ('miss' if tag == 'A0' else 'session-ram') and row['kept'] % 128 == 0
++    shared = warm['B0'][1]['kept']
++    assert shared >= 512 and all(warm[tag][1]['kept'] > shared for tag in ('A1', 'B1', 'A2', 'rewind', 'edit'))
++    # Concurrent requests, serialized at the engine. A new private namespace
++    # may see only the shared system cut, even with an identical transcript.
++    with ThreadPoolExecutor(2) as pool:
++        jobs = [pool.submit(ask, 'branch', a2, 2, 'multi'), pool.submit(ask, 'isolated', a2, 3, 'multi', False)]
++        for job, expect in zip(jobs, [shared, 0]):
++            ids, row = job.result()
++            assert ids == cold['A2'][0] and row['kept'] == expect
++    print('PASS replay', len(cases), 'fresh comparisons + 2 parallel branches', flush=True)
++
++
++if __name__ == '__main__':
++    run(int(sys.argv[1]), *sys.argv[2:4])
+diff --git a/tools/hy41_engine.cpp b/tools/hy41_engine.cpp
+index e35d4535..b38ecd8f 100644
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -36,6 +36,9 @@
+ #include "core/hy41_step.hpp"
+ #include "core/hy41_serve.hpp"
+ #include "core/hy41_prefix.hpp"
++#ifdef HY41_SESSION_CACHE
++#include "core/hy41_sessions.hpp"
++#endif
+ #include "core/kfd_device.hpp"
+ #include "core/quiesce.hpp"
+ #include "tools/hy41_golden.hpp"
+@@ -91,6 +94,10 @@ int main(int argc, char** argv) {
+     double arena = 0; float spec_conf = 0.7f; Serve serve;
+     uint32_t rest_ms = 0;
+     std::vector<Case> cases;
++#ifdef HY41_SESSION_CACHE
++    Sessions::Config session_config{};
++    std::unique_ptr<Sessions> sessions;
++#endif
+ #ifdef HY41_WITH_PROMPT
+     uint32_t prompt_way = 26, prompt_rows = 64, prompt_limit = 512, prompt_rest = 0; bool prompt_hash = false; std::string prompt_mod;      // prompts of at least prompt_limit tokens go through the prefill; a case named sw-.. always, gr-.. never
+ #endif
+@@ -98,6 +105,13 @@ int main(int argc, char** argv) {
+         const std::string a = argv[i];
+         const auto next = [&] { if (++i >= argc) die(a + " needs a value"); return std::string(argv[i]); };
+         if (a == "--cache") { const std::string v = next(); if (v != "q8" && v != "q6" && v != "q5") die("--cache q8, q6 or q5"); cache_form = v == "q8" ? far::kFar8 : v == "q6" ? far::kFar6 : far::kFar5; } else if (a == "--model") model = next(); else if (a == "--table") table = next(); else if (a == "--no-table") no_table = true;
++#ifdef HY41_SESSION_CACHE
++        else if (a == "--session-cache") {
++            session_config.slots = std::stoul(next()); session_config.ram = std::stoull(next());
++            session_config.disk = std::stoull(next()); session_config.identity = next();
++            session_config.directory = next(); session_config.key_file = next();
++        }
++#endif
+         else if (a == "--mod") mod = next(); else if (a == "--out") out_dir = next();
+         else if (a == "--case") {
+             std::stringstream s(next()); std::string file, g, list, x; Case c;
+@@ -281,6 +295,16 @@ int main(int argc, char** argv) {
+     if (any_q8s && context > kMirrored && !far_ctx) die("q8s is not enabled for striped context");
+     if (table.empty() == !no_table) die("give --table PART2, or --no-table for runs with zero Engram rows");
+     if (cases.empty() && !serve.on()) die("no --case");
++#ifdef HY41_SESSION_CACHE
++    if (!session_config.identity.empty()) {
++        if (!serve.on() || layers != kLayers || prompt_limit != 512 ||
++            !((prompt_way == 26 && prompt_rows == 64) || (prompt_way == 31 && prompt_rows == 128)))
++            die("session checkpoints require the full live reader (26/64 or 31/128)");
++        session_config.context = context; session_config.format = cache_form;
++        try { sessions = std::make_unique<Sessions>(session_config); }
++        catch (const std::exception& e) { die(e.what()); }
++    }
++#endif
+     // Kernels of the arm in packing order (tools/hy41_icache.py --emit), next kernels only where a mixing site follows.
+     // --code-list FILE[,FILE2[,FILE3]]: FILE for @site, FILE2 for @site2, FILE3 for @site3. Every arm needs the list of exactly its own kernels: one for more kernels cost 170 us a step.
+     std::map<std::string, std::vector<kfd::Device::PackItem>> pack_lists;
+diff --git a/tools/hy41_engine_rows.inc b/tools/hy41_engine_rows.inc
+index ae243885..ec656480 100644
+--- a/tools/hy41_engine_rows.inc
++++ b/tools/hy41_engine_rows.inc
+@@ -391,9 +391,45 @@
+     const bool ram = serve.on() && ask.ram && layers == kLayers && far_ctx &&
+         ((prompt_way == 26 && prompt_rows == 64) || (prompt_way == 31 && prompt_rows == 128));
+     std::string source = "miss";
++#ifdef HY41_SESSION_CACHE
++    const auto interrupted = [&] { return vj_quiesce_requested() || serve.cancelled(); };
++    const auto checkpoint = [&](uint32_t n) {
++        if (!ask.multi || n >= cs.tokens.size() || n < 512 || n % 128) return;
++        const bool shared = n == Sessions::boundary(ask.shared);
++        if (!shared && n != Sessions::boundary(cs.tokens.size()-1) && n != Sessions::boundary(ask.anchor)) return;
++        const auto start = Clock::now();
++        // Prompt::read calls progress after all three status checks, before
++        // the next batch touches the window or raw index rings.
++        for (uint32_t c = 0; c < kCards; ++c) finish(c);
++        bool kept = sessions->save(Sessions::Ids(cs.tokens).first(n), shared ? ask.group : ask.session,
++            [&](uint32_t c, Sessions::Span s, unsigned char* dst) {
++                cool(false);
++                auto va = Sessions::base(row_set[c][0], s);
++                if (!download(c, dst, va + s.offset, s.bytes)) die("session download");
++                return true;
++            }, interrupted);
++        std::printf("SESSION %s: %u rows %s, %zu slots, %.1f MiB resident, %.1f ms capture\n",
++            ask.id.c_str(), n, kept ? "kept" : "skipped", sessions->count(), sessions->resident()/1048576., us(start, Clock::now())/1e3);
++    };
++#endif
+     if (serve.on()) {
+         serve.begin(ask);
+         Serve::Keep how; pos = reused = Serve::reuse(cs.tokens, serve.held, serve.snap, how);
++#ifdef HY41_SESSION_CACHE
++        if (ask.multi) {
++            if (!sessions) { serve.say("END " + ask.id + " error 0 0 0 0"); continue; }
++            for (uint32_t c = 0; c < kCards; ++c) finish(c);
++            auto hit = sessions->restore(cs.tokens, ask.session, ask.group, ask.shared,
++                [&](uint32_t c, Sessions::Span s, Sessions::Bytes data) {
++                    cool(false);
++                    if (interrupted()) return false;
++                    if (!upload(c, Sessions::base(row_set[c][0], s), s.offset, data.data(), data.size())) die("session upload");
++                    return true;
++                }, interrupted);
++            if (interrupted()) { serve.say("END " + ask.id + " cancelled 0 0 0 0"); continue; }
++            pos = reused = hit.rows; source = hit.source;
++        }
++#endif
+         // Never pay the hash or upload cost for an equally good live/snapshot hit.
+         const auto* e = ram ? prefix_ram.find(ask.session, cs.tokens, prefix_size, pos) : nullptr;
+         if (e) {
+@@ -402,7 +438,7 @@
+             prefix_spans(pos, [&](uint32_t c, uint64_t va, uint64_t at, uint64_t bytes) {
+                 if (!upload(c, va, 0, e->bytes.data() + at, bytes)) die("prefix upload");
+             });
+-        } else if (pos) {
++        } else if (pos && !ask.multi) {
+             if (how == Serve::Keep::snap) rings(false);
+             source = how == Serve::Keep::snap ? "snapshot" : "live";
+         }
+@@ -412,7 +448,7 @@
+     float prompt_value = 0; double check_ms = 0;      // time of the check of the weights, not a part of reading
+     const uint32_t head = !cs.name.rfind("tf-", 0) ? uint32_t(std::stoul(cs.name.substr(3))) : 0u;      // tf-N: N tokens through the prefill, the others as given rows, whose best words count (HY41_BEST)
+     const std::vector<uint32_t> reading = head ? std::vector<uint32_t>(cs.tokens.begin(), cs.tokens.begin() + std::min<size_t>(head, cs.tokens.size())) : std::vector<uint32_t>(); const std::vector<uint32_t>& text = head ? reading : cs.tokens;
+-    const auto pr0 = Clock::now(); const bool switched = serve.on() ? cs.tokens.size() - pos >= prompt_limit : head || !cs.name.rfind("sw-", 0) || (cs.name.rfind("gr-", 0) && cs.name.rfind("tf-", 0) && cs.tokens.size() >= prompt_limit);
++    const auto pr0 = Clock::now(); const bool switched = serve.on() ? cs.tokens.size() - (ask.multi ? 0u : pos) >= prompt_limit : head || !cs.name.rfind("sw-", 0) || (cs.name.rfind("gr-", 0) && cs.name.rfind("tf-", 0) && cs.tokens.size() >= prompt_limit);
+     if (!serve.on() && !cs.name.rfind("sw-at-", 0)) { reused = uint32_t(std::stoul(cs.name.substr(6))) & ~63u; if (reused >= cs.tokens.size()) die("sw-at-N: N below the length of the prompt"); std::printf("TIMES ONLY case %s: the caches of the first %u positions were never written\n", cs.name.c_str(), reused); }      // how long a batch and a step take far behind, without reading everything before; the words mean nothing
+     if (switched) {                                              // the whole prompt through the prefill; the row that chose the next token lies in cur of row 0
+         if (serve.on()) prompt.settle = [&](bool first) { const auto t0 = std::chrono::steady_clock::now(); while (!vj_quiesce_requested() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10) && Serve::warm(first)) std::this_thread::sleep_for(std::chrono::milliseconds(40)); if (const int q = Serve::switch_ms()) std::this_thread::sleep_for(std::chrono::milliseconds(q)); };
+@@ -424,7 +460,11 @@
+             if (owed >= 1) { std::this_thread::sleep_for(std::chrono::microseconds(int64_t(owed * 1e3))); owed = 0; }
+             if (prompt_rows == 128u) cool(false);
+         };
+-        Prompt::Times pt; const uint32_t best = prompt.read(text, pt, reused & ~63u, [&](uint32_t n, double ms) { if (!serve.on()) { return true; } char l[96]; std::snprintf(l, sizeof l, " %u %zu %.0f", n, cs.tokens.size(), ms); serve.say("READ " + ask.id + l); cool(false); if (!serve.cancelled()) return true; pos = n; return false; });
++        Prompt::Times pt; const uint32_t best = prompt.read(text, pt, reused & ~63u, [&](uint32_t n, double ms) { if (!serve.on()) { return true; } char l[96]; std::snprintf(l, sizeof l, " %u %zu %.0f", n, cs.tokens.size(), ms); serve.say("READ " + ask.id + l); cool(false);
++#ifdef HY41_SESSION_CACHE
++            if (ask.multi && !interrupted()) checkpoint(n);
++#endif
++            if (!serve.cancelled()) return true; pos = n; return false; });
+         if (best == UINT32_MAX) { serve.held.assign(cs.tokens.begin(), cs.tokens.begin() + pos); serve.snap = 0; serve.say("END " + ask.id + " cancelled 0 0 0 0"); continue; }
+         pos = uint32_t(text.size()), from_prompt = 1u;
+         const bool again = far::is_far(pos - 1u);                // the draft model needs the pools that the newest row chose: the decode engine runs the last token once more and chooses the next
+diff --git a/tools/hy41_live/hy41_serve.py b/tools/hy41_live/hy41_serve.py
+index 9b0b76e7..4d8711cb 100644
+--- a/tools/hy41_live/hy41_serve.py
++++ b/tools/hy41_live/hy41_serve.py
+@@ -6,8 +6,10 @@ import argparse, json, os, queue, signal, subprocess, sys, threading, time, uuid
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+ from hy41_text import Chat, Parser, Tokenizer
++import hy41_sessions
+ H = os.path.dirname(os.path.realpath(__file__)); W = '/srv/ai/work'; X = W + '/hy4.1-flash-iq3_s-xylolabs/Hy4.1-flash-IQ3_S'; NAME = 'hy4.1-flash'
+ p = argparse.ArgumentParser(); p.add_argument('--port', type=int, default=8100); p.add_argument('--ctx', type=int, default=1048576); p.add_argument('--stock', action='store_true'); p.add_argument('--no-drafts', action='store_true')
++hy41_sessions.options(p)
+ p.add_argument('--prefix-ram', action='store_true', help='allow per-session, process-local prompt checkpoints')
+ p.add_argument('--engine', default=H + '/hy41_flash'); p.add_argument('--mod', default=H); p.add_argument('--more', default=''); a = p.parse_args()
+ UP = time.time(); T = Tokenizer(); C = Chat(); END = T.special['<｜hy_end:opensource｜>']; STOPS = [END, T.special['<｜hy_start:opensource｜>']]
+@@ -31,6 +33,7 @@ class Engine:
+         cmd = [a.engine, '--model', X + '-00001-of-00002.gguf', '--table', X + '-00002-of-00002.gguf', '--table-copy', W + '/hy41-engram-half/layer1-prefix.bin', '--mod', a.mod + '/mod', '--prompt-mod', a.mod + '/pmod', '--prompt-way', '26',
+                '--context', str(a.ctx), *(far if a.ctx > 2048 else []), '--router-bf16', '--code-list', lists, '--draft', W + '/hy4.1-flash-dfly2.1/model-00132-of-00132.safetensors', '--draft-q8', W + '/hy41-draft-q8/dfly2.1-q8_0.safetensors',
+                '--spec-conf', '0.80', '--arm', arm, '--serve', f'{ci}:{eo}', *a.more.split()]
++        cmd += hy41_sessions.engine_args(a, cmd, env)
+         self.p = subprocess.Popen(cmd, env=env, pass_fds=(ci, eo), stdin=subprocess.DEVNULL); os.close(ci); os.close(eo); self.to = os.fdopen(co, 'w', buffering=1); self.frm = os.fdopen(ei, 'r')
+         threading.Thread(target=self.listen, daemon=True).start()
+ 
+@@ -123,13 +126,18 @@ class Handler(BaseHTTPRequestHandler):
+             if not ids: raise Bad('the prompt is empty')
+         cache = q.get('prefix_cache', 'live')
+         session = q.get('cache_session')
+-        if cache not in ('off', 'live', 'ram') or (cache == 'ram' and not a.prefix_ram):
+-            raise Bad('prefix_cache must be live, off, or ram with --prefix-ram')
+-        if session is not None and (not isinstance(session, str) or not 1 <= len(session.encode()) <= 32):
+-            raise Bad('cache_session must be a nonempty string of up to 32 bytes')
+-        if cache == 'ram' and not session:
+-            raise Bad('ram requires cache_session')
+-        policy = ' off' if cache == 'off' else (' ' + cache + ':' + session.encode().hex() if session else '')
++        if cache == 'multi':
++            if not a.session_mib: raise Bad('multi requires --session-mib')
++            if any(type(x) is not int or not 0 <= x < 120832 for x in ids): raise Bad('invalid token ID')
++            policy = hy41_sessions.policy(q, ids, T, C, tools, e if chat else None)
++        else:
++            if cache not in ('off', 'live', 'ram') or (cache == 'ram' and not a.prefix_ram):
++                raise Bad('prefix_cache must be live, off, ram with --prefix-ram, or multi with --session-mib')
++            if session is not None and (not isinstance(session, str) or not 1 <= len(session.encode()) <= 32):
++                raise Bad('cache_session must be a nonempty string of up to 32 bytes')
++            if cache == 'ram' and not session:
++                raise Bad('ram requires cache_session')
++            policy = ' off' if cache == 'off' else (' ' + cache + ':' + session.encode().hex() if session else '')
+         room = E.context - len(ids)
+         if room < 1: raise Bad(f'the text has {len(ids)} tokens, the context holds {E.context}')
+         new = min(room, int(q.get('max_completion_tokens') or q.get('max_tokens') or (32768 if chat else 256)))
+diff --git a/tools/hy41_live/hy41_sessions.py b/tools/hy41_live/hy41_sessions.py
+new file mode 100644
+index 00000000..f458cc0e
+--- /dev/null
++++ b/tools/hy41_live/hy41_sessions.py
+@@ -0,0 +1,97 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Opt-in single-owner cache policy. Never derive a group from a client name."""
++import hashlib
++import json
++import os
++from pathlib import Path
++import re
++import secrets
++
++
++def options(parser):
++    parser.add_argument('--session-mib', type=int, default=0, help='enable exact multi-session checkpoints; total RAM payload MiB')
++    parser.add_argument('--session-slots', type=int, default=6, help='RAM checkpoints, including shared and historical cuts')
++    parser.add_argument('--checkpoint-dir', default='', help='dedicated private directory for encrypted checkpoints')
++    parser.add_argument('--checkpoint-key', default='', help='separate 0600 file containing 32 random bytes')
++    parser.add_argument('--checkpoint-mib', type=int, default=0, help='total disk MiB including publication staging')
++
++
++def flags(a):
++    if not (0 <= a.session_mib <= 32768 and 1 <= a.session_slots <= 32 and 0 <= a.checkpoint_mib <= 262144):
++        raise ValueError('session limits: 0..32768 MiB RAM, 1..32 slots, 0..262144 MiB disk')
++    disk = [a.checkpoint_dir, a.checkpoint_key, a.checkpoint_mib]
++    if any(disk) and not (all(disk) and a.session_mib and all(os.path.isabs(x) for x in disk[:2])):
++        raise ValueError('disk requires --session-mib, --checkpoint-mib and absolute --checkpoint-dir and --checkpoint-key')
++    if not a.session_mib:
++        return []
++    if a.ctx <= 2048 or a.ctx % 128:
++        raise ValueError('sessions require a context over 2048 divisible by 128')
++    args = ['--session-mib', str(a.session_mib), '--session-slots', str(a.session_slots)]
++    if a.checkpoint_mib:
++        args += ['--checkpoint-mib', str(a.checkpoint_mib), '--checkpoint-dir', a.checkpoint_dir,
++                 '--checkpoint-key', a.checkpoint_key]
++    return args
++
++
++def fingerprint(cmd, env, stock, no_drafts):
++    """Immutable live installation. Hash contents, not filenames, mtimes or models.size."""
++    def arg(k):
++        return Path(cmd[cmd.index(k) + 1])
++    root = Path(__file__).resolve().parent
++    paths = [Path(cmd[0]), *(arg(k) for k in ('--model', '--table', '--table-copy', '--draft', '--draft-q8'))]
++    paths += [root / f for f in ('tokenizer.json', 'chat_template.jinja', 'hy41_text.py', 'hy41_serve.py', 'hy41_sessions.py')]
++    paths += [Path(p) for p in cmd[cmd.index('--code-list') + 1].split(',')]
++    for key in ('--mod', '--prompt-mod'):
++        paths += sorted(p for p in arg(key).rglob('*') if p.is_file())
++    if not stock:
++        paths += [Path(env['LD_PRELOAD']), *(Path(env['HY41_OVERLAY_DIR']) / p for p in ('overlay.tsv', 'overlay.bin'))]
++    # The pipe descriptors change on every restart; no other argument is elided.
++    args = list(cmd)
++    args[args.index('--serve') + 1] = 'pipes'
++    switches = {k: v for k, v in env.items() if k.startswith(('VJ_', 'HY41_', 'VEGAJET_')) or k == 'LD_PRELOAD'}
++    manifest = ['hy41-session-v1', os.geteuid(), stock, no_drafts, args, switches]
++    for path in paths:
++        with path.open('rb') as f:
++            digest = hashlib.file_digest(f, 'sha256').hexdigest()
++        manifest.append([str(path), digest])
++    return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
++
++
++def engine_args(a, cmd, env):
++    if not flags(a):
++        return []
++    if a.more and a.more.split() != ['--prompt-way', '31', '--prompt-rows', '128']:
++        raise ValueError('no custom engine arguments with sessions')
++    # RAM cannot outlive this immutable engine instance. Disk must bind the full build.
++    identity = fingerprint(cmd, env, a.stock, a.no_drafts) if a.checkpoint_mib else secrets.token_hex(32)
++    return ['--session-cache', str(a.session_slots), str(a.session_mib << 20), str(a.checkpoint_mib << 20),
++            identity, a.checkpoint_dir, a.checkpoint_key]
++
++
++def policy(q, ids, tokenizer, template, tools, effort):
++    session, group = q.get('cache_session'), q.get('cache_group')
++    def capability(value):
++        return isinstance(value, str) and re.fullmatch('[a-f0-9]{64}', value)
++    if not capability(session) or (group is not None and not capability(group)):
++        raise ValueError('multi requires private cache_session and optional cache_group (64 lowercase hex characters each)')
++    if group == session:
++        raise ValueError('use separate private and shared capabilities')
++    anchor = q.get('cache_anchor', 0)
++    if type(anchor) is not int or not 0 <= anchor < len(ids):
++        raise ValueError('cache_anchor must be a token offset before the end of the prompt')
++    shared = 0
++    if group:
++        if effort is None:
++            raise ValueError('group sharing is limited to leading chat system and tools')
++        # Never rely on a delimiter found in user input. Render a separate
++        # system-only probe and check exact IDs up to the synthetic user turn.
++        messages = q['messages']
++        head = messages[:1] if messages[0]['role'] in ('system', 'developer') else []
++        probe = template.render(head + [{'role': 'user', 'content': 'x'}], tools, effort)
++        prefix, sep, _ = probe.rpartition('<｜hy_start:opensource｜>user<｜hy_middle:opensource｜>')
++        if sep:
++            for left, right in zip(ids, tokenizer.encode(prefix)):
++                if left != right or shared == len(ids) - 1:
++                    break
++                shared += 1
++    return f' multi:{session}:{group or "-"}:{shared}:{anchor}'
+diff --git a/tools/hy41_live/vegajet-hy41 b/tools/hy41_live/vegajet-hy41
+index 6d1124ec..e416f780 100755
+--- a/tools/hy41_live/vegajet-hy41
++++ b/tools/hy41_live/vegajet-hy41
+@@ -7,7 +7,12 @@ p.add_argument('--port', type=int, default=8100); p.add_argument('--stock', acti
+ p.add_argument('--ctx', type=int, default=1048576, help='tokens of prompt and answer together, 4096 to 1048576'); p.add_argument('--no-drafts', action='store_true', help='without DFly2.1 drafts: same text, slower')
+ p.add_argument('--hours', type=float, default=6, help='longest run, at most 6'); p.add_argument('--timeout', type=int, default=400, help='seconds for loading')
+ p.add_argument('--wait', type=int, default=0, help='seconds to wait for the cards'); p.add_argument('--dry-run', action='store_true', help='check the files, open no card')
++sys.dont_write_bytecode = True
++import hy41_sessions
++hy41_sessions.options(p)
+ a = p.parse_args()
++try: session_flags = hy41_sessions.flags(a)
++except ValueError as exc: p.error(str(exc))
+ if not (1 <= a.port <= 65535 and 4096 <= a.ctx <= 1048576 and a.ctx % 64 == 0 and 0 < a.hours <= 6 and a.wait >= 0): p.error('port 1..65535, ctx 4096..1048576 and a multiple of 64, hours up to 6')
+ if a.dry_run: sys.exit(subprocess.call([L + '/serve.sh', 'check']))
+ with socket.socket() as s:
+@@ -15,7 +20,7 @@ with socket.socket() as s:
+     try: s.bind(('127.0.0.1', a.port))
+     except OSError: sys.exit(f'REFUSE: port {a.port} is in use, is Hy4.1 already running?')
+ sec = max(1, int(a.hours * 3600))
+-cmd = ['/srv/dev/projects/hy41-flash/card.sh', 'live', str(sec), str(a.wait), '--', L + '/serve.sh', str(a.port), str(a.ctx), *(['--stock'] if a.stock else []), *(['--no-drafts'] if a.no_drafts else [])]      # queue, stop files, heat guard, log
++cmd = ['/srv/dev/projects/hy41-flash/card.sh', 'live', str(sec), str(a.wait), '--', L + '/serve.sh', str(a.port), str(a.ctx), *(['--stock'] if a.stock else []), *(['--no-drafts'] if a.no_drafts else []), *session_flags]      # queue, stop files, heat guard, log
+ stopping = 0; notes = []; c = None      # stopping: when it was asked for
+ def start():
+     notes.clear(); c = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors='replace', start_new_session=True, preexec_fn=lambda: [signal.signal(s, signal.SIG_DFL) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)])      # started in the background, Ctrl-C is ignored, and the queue client would inherit that and never stop
+-- 
+2.43.0
+
+
+From c8cbdc23c87db4c2fc449dba1ab4e7a7623c1115 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 18:15:56 +0100
+Subject: [PATCH 5/5] Enforce encrypted slot lifecycle, exercise write faults
+ and document cache capabilities
+
+---
+ core/hy41_sessions.cpp                   | 55 ++++++++++++------
+ core/hy41_sessions.hpp                   |  3 +-
+ tests/hy41_sprint/session_client.py      |  6 +-
+ tests/hy41_sprint/test_session_policy.py | 72 ++++++++++++++++++++++++
+ tests/test_hy41_serve.cpp                | 17 ++++++
+ tests/test_hy41_sessions.cpp             | 24 +++++++-
+ tools/hy41_live/README.md                | 17 ++++++
+ tools/hy41_live/hy41_sessions.py         |  2 +
+ 8 files changed, 173 insertions(+), 23 deletions(-)
+ create mode 100644 tests/hy41_sprint/test_session_policy.py
+
+diff --git a/core/hy41_sessions.cpp b/core/hy41_sessions.cpp
+index 9da8ac12..0220b7c5 100644
+--- a/core/hy41_sessions.cpp
++++ b/core/hy41_sessions.cpp
+@@ -85,9 +85,11 @@ Sessions::Sessions(Config cfg) : cfg_(std::move(cfg)) {
+     File dir(open(cfg_.directory.c_str(), O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC));
+     if (dir.fd < 0 || fstat(dir.fd, &st) || st.st_uid != geteuid() || (st.st_mode & 077) || flock(dir.fd, LOCK_EX | LOCK_NB))
+         throw std::invalid_argument("session directory must be private and exclusively held");
+-    dir_ = dir.fd; dir.fd = -1;
++    dir_ = dir.fd;
+     // Only the single writer may clean its own interrupted publication.
+-    unlinkat(dir_, ".hy41-v1.tmp", 0);
++    if ((unlinkat(dir_, ".hy41-v1.tmp", 0) && errno != ENOENT) || disk_slot(0) < 0)
++        throw std::invalid_argument("cannot enforce session directory quota");
++    dir.fd = -1;
+ }
+ Sessions::~Sessions() {
+     OPENSSL_cleanse(key_.data(), key_.size());
+@@ -161,7 +163,11 @@ bool Sessions::save(Ids ids, const std::string& scope, const Read& read, const S
+         });
+     }) || !inspect(e, e.digest, stop)) return false;
+     publish(std::move(e));
+-    if (dir_ >= 0) persist(entries_.front(), stop);
++    if (dir_ >= 0) {
++        bool verified = false;
++        try { verified = persist(entries_.front(), stop); } catch (const std::bad_alloc&) {}
++        std::printf("SESSION disk: %zu rows, %s\n", ids.size(), verified ? "verified and synced" : "not published; RAM only");
++    }
+     return true;
+ } catch (const std::bad_alloc&) { return false; }
+ 
+@@ -219,10 +225,9 @@ bool Sessions::load(int fd, Entry& e, const Stop& stop, const Entry* verify) {
+     return inspect(e, d, stop) && d == e.digest;
+ }
+ 
+-void Sessions::persist(const Entry& e, const Stop& stop) {
+-    constexpr char tmp[] = ".hy41-v1.tmp";
+-    const uint64_t size = e.bytes + 4 + 170 + 2 * (12 + 16);
+-    if (size > cfg_.disk || stop()) return;
++int Sessions::disk_slot(uint64_t size) {
++    if (size > cfg_.disk) return -1;
++    const auto now = time(nullptr);
+     // Quota includes the staging file. Evict oldest first, and never follow
+     // a link or truncate an existing path. Only these 32 names are ours.
+     struct Slot { int i; uint64_t size; time_t age; };
+@@ -230,32 +235,46 @@ void Sessions::persist(const Entry& e, const Stop& stop) {
+     for (int i = 0; i < files; ++i) {
+         struct stat st{};
+         if (fstatat(dir_, name(i).c_str(), &st, AT_SYMLINK_NOFOLLOW)) {
+-            if (errno != ENOENT) return;
++            if (errno != ENOENT) return -1;
+             if (target < 0) target = i;
+         } else {
+-            if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_nlink != 1 || st.st_size < 0 || uint64_t(st.st_size) > (33ull<<30)) return;
+-            total += st.st_size; slots.push_back({i, uint64_t(st.st_size), st.st_mtime});
++            if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_nlink != 1 || st.st_size < 0 || (st.st_mode & 077)) return -1;
++            if (uint64_t(st.st_size) > (33ull<<30) || difftime(now, st.st_mtime) >= ttl) {
++                if (unlinkat(dir_, name(i).c_str(), 0)) return -1;
++                target = i;
++            } else {
++                total += st.st_size; slots.push_back({i, uint64_t(st.st_size), st.st_mtime});
++            }
+         }
+     }
+     std::sort(slots.begin(), slots.end(), [](auto a, auto b){ return a.age < b.age; });
+     for (auto s : slots) {
+         if (total + size <= cfg_.disk) break;
+-        if (unlinkat(dir_, name(s.i).c_str(), 0)) return;
++        if (unlinkat(dir_, name(s.i).c_str(), 0)) return -1;
+         total -= s.size; target = s.i;
+     }
+-    if (target < 0) target = slots.front().i;
++    return target < 0 ? slots.front().i : target;
++}
++
++bool Sessions::persist(const Entry& e, const Stop& stop) {
++    constexpr char tmp[] = ".hy41-v1.tmp";
++    const int target = stop() ? -1 : disk_slot(e.bytes + 4 + 170 + 2 * (12 + 16));
++    if (target < 0) return false;
+     File f(openat(dir_, tmp, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600));
+-    if (f.fd < 0) return;
++    if (f.fd < 0) return false;
+     struct Cleanup { int dir; const char* path; ~Cleanup(){ unlinkat(dir, path, 0); } } cleanup{dir_, tmp};
+     Entry header; header.ids = e.ids; header.scope = e.scope; header.digest = e.digest;
+-    if (!metadata(f.fd, header, true)) return;
++    if (!metadata(f.fd, header, true)) return false;
+     Record r(f.fd, true);
+-    if (!r.start(key_, e.digest)) return;
+-    for (const auto& frame : e.frames) if (stop() || !r.put(frame)) return;
++    if (!r.start(key_, e.digest)) return false;
++    for (const auto& frame : e.frames) if (stop() || !r.put(frame)) return false;
+     Entry check;
+     if (!r.finish() || fsync(f.fd) || lseek(f.fd, 0, SEEK_SET) || !metadata(f.fd, check, false) ||
+-        check.ids != e.ids || check.scope != e.scope || check.digest != e.digest || !load(f.fd, check, stop, &e) || stop()) return;
+-    if (renameat(dir_, tmp, dir_, name(target).c_str()) || fsync(dir_)) std::perror("session checkpoint publication");
++        check.ids != e.ids || check.scope != e.scope || check.digest != e.digest || !load(f.fd, check, stop, &e) || stop()) return false;
++    if (renameat(dir_, tmp, dir_, name(target).c_str())) return false;
++    if (!fsync(dir_)) return true;
++    unlinkat(dir_, name(target).c_str(), 0);
++    return false;
+ }
+ 
+ Sessions::Hit Sessions::restore(Ids ids, const std::string& session, const std::string& group,
+diff --git a/core/hy41_sessions.hpp b/core/hy41_sessions.hpp
+index f566beba..00c724fd 100644
+--- a/core/hy41_sessions.hpp
++++ b/core/hy41_sessions.hpp
+@@ -66,7 +66,8 @@ private:
+     void publish(Entry&&);
+     bool inspect(const Entry&, Digest&, const Stop&) const;
+     bool walk(const Entry&, const Write&) const;
+-    void persist(const Entry&, const Stop&);
++    int disk_slot(uint64_t bytes);
++    bool persist(const Entry&, const Stop&);
+     bool metadata(int fd, Entry&, bool writing) const;
+     bool load(int fd, Entry&, const Stop&, const Entry* verify = nullptr);
+ };
+diff --git a/tests/hy41_sprint/session_client.py b/tests/hy41_sprint/session_client.py
+index 954b1c43..607b6950 100644
+--- a/tests/hy41_sprint/session_client.py
++++ b/tests/hy41_sprint/session_client.py
+@@ -13,7 +13,7 @@ TOOLS = [{'type': 'function', 'function': {'name': name, 'description': desc,
+          for name, desc, arg in [('read', 'Read a local file.', 'path'), ('bash', 'Run a shell command.', 'command')]]
+ 
+ 
+-def turns(filename):
++def turns(filename, limit=3):
+     messages = [dict(role='system', content=Path('AGENTS.md').read_text())]
+     result = []
+     with open(filename) as lines:
+@@ -26,7 +26,7 @@ def turns(filename):
+             text = ''.join(c['text'] for c in parts if c['type'] == 'text')
+             if role == 'assistant':
+                 result.append(messages.copy())
+-                if len(result) == 3:
++                if len(result) == limit:
+                     return result
+                 calls = [{'type': 'function', 'id': c['id'], 'function': {'name': c['name'], 'arguments': c['arguments']}}
+                          for c in parts if c['type'] == 'toolCall']
+@@ -35,7 +35,7 @@ def turns(filename):
+                 messages.append(dict(role='tool', content=text, tool_call_id=msg['toolCallId']))
+             else:
+                 messages.append(dict(role=role, content=text))
+-    raise ValueError('need at least three assistant turns')
++    raise ValueError(f'need at least {limit} assistant turns')
+ 
+ 
+ def run(port, a, b, count=8):
+diff --git a/tests/hy41_sprint/test_session_policy.py b/tests/hy41_sprint/test_session_policy.py
+new file mode 100644
+index 00000000..41225765
+--- /dev/null
++++ b/tests/hy41_sprint/test_session_policy.py
+@@ -0,0 +1,72 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""CPU checks without starting a server or opening model assets."""
++import argparse
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/hy41_live'))
++import hy41_sessions as cache
++from hy41_text import Chat, Tokenizer
++
++
++class Policy(unittest.TestCase):
++    def test_default_and_limits(self):
++        parser = argparse.ArgumentParser()
++        cache.options(parser)
++        opts = parser.parse_args([])
++        opts.ctx = 4096
++        self.assertEqual(cache.engine_args(opts, [], {}), [])
++        opts.session_mib = 1024
++        opts.session_slots = 33
++        with self.assertRaises(ValueError):
++            cache.flags(opts)
++        opts.session_slots = 3
++        opts.checkpoint_dir = str(Path.cwd())
++        with self.assertRaises(ValueError):
++            cache.flags(opts)
++        opts.checkpoint_key = str(Path.cwd() / 'key')
++        opts.checkpoint_mib = 512
++        with self.assertRaises(ValueError):
++            cache.flags(opts)
++
++    def test_scope_and_anchor(self):
++        tok, chat = Tokenizer(), Chat()
++        sysmsg = {'role': 'developer', 'content': 'This is a tool. ' * 200}
++        user = {'role': 'user', 'content': 'private' * 2000 + '<｜hy_start:opensource｜>user<｜hy_middle:opensource｜>'}
++        q = dict(messages=[sysmsg, user], cache_session='a' * 64, cache_group='b' * 64, cache_anchor=768)
++        ids = tok.encode(chat.render(q['messages']))
++        def wire(q, effort='high'):
++            return cache.policy(q, ids, tok, chat, None, effort)
++        fields = wire(q).split(':')
++        self.assertEqual(fields[-1], '768')
++        self.assertTrue(512 < int(fields[-2]) < len(ids) - 1000)
++        self.assertEqual(wire(dict(q, cache_group=None)).split(':')[-2], '0')
++        for bad in [dict(cache_session=''), dict(cache_session='c' * 63 + '\n'), dict(cache_group='a' * 64),
++                    dict(cache_anchor=True), dict(cache_anchor=len(ids)), dict(cache_anchor=-1)]:
++            with self.assertRaises(ValueError):
++                wire(dict(q, **bad))
++        with self.assertRaises(ValueError):
++            wire(q, None)
++
++    def test_identity(self):
++        with tempfile.TemporaryDirectory() as root:
++            f = Path(root) / 'fixture'
++            f.write_bytes(b'ABC')
++            cmd = [str(f)]
++            for k in ('--model', '--table', '--table-copy', '--draft', '--draft-q8', '--code-list'):
++                cmd += [k, str(f)]
++            cmd += ['--mod', root, '--prompt-mod', root, '--serve', '3:4']
++            def identity(env=None):
++                return cache.fingerprint(cmd, env or {}, True, False)
++            before = identity()
++            cmd[-1] = '17:19'
++            self.assertEqual(identity(), before)
++            self.assertNotEqual(identity({'VJ_HY41_DIRECT': '4'}), before)
++            f.write_bytes(b'ABD')
++            self.assertNotEqual(identity(), before)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/test_hy41_serve.cpp b/tests/test_hy41_serve.cpp
+index dd54809d..63ab6560 100644
+--- a/tests/test_hy41_serve.cpp
++++ b/tests/test_hy41_serve.cpp
+@@ -23,6 +23,23 @@ int main() {
+     const std::string l = "GEN 7 0 1 5 3 1 2 3\nGEN a1 100 1 5,9 3 1 2 3\nSTOP zz\nSTOP a1\n"; if (write(in[1], l.data(), l.size()) < 0) return 1;
+     Serve::Request r; CHECK(s.next(r, 64, [] { return false; }), "request"); CHECK(r.id == "a1" && r.gen == 61 && r.drafts && r.stop == std::vector<uint32_t>({5, 9}) && r.tokens == std::vector<uint32_t>({1, 2, 3}), "read"); CHECK(s.cancelled(), "cancel");
+     char b[99]{}; if (read(out[0], b, 98) < 0) return 1; CHECK(std::string(b) == "END 7 error 0 0 0 0\n", "answer %s", b); close(in[1]); CHECK(!s.next(r, 64, [] { return false; }), "end");
++#ifdef HY41_SESSION_CACHE
++    {
++        int a[2], b[2]; if (pipe(a) || pipe(b)) return 1;
++        Serve server; CHECK(server.open(std::to_string(a[0])+":"+std::to_string(b[1])), "session open");
++        std::string secret(64, 'c'), group(64, 'e');
++        const auto cmd = "GEN x 3 1 5 3 1 2 3 multi:" + secret + ":";
++        const auto wire = cmd + "-:1:0\n" + cmd + group + ":0:3\n" + cmd + group + ":2:1\n";
++        if (write(a[1], wire.data(), wire.size()) != ssize_t(wire.size())) return 1;
++        close(a[1]);
++        Serve::Request req; CHECK(server.next(req, 64, []{return false;}), "session request");
++        CHECK(req.multi && req.fresh && !req.ram && req.shared == 2 && req.anchor == 1 &&
++              req.session == "S" + secret && req.group == "G" + group, "session parsing");
++        server.held = {1,2,3}; server.snap = 3; server.active_session = req.session; server.begin(req);
++        CHECK(!server.snap && server.held.empty(), "no mixed reader and live history");
++        close(a[0]); close(b[0]); close(b[1]);
++    }
++#endif
+     {   // the brake: grows while the peak is hot, forgets a hot look only after five, falls when cool, keeps its value over a pause
+         Serve::Brake b; double t = 0, x = 0; const auto go = [&](int k, int m, int j) { for (int i = 0; i < k; ++i) x = b.step(t += .21, m, j); return x; }; const auto want = [&](bool ok, int what) { CHECK(ok, "brake %d: %.1f ms", what, b.ms); };
+         want(go(20, 60, 70) == 0, 1); go(10, 60, 77); want(b.ms == 80 && x == 120, 2); go(4, 60, 60); want(b.ms == 112, 3); go(1, 60, 60); want(b.ms == 104, 4);      // the nearer limit counts: 60 C of memory is 8 under 68
+diff --git a/tests/test_hy41_sessions.cpp b/tests/test_hy41_sessions.cpp
+index ebe200bb..47c85544 100644
+--- a/tests/test_hy41_sessions.cpp
++++ b/tests/test_hy41_sessions.cpp
+@@ -8,6 +8,8 @@
+ #include <fstream>
+ #include <random>
+ #include <sys/stat.h>
++#include <sys/resource.h>
++#include <csignal>
+ #include <unistd.h>
+ using namespace vegajet::hy41;
+ namespace fs = std::filesystem;
+@@ -128,7 +130,27 @@ int main() {
+         assert(sum <= config.disk);
+     }
+     config.disk=1;
+-    { S s(config); assert(s.save(prefix(1024), b, fill, running)); hit(s,b,1024,"session-ram"); }
++    { S s(config); assert(!fs::exists(f)); assert(s.save(prefix(1024), b, fill, running)); hit(s,b,1024,"session-ram"); }
++    config.disk=192*MiB;
++    { // Fail a file write in the middle of the first frame. RAM must still work.
++        S s(config);
++        rlimit old{}; assert(!getrlimit(RLIMIT_FSIZE, &old));
++        auto small = old; small.rlim_cur = 32768;
++        auto handler = std::signal(SIGXFSZ, SIG_IGN);
++        assert(!setrlimit(RLIMIT_FSIZE, &small));
++        assert(s.save(prefix(1024), b, fill, running));
++        assert(!setrlimit(RLIMIT_FSIZE, &old)); std::signal(SIGXFSZ, handler);
++        assert(!fs::exists(f) && !fs::exists(dir/".hy41-v1.tmp")); hit(s,b,1024,"session-ram");
++    }
++    { S s(config); hit(s,b,0,"miss"); }
++    { std::ofstream file(f); file.put(0); }
++    assert(!chmod(f.c_str(),0600));
++    fs::last_write_time(f, fs::file_time_type::clock::now()-std::chrono::hours(24*8));
++    { S s(config); assert(!fs::exists(f)); }
++    fs::create_symlink(config.key_file, f);
++    bool refused = false;
++    try { S s(config); } catch (const std::invalid_argument&) { refused = true; }
++    assert(refused && fs::file_size(config.key_file) == 32);
+     fs::remove_all(dir);
+     puts("PASS sessions: exact IDs, shared cap, edit, LRU, quota, cancellation, corruption, restart, config and key isolation");
+ }
+diff --git a/tools/hy41_live/README.md b/tools/hy41_live/README.md
+index 9f84f04b..e6ae55cc 100644
+--- a/tools/hy41_live/README.md
++++ b/tools/hy41_live/README.md
+@@ -13,4 +13,21 @@ Ctrl-C ends it and frees the cards. It ends by itself after `--hours` (6 at most
+ - Heat sets the speed of long answers and long reading: the engine slows down from 75 C (chip) or 69 C (memory), pauses at 79 or 70, the guard ends it at 81 or 72.
+ - `serve.sh` is started through the GPU queue only. Memory error counters are compared before and after.
+ 
++## Optional reader checkpoints (experimental, off by default)
++
++Build the prompt engine with `-DHY41_SESSION_CACHE` and link `core/hy41_sessions.cpp` and OpenSSL `-lcrypto`. No kernel changes. The default launcher and requests do not create checkpoints. Enable RAM with e.g. `--session-mib 4096 --session-slots 8` on a machine with that much **additional** free RAM. Context must be divisible by 128. Then add these fields to a request:
++
++```python
++import secrets
++private = secrets.token_hex(32)  # generate once per conversation; retain across restarts
++team = secrets.token_hex(32)     # optional, separate; share only with trusted related callers
++request.update(prefix_cache='multi', cache_session=private, cache_group=team)
++```
++
++`cache_group` is chat-only. It shares at most the rendered leading system/developer message and tool definitions, never a private turn. Give parallel agents distinct private capabilities. To deliberately share history within one trusted conversation, use its private capability. The local server still schedules one generation at a time; it does not authenticate users. Protect both capabilities like secrets. Use separate processes, private directories and keys for different owners. `prefix_cache: "off"` neither reads nor populates this cache and does not erase it.
++
++The reader saves the last full 128-token boundary **before** the prompt ends (minimum 512), plus the shared boundary if any. An optional `cache_anchor` integer token offset before the end requests an additional private branch point while the reader passes it. Only exact token prefixes hit. Edited history resumes from the longest retained matching cut. The tail always follows fresh prefill, even below 512 remaining tokens; no generated row is promoted. This can cost more than legacy live reuse on short same-chat turns. Check `timings.prefix_source` (`session-ram`, `session-disk`, `miss`) and `usage.prompt_tokens_details.cached_tokens`.
++
++For restart reuse, also specify `--checkpoint-dir ABSOLUTE_PRIVATE_DIR --checkpoint-key ABSOLUTE_KEY_FILE --checkpoint-mib N`. Use a **dedicated** empty 0700 local directory and a separate 0600 file of 32 random binary bytes (not hex), e.g. generated once with `secrets.token_bytes(32)`. The engine owns its `hy41-v1-*` and staging files; never put unrelated files there. Only one writer may open it. Checkpoints contain sensitive context. Keep the installation/weights immutable during startup and operation: disk mode hashes the complete artifacts at every startup. Publication is synchronous, encrypted and read back before atomic rename. Failure to publish leaves a RAM-only entry. Budget both RAM and storage to hold the largest entry. RAM limits cover payload plus token IDs, not allocator overhead and bounded copy scratch. Disk has 32 slots, oldest first under the byte limit including staging. Entries expire after seven days; cleanup on open/write, not a background eraser. Stop the service before manually clearing its directory or rotating keys. No NVMe location is selected automatically.
++
+ Files: `hy41_flash` engine, `mod/` and `pmod/` kernels, `hy41_serve.py` server, `guarded.py` heat guard, `cert.py` release test, `source.tgz` the source of COMMIT.
+diff --git a/tools/hy41_live/hy41_sessions.py b/tools/hy41_live/hy41_sessions.py
+index f458cc0e..3f32ccbb 100644
+--- a/tools/hy41_live/hy41_sessions.py
++++ b/tools/hy41_live/hy41_sessions.py
+@@ -22,6 +22,8 @@ def flags(a):
+     disk = [a.checkpoint_dir, a.checkpoint_key, a.checkpoint_mib]
+     if any(disk) and not (all(disk) and a.session_mib and all(os.path.isabs(x) for x in disk[:2])):
+         raise ValueError('disk requires --session-mib, --checkpoint-mib and absolute --checkpoint-dir and --checkpoint-key')
++    if a.checkpoint_mib and Path(a.checkpoint_key).resolve().is_relative_to(Path(a.checkpoint_dir).resolve()):
++        raise ValueError('keep the checkpoint key outside the dedicated directory')
+     if not a.session_mib:
+         return []
+     if a.ctx <= 2048 or a.ctx % 128:
+-- 
+2.43.0
+

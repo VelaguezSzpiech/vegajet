@@ -1,0 +1,10 @@
+[autotune] Compiled 24 variants in 9.72s -> 6 gate survivors
+
+=== TOP SURVIVORS ===
+# 1 v003 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 7, 'SPLIT_K': 8, 'PIPE': 0, 'LOCK': 0, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+# 2 v004 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 7, 'SPLIT_K': 8, 'PIPE': 0, 'LOCK': 1, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+# 3 v000 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 7, 'SPLIT_K': 4, 'PIPE': 0, 'LOCK': 0, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+# 4 v001 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 7, 'SPLIT_K': 4, 'PIPE': 0, 'LOCK': 1, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+# 5 v005 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 7, 'SPLIT_K': 8, 'PIPE': 0, 'LOCK': 2, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+# 6 v002 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 7, 'SPLIT_K': 4, 'PIPE': 0, 'LOCK': 2, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+[autotune] Best saved to /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/tall1/best.hsaco

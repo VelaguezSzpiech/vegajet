@@ -1,0 +1,2 @@
+T=/srv/dev-bulk/builds/ds41-iq1m-clctx; export TMPDIR=/dev/shm/clctx; cd ${2:-$T/chatsave}; O=$(ls $T/chatsavef3/obj/*.o | grep -v 'iq_prefill_decode\|iq_tile_prefill')
+rm -f /dev/shm/clctx/${3:-$1}; nice -n19 taskset -c 0-8,12-20 g++ -std=c++17 -O1 -fopenmp -fno-access-control -I$T/gbuild-ship/generated -I. -Iinclude -Itools -I/usr/include/libdrm tests/$1.cpp $O -o /dev/shm/clctx/${3:-$1} -lpthread -ldl 2>&1 | grep -E "error|undefined|warning: unused" | head -12

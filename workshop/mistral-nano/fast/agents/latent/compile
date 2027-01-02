@@ -1,0 +1,10 @@
+set -eu
+D=/srv/dev/opt/therock-7.12
+P=/srv/dev/projects/m5n-fast
+B=/srv/dev-bulk/builds/m5n/fast
+export P B PATH="$D/lib/llvm/bin:$PATH" VJ_ALLOW_GPU=0 TMPDIR="$PWD/tmp"
+printf 'vj_m5n_up_lat_fast_m4=320\n' >tmp/abi
+bash "$B/verified-build" latent-up "$D/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$P" -I"$P/ops/kernels/m5n" -DM5N_LONG_SWARM  -x hip latent.hip -o tmp/latent.bundle
+bash "$B/verified-build" latent-unbundle clang-offload-bundler --type=o --unbundle --input=tmp/latent.bundle --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output=tmp/latent.co
+llvm-objdump -d --mcpu=gfx906 tmp/latent.co >tmp/latent.isa
+python3 -B "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src latent.hip --kernarg-map tmp/abi --require-abi-set tmp/latent.co

@@ -1,0 +1,102 @@
+{
+  "checks": [
+    {
+      "detail": {
+        "algorithm": "mtp_depth",
+        "aux_layer_ids": [
+          40
+        ],
+        "engine_id": "nano",
+        "preset": "mtp_depth3_english",
+        "read_only_workspace": true,
+        "repack_format": "mtp_safetensors"
+      },
+      "hard": true,
+      "name": "engine_descriptor",
+      "ok": true
+    },
+    {
+      "detail": {
+        "aux_layer_ids": [
+          40
+        ]
+      },
+      "hard": true,
+      "name": "aux_layers",
+      "ok": true
+    },
+    {
+      "detail": {
+        "expert_scheme": null,
+        "scheme": "q8_0",
+        "supported": [
+          "none",
+          "q8_0",
+          "fp8_e4m3_e8m0",
+          "mxfp8",
+          "mxfp4",
+          "w4_g32",
+          "vj_q2_dot8"
+        ]
+      },
+      "hard": true,
+      "name": "qat_scheme",
+      "ok": true
+    },
+    {
+      "detail": {
+        "max_non_divergent": 20.0,
+        "preset_value": 1.0,
+        "value": 1.0
+      },
+      "hard": true,
+      "name": "expert_lr_multiplier",
+      "ok": true
+    },
+    {
+      "detail": {
+        "estimated_peak_gib": 9.031,
+        "hard_limit_gib": 24.0,
+        "limit_gib": 24.0
+      },
+      "hard": true,
+      "name": "vram_budget",
+      "ok": true
+    },
+    {
+      "detail": {
+        "aux_layers": 1,
+        "dataset_dir": "/srv/dev-bulk/datasets/torchspec/nano-english/track1",
+        "eval_samples": 9,
+        "hidden_dim": 3072,
+        "language": "en",
+        "seq_len": 299,
+        "train_samples": 18
+      },
+      "hard": true,
+      "name": "dataset_integrity",
+      "ok": true
+    },
+    {
+      "detail": {
+        "available": true,
+        "ok": true,
+        "path": "$HOME/.local/bin/gpuq",
+        "required": false
+      },
+      "hard": false,
+      "name": "gpuq_available",
+      "ok": true
+    }
+  ],
+  "device": "cpu",
+  "engine_id": "nano",
+  "failed": [],
+  "gpuq": {
+    "available": true,
+    "ok": true,
+    "path": "$HOME/.local/bin/gpuq"
+  },
+  "ok": true,
+  "preset": "mtp_depth3_english"
+}

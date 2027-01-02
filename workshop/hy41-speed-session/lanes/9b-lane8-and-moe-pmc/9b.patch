@@ -1,0 +1,517 @@
+diff --git a/core/hy41_wide_dense.hpp b/core/hy41_wide_dense.hpp
+index 254ecd7..f77e0a5 100644
+--- a/core/hy41_wide_dense.hpp
++++ b/core/hy41_wide_dense.hpp
+@@ -158,7 +158,7 @@ bool dense_packet(const Work& work,size_t i,Launch& out) {
+         return all([&](const Launch& x,unsigned m,uint64_t){
+             auto b=a; b.s[0].x+=4ull*m*k.x_step; b.s[0].y+=4ull*m*k.y_step[0];
+             return same(x,b);
+-        }) && put("vj_hy41_rows_lane8_m12",r.gx,kDenseM12Block,RowsLaneM12KA{k,rows,0});
++        }) && put("vj_hy41_rows_lane8_m12",r.gx*dense_m12_tiles(rows),1024,RowsLaneM12KA{k,rows,0});
+     }
+     RowsQ8sKA k; Q8sOneKA a;
+     if (!rows_get(r,k) || !rows_get(root,a)) return false;
+@@ -249,9 +249,9 @@ bool dense_spans(const Launch& x,unsigned m,Need need,unsigned card,Peer peer) {
+     }
+     if (n=="vj_hy41_rows_lane8_m12") {
+         RowsLaneM12KA z;
+-        if (!rows_get(x,z) || z.rows!=m || x.block!=kDenseM12Block || z.pad || !x.layer) return false;
++        if (!rows_get(x,z) || z.rows!=m || x.block!=1024 || z.pad || !x.layer) return false;
+         const auto& a=z.base;
+-        return a.nseg==1 && a.x_step==2048 && x.gx==kDim/64 && a.wg_end[0]==x.gx &&
++        return a.nseg==1 && a.x_step==2048 && a.wg_end[0]==kDim/64 && x.gx==a.wg_end[0]*dense_m12_tiles(m) &&
+             a.fmt[0]==kFmtQ8 && a.mode[0]==kQ8Store && span(a.w[0],uint64_t(kDim)*dense_unit_bytes(8,kFmtQ8)) &&
+             span(a.x,4ull*m*a.x_step) && a.y_step[0]<=UINT32_MAX/m && vectors(a.y[0],4ull*a.y_step[0],kDim*4);
+     }
+diff --git a/ops/kernels/vj_hy41_down_rt_m12.hip b/ops/kernels/vj_hy41_down_rt_m12.hip
+index eac056c..a0f3d68 100644
+--- a/ops/kernels/vj_hy41_down_rt_m12.hip
++++ b/ops/kernels/vj_hy41_down_rt_m12.hip
+@@ -50,8 +50,13 @@ constexpr Tab make_tab() {
+     return r;
+ }
+ alignas(16) __constant__ constexpr Tab kTab = make_tab();
+-template <class T> __device__ __forceinline__ T ldw(uint64_t base, uint32_t lane, uint32_t imm) {
+-    return gp<const T>(base + imm)[lane];
++template <class T, bool Stream = false>
++__device__ __forceinline__ T ldw(uint64_t base, uint32_t lane, uint32_t imm) {
++    const auto p = gp<const T>(base + imm) + lane;
++#ifndef HY41_EMU
++    if constexpr (Stream) return __builtin_nontemporal_load(p);
++#endif
++    return *p;
+ }
+ #ifdef HY41_EMU
+ inline uint32_t bfi(uint32_t m, uint32_t a, uint32_t b) { return (m & a) | (~m & b); }
+@@ -212,12 +217,15 @@ UNR for (uint32_t j = 0; j < P; ++j)
+         const uint64_t raw = at + kHead + g * kGroupBytes;
+         // IQ3_S has two extra header planes live throughout the loop.
+         const uint32_t col = P == 4 && F == 21 ? lane_id() : lane;
++        // P=4 may have another pass over this tile. Only mark payload
++        // planes of terminal IQ4_XS/IQ3_S passes as streaming.
++        constexpr bool stream = P < 4 && (F == 23 || F == 21);
+         Group v{};
+ UNR     for (uint32_t h = 0; h < 2; ++h) {
+-            v.q[h] = ldw<uint32_t>(raw, col, h * (F == 23 ? 512 : 256));
+-            if constexpr (F == 23) v.q2[h] = ldw<uint32_t>(raw, col, h * 512 + 256);
++            v.q[h] = ldw<uint32_t, stream>(raw, col, h * (F == 23 ? 512 : 256));
++            if constexpr (F == 23) v.q2[h] = ldw<uint32_t, stream>(raw, col, h * 512 + 256);
+         }
+-        if constexpr (F != 23) v.signs = ldw<uint32_t>(raw, col, 512);
++        if constexpr (F != 23) v.signs = ldw<uint32_t, stream>(raw, col, 512);
+         return v;
+     };
+     Group cur = fetch(0);
+@@ -316,8 +324,14 @@ void VJ_HY_NAME(const DownRtM12KA k) {
+ #endif
+     if (tid < kWords / 4u) reinterpret_cast<WideQ*>(m.w)[tid] = gp<const WideQ>(reinterpret_cast<uint64_t>(kTab.w))[tid];
+     __syncthreads();
++    // A quartet of waves shares the same expert, block and scalar x
++    // addresses across four tiles. Each 240-task stripe still covers five
++    // experts, and successive iterations still advance by 15 experts.
++    static_assert(kG == 60 && kAll == 720);
++    const uint32_t first = F == 18 ? wave * kG + group :
++        (wave >> 2) * 240u + (group >> 1) * 8u + (wave & 3u) * 2u + (group & 1u);
+ #pragma nounroll
+-    for (uint32_t i = uni(wave * kG + group); i < here(reinterpret_cast<M12Const<volatile DownList12>>(args->list)->total_experts) * 48u; i += kAll) {
++    for (uint32_t i = uni(first); i < here(reinterpret_cast<M12Const<volatile DownList12>>(args->list)->total_experts) * 48u; i += kAll) {
+         uint32_t mask = reinterpret_cast<M12Const<DownList12>>(args->list)->e[here(i)/48u].row_mask & ((1u << args->rows) - 1u);
+ #pragma nounroll
+         while (mask) {
+diff --git a/ops/kernels/vj_hy41_gu_s64_m12.hip b/ops/kernels/vj_hy41_gu_s64_m12.hip
+index 5cef09d..fd5e1ba 100644
+--- a/ops/kernels/vj_hy41_gu_s64_m12.hip
++++ b/ops/kernels/vj_hy41_gu_s64_m12.hip
+@@ -76,6 +76,7 @@ inline uint64_t wave_ballot(bool pred) {
+ }
+ struct BufRsrc { const uint8_t* p; };
+ inline BufRsrc make_rsrc(uint64_t base, uint32_t) { return {reinterpret_cast<const uint8_t*>(base)}; }
++template<bool Stream = false>
+ inline uint32_t rbuf_b32(BufRsrc r, uint32_t voff, uint32_t so) { uint32_t v; std::memcpy(&v, r.p + voff + so, 4); return v; }
+ inline uint32_t rbuf_b32_glc(BufRsrc r, uint32_t voff, uint32_t so) {
+     std::atomic_thread_fence(std::memory_order_acquire);
+@@ -120,8 +121,9 @@ using BufRsrc = __amdgpu_buffer_rsrc_t;
+ __device__ __forceinline__ BufRsrc make_rsrc(uint64_t base, uint32_t bytes) {
+     return __builtin_amdgcn_make_buffer_rsrc(reinterpret_cast<void*>(base), 0, bytes, kRsrcFlags);
+ }
++template<bool Stream = false>
+ __device__ __forceinline__ uint32_t rbuf_b32(BufRsrc r, uint32_t voff, uint32_t so) {
+-    return __builtin_amdgcn_raw_buffer_load_b32(r, voff, so, 0);
++    return __builtin_amdgcn_raw_buffer_load_b32(r, voff, so, Stream ? 3 : 0);
+ }
+ __device__ __forceinline__ uint32_t rbuf_b32_glc(BufRsrc r, uint32_t voff, uint32_t so) {
+     return __builtin_amdgcn_raw_buffer_load_b32(r, voff, so, 1);
+@@ -298,15 +300,19 @@ __device__ __forceinline__ void decode_sb_p(BufRsrc r, const RowPtrs<P>& u_sb,
+ #pragma unroll
+     for (uint32_t j = 0; j < P; ++j) sb_acc[j] = 0.f;
+     uint16_t dh = 0u;
++    // Only the four-row specialization can be followed by another pass
++    // over this tile. Hint glc+slc for terminal IQ4_XS/IQ3_S payloads;
++    // leave the header, codebook, scalar inputs and partials alone.
++    constexpr bool stream = P < 4 && !kMixed;
+ 
+     if constexpr (F == 23u) {
+         struct Q4 { uint32_t c0, c1, c2, c3; };
+         auto fetch = [&](uint32_t gg, Q4& q) {
+             const uint32_t s0 = soff(512u + gg * 1024u);
+-            q.c0 = rbuf_b32(r, voff4 + 0u,   s0);
+-            q.c1 = rbuf_b32(r, voff4 + 256u, s0);
+-            q.c2 = rbuf_b32(r, voff4 + 512u, s0);
+-            q.c3 = rbuf_b32(r, voff4 + 768u, s0);
++            q.c0 = rbuf_b32<stream>(r, voff4 + 0u,   s0);
++            q.c1 = rbuf_b32<stream>(r, voff4 + 256u, s0);
++            q.c2 = rbuf_b32<stream>(r, voff4 + 512u, s0);
++            q.c3 = rbuf_b32<stream>(r, voff4 + 768u, s0);
+         };
+         Q4 cur;
+         fetch(0u, cur);
+@@ -419,9 +425,9 @@ __device__ __forceinline__ void decode_sb_p(BufRsrc r, const RowPtrs<P>& u_sb,
+         struct Q3 { uint32_t q0, q1, sg; };
+         auto fetch = [&](uint32_t gg, Q3& q) {
+             const uint32_t s0 = soff(896u + gg * 768u);
+-            q.q0 = rbuf_b32(r, voff4 + 0u,   s0);
+-            q.q1 = rbuf_b32(r, voff4 + 256u, s0);
+-            q.sg = rbuf_b32(r, voff4 + 512u, s0);
++            q.q0 = rbuf_b32<stream>(r, voff4 + 0u,   s0);
++            q.q1 = rbuf_b32<stream>(r, voff4 + 256u, s0);
++            q.sg = rbuf_b32<stream>(r, voff4 + 512u, s0);
+         };
+         const uint32_t qh0  = rbuf_b32(r, voff4, soff(384u));
+         Q3 cur;
+@@ -1024,7 +1030,10 @@ __device__ __forceinline__ void run_gu_s64_m12(LateKA ka, uint32_t group, uint32
+         const uint32_t rem = wave_uniform(task_idx - ei * 48u);
+         const uint32_t tg_raw = wave_uniform(rem / 6u);
+         const uint32_t chunk = wave_uniform(rem - tg_raw * 6u);
+-        const uint32_t tg = wave_uniform((tg_raw + ei + chunk) & 7u);
++        // Keep the six producers of a tile consecutive, not diagonally
++        // scattered over this expert's 48 groups. Retain the expert skew.
++        constexpr bool adjacent = !kMixed && (kGFmt == 23 || kGFmt == 21);
++        const uint32_t tg = wave_uniform((tg_raw + ei + (adjacent ? 0u : chunk)) & 7u);
+ 
+         const M12Entry entry = &list->e[ei];
+         const uint32_t eid = wave_uniform(entry->expert);
+diff --git a/ops/kernels/vj_hy41_rmc_win_wide.hip b/ops/kernels/vj_hy41_rmc_win_wide.hip
+index 5e02e1a..e249dad 100644
+--- a/ops/kernels/vj_hy41_rmc_win_wide.hip
++++ b/ops/kernels/vj_hy41_rmc_win_wide.hip
+@@ -1,10 +1,77 @@
+ // SPDX-License-Identifier: AGPL-3.0-only
+ // Compile with -ffp-contract=off -mllvm -disable-machine-licm.
++#ifndef VJ_HY_WIDE_INTERLEAVED_BODY
++#define VJ_HY_WIDE_INTERLEAVED_BODY
+ #include "ops/kernels/vj_hy41_wide_attn.hiph"
+ 
++namespace {
++// Flatten the original (gx,C) launch in dispatch order and make the slot
++// the fast dimension. No change to grid, KA, row plans or completion counts.
++// A gate group reads 2*48 Q8s records: adjacent slots can reuse those lines
++// even when the full gate matrix is much larger than L2.
++template<class A>
++__device__ __forceinline__ void interleaved_attention(const A& a, Four* lds) {
++#ifdef HY41_EMU
++    const uint32_t gx = gridDim.x, slots = gridDim.y;
++#else
++    // HSA dispatch packet grid_size_x/y (work-items at byte 12/16).
++    // block = (512,1,1). Using HIP gridDim here adds hidden KA fields.
++    const auto packet = (q8s::C<uint32_t>)__builtin_amdgcn_dispatch_ptr();
++    const uint32_t gx = packet[3] / 512, slots = packet[4];
++#endif
++    const uint32_t linear = blockIdx.x + blockIdx.y * gx;
++    const uint32_t g = slots == 4 ? linear / 4 : slots == 3 ? linear / 3 :
++                       slots == 2 ? linear / 2 : linear;
++    const uint32_t s = linear - g * slots;
++    const auto& t = a.slot[s];
++    const auto& b = a.base;
++    const uint32_t k = q8s::uniform(t.k), skip = q8s::uniform(t.skip);
++    const uint32_t tiles = q8s::uniform(b.gate_tiles) - skip;
++    const uint32_t gates = rmpi_gates(tiles);
++    if (g < gates) {
++        RmCoreIndepKA gate{};
++        gate.gate_w = b.gate_w + uint64_t(skip) * 48 * kQ8sRec;
++        gate.x = b.x + uint64_t(t.first) * kDim * 4;
++        gate.gate_y = b.gate_y + uint64_t(t.first) * b.gate_step * 64 + skip * 256;
++        gate.gate_step = b.gate_step;
++        gate.gate_tiles = tiles;
++        auto part = reinterpret_cast<float*>(lds);
++        switch (k) {
++            case 1: gate_role_512<1>(gate, g, part); break;
++            case 2: gate_role_512<2>(gate, g, part); break;
++            case 3: gate_role_512<3>(gate, g, part); break;
++            case 4: gate_role_512<4, 4>(gate, g, part); break;
++        }
++        return;
++    }
++    // Resolve padding against this logical slot, not the physical grid Y.
++    uint32_t idx = g - gates;
++    BesideKA row{};
++    uint32_t m = 0;
++#pragma nounroll
++    for (; m < k; ++m) {
++        rm_wide_plan(a, s, m, row);
++        const uint32_t n = row.rows * rmpi_chunks(b.nh);
++        if (idx < n) break;
++        idx -= n;
++    }
++    if (m == k) return;
++    const uint64_t off = uint64_t(t.first + m) * 64;
++    row.qh = b.qh + off * b.qh_step;
++    row.lat = b.lat + off * b.lat_step;
++    row.tmp = b.tmp + off * b.tmp_step;
++    row.done = b.done + off * b.done_step;
++    row.sinks = b.sinks;
++    independent_core<A::sparse>(row, idx, lds);
++}
++} // namespace
++#endif
++
++#ifndef VJ_HY_WIDE_INTERLEAVED_ONLY
+ extern "C" __global__ __launch_bounds__(512, 3) INDEP_REGS
+ void vj_hy41_rmc_win_wide(RmWinWideKA args) {
+     INDEP_ARGS(RmWinWideKA);
+     __shared__ Four lds[4 * 384];
+-    wide_attention(r, lds);
++    interleaved_attention(r, lds);
+ }
++#endif
+diff --git a/ops/kernels/vj_hy41_rmpi_sp_wide.hip b/ops/kernels/vj_hy41_rmpi_sp_wide.hip
+index c7a4035..6a8764f 100644
+--- a/ops/kernels/vj_hy41_rmpi_sp_wide.hip
++++ b/ops/kernels/vj_hy41_rmpi_sp_wide.hip
+@@ -1,10 +1,12 @@
+ // SPDX-License-Identifier: AGPL-3.0-only
+ // Compile with -ffp-contract=off -mllvm -disable-machine-licm.
+-#include "ops/kernels/vj_hy41_wide_attn.hiph"
++#define VJ_HY_WIDE_INTERLEAVED_ONLY
++#include "ops/kernels/vj_hy41_rmc_win_wide.hip"
++#undef VJ_HY_WIDE_INTERLEAVED_ONLY
+ 
+ extern "C" __global__ __launch_bounds__(512, 3) INDEP_REGS
+ void vj_hy41_rmpi_sp_wide(RmSpWideKA args) {
+     INDEP_ARGS(RmSpWideKA);
+     __shared__ Four lds[4 * 384];
+-    wide_attention(r, lds);
++    interleaved_attention(r, lds);
+ }
+diff --git a/ops/kernels/vj_hy41_rows_lane8_m12.hip b/ops/kernels/vj_hy41_rows_lane8_m12.hip
+index ec678f4..02bf5e5 100644
+--- a/ops/kernels/vj_hy41_rows_lane8_m12.hip
++++ b/ops/kernels/vj_hy41_rows_lane8_m12.hip
+@@ -3,78 +3,119 @@
+ 
+ namespace {
+ namespace dense12 {
+-// The legacy layout stores all 16-byte chains before the scale tail.
+-// Keep three chains in flight; refill each as its registers become free.
+-__device__ __forceinline__ void lane_block(simd::G<const uint8_t> base, const Inputs& in,
+-                                          uint32_t b, float (&v)[4]) {
+-#ifndef HY41_EMU
+-    asm volatile("" : "+s"(b));
+-#endif
+-    const uint32_t col = b * 256;
+-    auto x = in.ask4(col);
+-    constexpr uint32_t depth = 3;
+-    uint4 scales, q[depth];
+-    __builtin_memcpy(&scales, base + 2048 + b * 16, 16);
+-    const uint32_t s[4] = {scales.x, scales.y, scales.z, scales.w};
++// Wave 2*b and 2*b+1 compute the two subtrees of block b. One lane
++// streams eight 16-byte chains and four binary16 scales for four rows.
++__device__ __forceinline__ void lane_half(simd::G<const uint8_t> base, const Inputs& in,
++                                         uint32_t wave, float (&v)[4]) {
++    const uint32_t col = wave * 128;
++    const auto fetch = [&](uint32_t c) {
++        Buf<4,8> x;
++        UN for (uint32_t r = 0; r < 4; ++r) x.r[r] = ask1<8>(in.x[r] + c);
++        return x;
++    };
++    auto x = fetch(col);
++    __builtin_amdgcn_sched_barrier(0);
++    constexpr uint32_t depth = 4;
++    uint4 q[depth];
+     const auto get = [&](uint32_t l) { __builtin_memcpy(&q[l % depth], base + col + l * 16, 16); };
+-    UN for (uint32_t l = 0; l < depth; ++l) get(l);
++    // Issue the first chain before the scale tail and lookahead loads.
++    get(0);
++    __builtin_amdgcn_sched_barrier(0);
++    uint32_t s[2];
++    __builtin_memcpy(s, base + 2048 + wave * 8, 8);
++    UN for (uint32_t l = 1; l < depth; ++l) get(l);
+     __builtin_amdgcn_sched_barrier(0);
+-    float acc[4][4];
+-    UN for (uint32_t l = 0; l < 16; ++l) {
++    float acc[3][4];
++    UN for (uint32_t l = 0; l < 8; ++l) {
++        const auto w = q[l % depth];
++        const uint32_t words[] = {w.x, w.y, w.z, w.w};
+         float d[4]{};
+-        dot16(q[l % depth], in, col + l * 16, x, d, l != 15);
+-        if (l + depth < 16) get(l + depth);
++        UN for (uint32_t c = 0; c < 2; ++c) {
++            settle(x.r);
++            const auto use = x;
++            if (l != 7 || !c) x = fetch(col + l * 16 + c * 8 + 8);
++            __builtin_amdgcn_sched_barrier(0);
++            UN for (uint32_t i = 0; i < 2; ++i) {
++                float a[4][4];
++                UN for (uint32_t r = 0; r < 4; ++r)
++                    UN for (uint32_t j = 0; j < 4; ++j) a[r][j] = use.r[r][i * 4 + j];
++                dot4k<true,4>(words[c * 2 + i], a, d);
++            }
++            __builtin_amdgcn_sched_barrier(0);
++        }
++        if (l + depth < 8) get(l + depth);
+         const float sc = half_of(s[l >> 2], (l >> 1) & 1);
+-        // k4 folds the scaled chains in a binary tree, later chain first.
+         UN for (uint32_t r = 0; r < 4; ++r) {
+             float y = d[r] * sc;
+-            UN for (uint32_t i = 0; i < 4; ++i) {
++            UN for (uint32_t i = 0; i < 3; ++i) {
+                 if (!(l & (1u << i))) { acc[i][r] = y; break; }
+                 y += acc[i][r];
+             }
+-            if (l == 15) v[r] = y;
++            if (l == 7) v[r] = y;
+         }
+         __builtin_amdgcn_sched_barrier(0);
+     }
+ }
++
++// Unlike q8s finish, join later + earlier halves before each addition
++// to the +0-seeded left fold. Only waves 12..15 consume the mailbox.
++__device__ __forceinline__ float lane_finish(Parts& part, uint32_t wave, uint32_t lane,
++                                            const float (&v)[4]) {
++    const uint32_t id = wave & 3;
++    float sum = 0.f;
++    UN for (uint32_t i = 0; i < 12; i += 4) {
++        if (i) __syncthreads();
++        if ((wave & ~3u) == i)
++            UN for (uint32_t r = 0; r < 4; ++r) part[(r * 4 + id) * 64 + lane] = v[r];
++        __syncthreads();
++        if (wave >= 12) {
++            const auto p = part + id * 256 + lane;
++            sum += p[64] + p[0];
++            sum += p[192] + p[128];
++        }
++    }
++    // Transpose in place: each owner writes only its own last-read slots.
++    if (wave >= 12)
++        UN for (uint32_t r = 0; r < 4; ++r) part[(id * 4 + r) * 64 + lane] = v[r];
++    __syncthreads();
++    if (wave >= 12) {
++        const auto p = part + id * 64 + lane;
++        sum += p[256] + p[0];
++        sum += p[768] + p[512];
++    }
++    return sum;
++}
+ } // namespace dense12
+ } // namespace
+ 
+-DENSE12_ENTRY void vj_hy41_rows_lane8_m12(RowsLaneM12KA ka) {
++DENSE12_Q8S_ENTRY(16) void vj_hy41_rows_lane8_m12(RowsLaneM12KA ka) {
+     DENSE12_ARGS(RowsLaneM12KA);
+-    __shared__ dense12::Tile lds;
++    __shared__ dense12::Parts part;
+     const auto& a = args.base;
+     if (!args.rows || args.rows > 12 || a.nseg > 3 || a.x_step != 2048) return;
+-    const uint32_t g = blockIdx.x;
++    const dense12::Quartet tile(args.rows);
++    const uint32_t g = tile.group;
+     uint32_t si = 0;
+     while (si < a.nseg && g >= a.wg_end[si]) ++si;
+     if (si >= a.nseg || a.fmt[si] != kFmtQ8) return;
+     const uint32_t t = g - (si ? a.wg_end[si-1] : 0u);
+-    dense12::Wave w;
+-    const uint64_t tile = a.w[si] + uint64_t(t) * 64 * 2176;
+-#pragma nounroll
+-    for (uint32_t round = 0; round < (args.rows + 7) / 8; ++round) {
+-        const uint32_t m = round * 8 + w.team * 4 + w.id;
+-        dense12::Inputs in(a.x, 2048, args.rows, m);
+-        // Unlike q8s, lane8 starts its block sum at +0.
+-        float y = dense12::reduce(lds, w, round, 0.f, false, [&](uint32_t b, float (&v)[4]) {
+-            if ((m & ~3u) < args.rows) {
++    const uint32_t wave = q8s::uniform(threadIdx.x >> 6), lane = threadIdx.x & 63;
++    const uint32_t m = tile.base + (wave & 3);
++    const bool glu = a.mode[si] == kQ8SwiGlu;
++    uint64_t dst = m < args.rows ? a.y[si] + 4ull * (m * a.y_step[si] + ((t * 64) >> glu)) : 0;
+ #ifndef HY41_EMU
+-                // Form the strided address here rather than carrying it
+-                // and the per-chain offsets across the whole projection.
+-                asm volatile("" : "+v"(w.lane));
++    asm volatile("" : "+s"(dst));
+ #endif
+-                const auto base = gp<const uint8_t>(tile) + w.lane * 2176;
+-                dense12::lane_block(base, in, b, v);
+-            }
+-        });
+-        if (m >= args.rows) continue;
+-        const bool glu = a.mode[si] == kQ8SwiGlu;
+-        if (glu) {
+-            const float up = __shfl_xor(y, 1, 64);
+-            if (w.lane & 1) continue;
+-            y = y / (1.f + simd::expf1(-y)) * up;
+-        }
+-        gp<float>(a.y[si])[m * a.y_step[si] + ((t * 64 + w.lane) >> glu)] = y;
++    const dense12::Inputs in(a.x, 2048, args.rows, tile.base);
++    const auto base = gp<const uint8_t>(a.w[si] + uint64_t(t) * 64 * 2176) + lane * 2176;
++    float v[4];
++    dense12::lane_half(base, in, wave, v);
++    float y = dense12::lane_finish(part, wave, lane, v);
++    if (wave < 12 || !dst) return;
++    if (glu) {
++        const float up = __shfl_xor(y, 1, 64);
++        if (lane & 1) return;
++        y = y / (1.f + simd::expf1(-y)) * up;
+     }
++    gp<float>(dst)[lane >> glu] = y;
+ }
+diff --git a/tests/test_hy41_dense_m12_rows.cpp b/tests/test_hy41_dense_m12_rows.cpp
+index e988059..3d892d8 100644
+--- a/tests/test_hy41_dense_m12_rows.cpp
++++ b/tests/test_hy41_dense_m12_rows.cpp
+@@ -120,28 +120,32 @@ float lane_dot(const uint8_t* row, const float* x) {
+     return sum;
+ }
+ void test_lane(unsigned m) {
+-    Bytes w(128 * 2176);
++    // Two groups in each segment exercise nonzero tile offsets for both
++    // plain and GLU stores. Row zero has only -0 subtrees: the +0 seed matters.
++    Bytes w(256 * 2176);
+     for (auto& b : w) b = uint8_t(rng());
+-    for (unsigned i = 0; i < 128; ++i) for (unsigned j = 0; j < 64; ++j) {
+-        const uint16_t s = scale();
++    memset(w.data(), 0, 2048);
++    for (unsigned i = 0; i < 256; ++i) for (unsigned j = 0; j < 64; ++j) {
++        const uint16_t s = i ? scale() : fp16(-1.f);
+         memcpy(w.data() + i * 2176 + 2048 + j * 2, &s, 2);
+     }
+-    Vec x = input(m * 2048), y(m * 128, guard), ref = y;
++    constexpr unsigned stride = 208;
++    Vec x = input(m * 2048), y(m * stride, guard), ref = y;
+     RowsLaneM12KA ka{};
+     ka.rows = m;
+     auto& a = ka.base;
+     a.x = address(x); a.x_step = 2048; a.nseg = 2;
+-    a.wg_end[0] = 1; a.wg_end[1] = a.wg_end[2] = 2;
+-    a.w[0] = address(w); a.w[1] = a.w[0] + 64 * 2176;
+-    a.y[0] = address(y); a.y[1] = address(y) + 64 * 4;
+-    a.y_step[0] = a.y_step[1] = 128; a.mode[1] = kQ8SwiGlu;
+-    emu::launch(2, 1, 1, kDenseM12Block, [&] { vj_hy41_rows_lane8_m12(ka); });
++    a.wg_end[0] = 2; a.wg_end[1] = a.wg_end[2] = 4;
++    a.w[0] = address(w); a.w[1] = a.w[0] + 128 * 2176;
++    a.y[0] = address(y); a.y[1] = address(y) + 128 * 4;
++    a.y_step[0] = a.y_step[1] = stride; a.mode[1] = kQ8SwiGlu;
++    emu::launch(4 * ((m + 3) / 4) + 1, 1, 1, 1024, [&] { vj_hy41_rows_lane8_m12(ka); });
+     for (unsigned r = 0; r < m; ++r) {
+         const auto dot = [&](unsigned i) { return lane_dot(w.data() + i * 2176, x.data() + r * 2048); };
+-        for (unsigned i = 0; i < 64; ++i) ref[r * 128 + i] = dot(i);
+-        for (unsigned i = 0; i < 32; ++i) {
+-            const float g = dot(64 + i * 2);
+-            ref[r * 128 + 64 + i] = g / (1.f + std::exp(-g)) * dot(65 + i * 2);
++        for (unsigned i = 0; i < 128; ++i) ref[r * stride + i] = dot(i);
++        for (unsigned i = 0; i < 64; ++i) {
++            const float g = dot(128 + i * 2);
++            ref[r * stride + 128 + i] = g / (1.f + std::exp(-g)) * dot(129 + i * 2);
+         }
+     }
+     compare("lane8", m, y, ref);
+diff --git a/tests/test_hy41_wide_attn.cpp b/tests/test_hy41_wide_attn.cpp
+index 7e414ff..8e41a0b 100644
+--- a/tests/test_hy41_wide_attn.cpp
++++ b/tests/test_hy41_wide_attn.cpp
+@@ -9,6 +9,8 @@
+ #include <memory>
+ #include <type_traits>
+ #include <vector>
++#include "tests/hy41_emu.hpp"
++static emu_dim3 gridDim;
+ #include "ops/kernels/vj_hy41_rmc_win_wide.hip"
+ #include "ops/kernels/vj_hy41_rmpi_sp_wide.hip"
+ 
+@@ -145,12 +147,15 @@ void run(std::initializer_list<Tile> tiles, unsigned heads, unsigned sub, unsign
+     const auto gx = rm_wide_groups(a, count);
+     CHECK(gx);
+     auto bad = a;
+-    bad.slot[1].first = bad.slot[0].first;
+-    CHECK(!rm_wide_groups(bad, count));
++    if (count > 1) {
++        bad.slot[1].first = bad.slot[0].first;
++        CHECK(!rm_wide_groups(bad, count));
++    }
+     bad = a;
+     bad.slot[0].k = 5;
+     CHECK(!rm_wide_groups(bad, count));
+     CHECK(!rm_wide_groups(a, 0) && !rm_wide_groups(a, 5));
++    gridDim = {gx, count, 1};
+     launch(gx, count, 512, [&] {
+         if constexpr (Sparse) vj_hy41_rmpi_sp_wide(a);
+         else vj_hy41_rmc_win_wide(a);
+@@ -179,6 +184,9 @@ void run(std::initializer_list<Tile> tiles, unsigned heads, unsigned sub, unsign
+ int main() {
+     // Partial tiles, one and several KV blocks, multiple head chunks,
+     // padded grids, early gate prefixes, sliding windows and ring wrap.
++    run<false>({{2,17}}, 3, 1, 3);
++    run<true>({{3,31}}, 3, 1, 3);
++    run<true>({{2,5,2}, {4,41,1}, {1,7}}, 3, 1, 3);
+     run<false>({{4,15}, {4,3}}, 9, 1, 3);
+     run<false>({{4,1023}, {3,511,1}}, 3, 1, 3);
+     run<false>({{4,7}, {4,31}, {4,0}}, 3, 1, 2);

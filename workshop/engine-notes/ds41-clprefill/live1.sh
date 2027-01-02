@@ -1,0 +1,8 @@
+#!/bin/bash
+# live1.sh: launch lists of one row with the switches of today, base ec6cc013 against overnight/staging-prompt, both with the recorder of the test in merge/
+T=/srv/dev-bulk/builds/ds41-iq1m-clprefill; cd $T/merge; export TMPDIR=$T/tmp; mkdir -p $T/l1/base $T/l1/merge
+b(){ (cd $1; g++ -std=c++17 -O1 -g -fopenmp -fno-access-control -I$2 -I$1 -I$1/include -I$1/tools -I/usr/include/libdrm -o $4/order $T/merge/tests/test_iq_long_chain.cpp $3/backend.o $3/rest.a -lpthread -ldl 2>&1 | grep -E "error|undefined" | head -5); }
+b $T/merge $T/gbuild-m/generated $T/m2/list $T/l1/merge; b $T/base $T/gbuild-b/generated $T/m1/base/list $T/l1/base
+for p in 1200 12498 262128 1047920; do for v in live long; do x=$((0x2000df597ffa)); [ $v = long ] && x=$((x|1<<49|1<<45|7<<56)); for s in base merge; do f=$T/l1/$s/$p.1.$v; rm -f $f.tsv*; VJ_FLOW_KA_VRAM=pool VJ_IQ_PLANAR=0 VJ_IQ_PLANAR_Q1=0 OMP_NUM_THREADS=1 timeout 300 setarch -R $T/l1/$s/order $T/m2/mods $f.tsv $p 1 $x > $f.out 2>$f.err; done
+ f=$p.1.$v.tsv; [ -s $T/l1/merge/$f ] && [ -s $T/l1/base/$f ] || { echo "$p $v NO LIST $(tail -1 $T/l1/merge/$p.1.$v.err | cut -c1-160)"; continue; }
+ echo "$p $v: $(wc -l < $T/l1/merge/$f) lines, joined $(grep -c row1_oaob $T/l1/merge/$f) | $(python3 $T/listcmp.py $T/l1/base/$f $T/l1/merge/$f) | $(python3 -I tests/same_math.py $T/l1/base/$f.buf $T/l1/merge/$f.buf | tail -1 | cut -c1-80) | $(python3 -I /srv/dev/projects/ds41-iq1m/gate/order_check.py $T/l1/merge/$f 2>&1 | tail -1 | cut -c1-80) | $(python3 -I tests/lost_check.py $T/l1/merge/$f | tail -1 | cut -c1-80) | $(python3 -I tests/bounds_check.py $T/l1/merge/$f.buf $T/l1/base/$f.buf 2>&1 | tail -1 | cut -c1-90)"; done; done

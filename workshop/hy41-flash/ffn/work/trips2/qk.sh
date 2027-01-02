@@ -1,0 +1,1 @@
+cd /srv/dev-bulk/builds/hy41/ffn/trips2; SIM_TL=/srv/dev-bulk/builds/hy41/ffn/trips2/tq SIM_TLW=0 python3 -B /srv/dev/projects/hy41-flash/ffn/work/trips2/q.py vj_hy41_lin_qk "q_b+k_b+norm" qk1.hsaco; for n in 89 45; do python3 /srv/dev/projects/hy41-flash/ffn/work/trips2/ann.py qk1.hsaco tq.$n > aq$n.txt; done

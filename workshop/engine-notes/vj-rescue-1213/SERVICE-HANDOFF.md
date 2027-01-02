@@ -1,0 +1,45 @@
+VJ-Rescue-1213 — system broker continuation, Dec 13 2026. OFFLINE ONLY. GPU HOLD.
+Original controller only. Implementation cutoff 18:06:06 UTC, final 22:06:06 UTC, no extension. GPUQ-SERVICE-CONTINUATION.md supersedes prior coordinator pins. No installed broker, services, clients, devices or queue state inspected or exercised in this continuation. No submission, deployment, independent clearance or native timing.
+
+R=/srv/dev-bulk/builds/vj-rescue-1213
+
+Delta and trace
+Apply service.patch AFTER exact.patch on each approved clean private source. A native base d50aa3de44b22fb55358c86a097574eaa376e1a4, B native base 514b5f03c452b1ccf5298450179b655250198d4e. Both incremental apply checks passed. Do not apply gpuq.patch or rig.patch. Discard isolated instrumentation to roll back; do not revert the live coordinator or use the legacy judge path.
+
+Original exact/tools/vj_judge.py:510,596 would submit again for each measurement, including a separate baseline if requested. exact/tools/vj_judge_rig.py:146 requested --exclusive --wait 0 and --rig, :761 relied on GPUQ_TOKEN, :885 removed VJ_GPU_DEVICES. The chain assumed a submitting ancestor across the broker. Not valid for the new service. No per-home GPUQ state is needed.
+
+New path: one system run -> one project rig_queue.sh --cards -> in-job judge -> tier_op (service/tools/vj_judge.py:510) -> measure_operator (:570) -> dedicated --_op-window session -> guarded_window subreaper -> operator_worker (service/tools/vj_judge_rig.py:907) -> monitored -> bench_op_moe_iq. No --baseline-build, queue_command, nested run or manual lease on this path. Parent and worker check pinned system executable and membership via /usr/local/bin/gpuq verify. Worker checks direct session leader and judge birth/parent links, journal and remaining time. Timeout budget begins at judge entry, not broker submission. Absent selection, wrong arm/shape, bad membership or build binding fail closed. Only this Tier 1 route was adapted; other legacy routes are not authorized. The project shell still provides the lock mask. GPUQ_CARDS, VEGAJET_CARD_MASK, VJ_GPU_DEVICES must match physical cards; all three worker visibility lists must already be dense. Example 0,2 -> 0,1. No remapping of the physical KFD selector (core/kfd_runtime.cpp:584); bench activates one selected rank (tests/bench_op_moe_iq.cpp:428). Require independent confirmation of physical identity and enumeration before approval.
+
+Evidence and replay (offline bash only)
+  R=/srv/dev-bulk/builds/vj-rescue-1213
+  cd "$R" && sha256sum --quiet -c SERVICE.sha256 && sha256sum --quiet -c EXACT.sha256 && sha256sum --quiet -c HANDOFF.sha256
+  (source "$R/offline.sh"; cd "$R"; python3 -B -m unittest -v test_service test_receipts; python3 -B "$R/service/tests/test_vj_moe_iq_aba.py" -v)
+  (source "$R/offline.sh"; cd "$R/service/tests"; python3 -B -m unittest -v test_vj_judge.JudgeTest.test_{supervisor_chain_refuses_reparent_and_reuse,queue_requires_preflight_and_worker_lease,worker_deadline_includes_queue_delay,gpu_operator_summary_requires_complete_success_evidence})
+  (source "$R/offline.sh"; nice -n 15 ninja -j3 -C "$R/service-build" bench_op_moe_iq hsaco_vj_kfd_base hsaco_vj_vm_moe_iq)
+  (source "$R/offline.sh"; c++ -std=c++17 -ffunction-sections -fdata-sections -Wl,--gc-sections -I"$R/service" -I"$R/service/include" "$R/service/tests/moe_iq_capture_fixture.cpp" "$R/service/core/hsaco_bundle.cpp" -o "$R/service-fixture")
+
+Red: service-red.log and service-path-red.log show missing nested rejection and nested invocation. service-reordered-before.log shows bare comparator accepts reordered equal data. service-proof-red.log caught swapped proofs and missing measured build hashes. Green: service-green.log 10/10, service-input-green.log 7/7, service-final-regression.log 4/4. service-build.log linked B offline; service-core.log records gfx906 gates. No newly built production A or device result. Synthetic fixtures only: process/health/verification boundaries mocked, real host serializer and exact comparator digest() used. Verified equality, mutation of input alone and output alone, missing/reused/reordered receipts, swapped proof, wrong build, run, shape, clock, masks and failed verification. Input SHA-256 covers concatenated fixed-width lowercase SHA-256 hex of packed scale/sign/index, expert IDs and final post-mutation x in that order, outside timing. Output comparator unchanged.
+
+Live blockers — do NOT run these commands from Rescue
+Independent review of prior vLLM queue preemption failures, active holders, supervision, disconnects, timeout and drain containment is mandatory. In particular tools/rig_queue.sh:46-52 can wait inside the broker and :67 has --kill-after; tools/vj_judge_rig.py:321 retains force escalation. Margins do not prove containment. Require independent R0 resolution before use; no run if a resident client can be force-killed or exclusion lost. No hardware/host changes or automatic retry. Plugin results do not qualify native trials. All original HANDOFF.md gates still apply: matched clean production builds, strict golden A, same approved physical device, toolchain and settings, watchdog/latch, health, journal and admission checks, 200 W/card ceiling, TMem stop 75 C, zero UE/DE. Unknown or stale evidence, disconnect, uncertain ownership, conflicting holder or missed deadline: stop, preserve exclusion, reconcile with operator. Never forcibly clear.
+
+Future original controller only, after clearance, outside any managed job, from a clean authorized shell (never source offline.sh for live work):
+  test "$(realpath -e "$(command -v gpuq)")" = /usr/local/bin/gpuq || exit 1
+  printf '%s  %s\n' d4196ccd239876c11020491835dc15263eb1bf992ffa237aef66b3035ffce5ab /usr/local/bin/gpuq | sha256sum -c - || exit 1
+  for unit in gpuq gpuq-safety mi50-guard mi50-vrmem1-watch; do systemctl is-active "$unit" || exit 1; done
+  /usr/local/bin/gpuq status
+  /usr/local/bin/gpuq ledger
+  systemctl list-units 'gpuq-job-*'
+Require managed status and reconcile with actual ownership before every arm and after exit. A free queue is not clearance. Use only independently approved durations, including project lock delay and stop margin. No job unless the entire window fits.
+
+Controller manifest: PLAN is an absolute path to approved immutable JSON; PIN is its independently recorded SHA-256, not recalculated from incoming evidence. Fields series (fresh unique ID), cards (physical CSV string), window, inner, timeout (integer seconds, window >= inner+120, inner >= timeout+120, timeout >120), builds={A:...,B:...}. Each build record: base (full native SHA above), head (clean reviewed instrumented commit SHA), tree and build (absolute directories), files (map from bench_op_moe_iq, hsaco/vj_kfd_base.hsaco, hsaco/vj_vm_moe_iq.hsaco to lowercase SHA-256). Verify each HEAD derives from its base with exactly the reviewed deltas and match production signatures before pinning. Protect sources/builds from concurrent changes. The judge checks the arm/build binding after Ninja and hashes files again after execution.
+
+Exact per-arm command generation (read-only; set ARM=A1, then B, then A2 separately, never loop or submit automatically):
+  python3 -B "$R/service_check.py" "$PLAN" "$PIN" plan "$ARM"
+From the returned cwd use the returned argv verbatim after review, without shell evaluation or additional wrappers. Its exact invocation in Bash array notation (PAYLOAD is the returned suffix starting at python3, CARDS/WINDOW_SEC/INNER_SEC from PLAN):
+  /usr/local/bin/gpuq run --cards "$CARDS" --wait 600 --max-sec "$WINDOW_SEC" --purpose "VJ-Rescue Tier1 $ARM" -- bash tools/rig_queue.sh --cards "$CARDS" --timeout "$INNER_SEC" --label "rescue-$ARM" -- "${PAYLOAD[@]}"
+After each arm require successful broker, project and judge exits and proven healthy drain via status/ledger, units, holders, telemetry and journal before considering the next. Archive raw evidence. Reject a stale feedback path. No automatic retry.
+
+RECEIPTS is an absolute path to a JSON array in observed order. Each object: arm, job (unique system job ID), run_id (judge UUID hex), plan_sha256, cards, start_ns, end_ns, drain_ns (integer ns, one trusted clock), healthy and drained (true only after independent checks), feedback_sha256, stdout_sha256, plus files (approved hash map), feedback (absolute judge feedback path), proof (absolute controller drain attestation path), proof_sha256. The attestation JSON repeats the first twelve fields through stdout_sha256 from reconciled evidence. It is a controller record, NOT a GPUQ API response. Preserve original ledger and unit evidence separately. See test_receipts.py for synthetic schema. Use the actual operator.stdout at candidate_artifacts, not console output.
+  python3 -B "$R/service_check.py" "$PLAN" "$PIN" verify "$RECEIPTS"
+Require exit 0 in addition to independent admission and drain. This checks consistency, not authenticity of controller statements, host state or timing. Never infer speed, adoption or clearance from a passing fixture.

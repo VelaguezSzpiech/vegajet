@@ -1,0 +1,32 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export S=/srv/dev-bulk/builds/m5n/release/src TMPDIR="$PWD"
+r=/srv/dev/opt/therock-7.12
+base=$(mktemp -d "$PWD/base-dd94e7e2-XXXXXXXX")
+git -C "$S" archive dd94e7e2 tools/m5n/vj_m5n_engine.cpp tools/m5n/compact_abi.txt tools/m5n/build_engine.sh | tar -xf - -C "$base"
+git -C "$base" apply --check "$PWD/packed2_1.patch"
+git -C "$base" apply "$PWD/packed2_1.patch"
+for f in ops/kernels/m5n/vj_m5n_packed_score.hip tools/m5n/vj_m5n_engine.cpp tools/m5n/compact_abi.txt tools/m5n/build_engine.sh;do
+ cmp "$base/$f" "mixstage21/$f"
+done
+bash -n "$base/tools/m5n/build_engine.sh"
+echo "PASS pristine dd94e7e2 patch, staged source identity and builder syntax"
+d="$base/ops/kernels/m5n"
+for name in packed_score_coarse packed_score_fine;do
+ flags=-DM5N_EX8
+ eval "$(sed -n "s/^ *${name}) \(.*\);;$/\1/p" "$base/tools/m5n/build_engine.sh")"
+ test "$k" = packed_score
+ n=long20_vj_m5n_$name
+ "$r/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$S" $flags -DM5N_LONG_SWARM -I"$d" -x hip "$d/vj_m5n_$k.hip" -o "$n.hsaco"
+ "$r/lib/llvm/bin/clang-offload-bundler" --type=o --unbundle --input="$n.hsaco" --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$n.co"
+ python3 -B "$S/tools/vj_strict_gate.py" --max-vgpr 48 --src "$d/vj_m5n_$k.hip" --kernarg-map "$base/tools/m5n/compact_abi.txt" "$n.co"
+ if [ "$name" = packed_score_coarse ];then cmp "$n.co" s2k64.co;else cmp "$n.co" s1k128.co;fi
+ echo "PASS: $name identical to measured binary"
+done
+for mode in Q8 TURBO;do
+ extra=-DM5N_FUSED_ROWS
+ if [ "$mode" = TURBO ];then extra="$extra -DM5N_INT8_ROWS";fi
+ "$r/lib/llvm/bin/clang++" -DM5N_PACKED_SCORE -DM5N_SCORE_COARSE=2 -DM5N_SCORE_FINE=1 -DM5N_STACKED_SELECT -DM5N_LONG_SWARM -DM5N_PACKED $extra -mssse3 -DM5N_LOAD_SSE2 -DM5N_TEN -DM5N_WIDE30 -DM5N_RADIX -DM5N_WAVE_SPLIT -O0 -std=c++20 -I"$S" -I"$S/ops/kernels/m5n" -I"$r/include" -I"$S/tools/m5n" -fsyntax-only "$base/tools/m5n/vj_m5n_engine.cpp"
+ echo "PASS $mode host syntax"
+done

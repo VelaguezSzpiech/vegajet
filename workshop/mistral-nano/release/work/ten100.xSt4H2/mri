@@ -1,0 +1,40 @@
+import sys,statistics as st,collections as c,math
+src=sys.argv[1]
+g=c.defaultdict(list)
+phase=None
+def cat(x):
+ if x in ('direct','ep','merge64','norm64','wave64','pure5','tile2d','vj_m5n_fmv','opening','collapse') or 'grid' in x or 'gemv' in x:return 'Dense'
+ if 'draft' in x:return 'DraftHead'
+ if 'compact_down' in x or 'down_mix' in x:return 'down+mix'
+ if 'compact_up' in x or 'stage2' in x:return 'expertup'
+ if any(y in x for y in ('group','pick','stage1','router','plan')):return 'routing'
+ if 'ar_mix' in x or 'up_lat' in x:return 'AR+lat'
+ if 'recur' in x or 'gdp' in x:return 'GDP'
+ if 'idx' in x or 'block' in x:return 'index'
+ if 'attn' in x:return 'attention'
+ if 'rank' in x:return 'AQL_gap'
+ return 'rest'
+for l in open(src+'.log'):
+ if l.startswith('CASE '):case=tuple(map(int,l.split()[1:]));first=True
+ if not l.startswith('PART '):continue
+ _,kind,m,ms,*ops=l.split()
+ if not ops or not ops[0].startswith('rank'):continue
+ if kind=='V' and first:first=False;continue
+ raw=[c.Counter() for i in range(3)]
+ for p in ops:
+    k,t=p.split('=')
+    if k.startswith('rank'):r=int(k[4:])
+    raw[r][k]+=float(t)*.001
+ g[case,kind,int(m)].append((float(ms),raw))
+for (case,phase,m),ls in g.items():
+ if len(ls)<4:continue
+ if len(sys.argv)>2 and int(sys.argv[2])!=m:continue
+ if len(sys.argv)>3 and sys.argv[3]!=phase:continue
+ print(case,phase,m,'samples',len(ls),'wall mean/med',*[round(f([x for x,v in ls]),4)for f in [st.mean,st.median]])
+ for r in range(3):
+    ks=set(k for x,v in ls for k in v[r])
+    d=c.Counter({k:st.mean([v[r][k]for x,v in ls]) for k in ks})
+    a=c.Counter()
+    for k,t in d.items():a[cat(k.split('/')[0])]+=t
+    if len(sys.argv)>4 and r==0:print(' '.join(f'{k}={t:.3f}'for k,t in d.most_common()))
+    print(r,' '.join(f'{k}={t:.3f}'for k,t in sorted(a.items())),'sum',round(sum(a.values()),3))

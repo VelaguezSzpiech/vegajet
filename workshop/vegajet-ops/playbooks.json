@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "updated": "2026-12-29",
+  "wins": [
+    {
+      "id": "int8_bar0_allreduce",
+      "title": "INT8 row-quantized BAR0 AllReduce (2x less PCIe wire traffic)",
+      "regimes": ["single", "swarm"],
+      "expected_gain_ms": 1.8,
+      "expected_gain_note": "1.5-3.5 ms on multi-chat / verify; KL < 0.002",
+      "module": "vegajet_spine.bar0_int8_exchange",
+      "switch_hint": "INT8_ROWS=1",
+      "status": {
+        "nano": "done",
+        "hy41": "ready",
+        "ds41": "ready",
+        "qwen4": "ready"
+      }
+    },
+    {
+      "id": "gemv_bar0_overlap",
+      "title": "GEMV-to-BAR0 epilogue overlap (AGENT/AGENT UC mailbox)",
+      "regimes": ["single", "swarm"],
+      "expected_gain_ms": 1.2,
+      "expected_gain_note": "hides PCIe Gen3 x8 exchange tail across 80-104 layers",
+      "module": "vegajet_spine.bar0_int8_exchange",
+      "switch_hint": "BAR0_OVERLAP=1",
+      "status": {
+        "ds41": "done",
+        "hy41": "ready",
+        "qwen4": "ready",
+        "nano": "ready"
+      }
+    },
+    {
+      "id": "torchspec_qat_draft",
+      "title": "TorchSpec v2 offline English QAT draft tuning (512 anchors, 4-10 ep, 10x Expert LR)",
+      "regimes": ["single"],
+      "expected_gain_ms": 2.5,
+      "expected_gain_note": "+18-35% drafted decode with 0% target quality loss",
+      "module": "vj spec",
+      "switch_hint": "vj spec loop --engine ENGINE",
+      "status": {
+        "hy41": "ready",
+        "ds41": "ready",
+        "qwen4": "ready",
+        "nano": "ready"
+      }
+    },
+    {
+      "id": "suffix_trie_specfit",
+      "title": "0 ms SuffixTrie cascade + SpecFit residency subtree pruning",
+      "regimes": ["single", "swarm"],
+      "expected_gain_ms": 1.0,
+      "expected_gain_note": "free exact draft tokens on coding/tool loops; avoids cold-expert rollbacks",
+      "module": "vegajet_spine.suffix_trie",
+      "switch_hint": "SUFFIX_TRIE=1",
+      "status": {
+        "hy41": "ready",
+        "ds41": "ready",
+        "qwen4": "ready",
+        "nano": "ready"
+      }
+    },
+    {
+      "id": "quest_two_stage_1m",
+      "title": "Two-Stage Coarse-to-Fine 1M Quest indexer + StrideKV (s=2)",
+      "regimes": ["single", "swarm"],
+      "expected_gain_ms": 2.0,
+      "expected_gain_note": "flattens 250K-1M decode toward short-context speed (14/11 VGPR hip kernel ready)",
+      "module": "vegajet_spine.sparse_indexer",
+      "switch_hint": "QUEST_COARSE_FINE=1",
+      "status": {
+        "hy41": "ready",
+        "ds41": "ready",
+        "qwen4": "ready",
+        "nano": "ready"
+      }
+    },
+    {
+      "id": "per_shape_m_dispatch",
+      "title": "Per-(shape, M, N) auto-dispatch table (Split-K small-N / Wave-Split-M large-N)",
+      "regimes": ["single", "swarm"],
+      "expected_gain_ms": 0.9,
+      "expected_gain_note": "eliminates single-kernel compromise across N=1 vs N=10..30",
+      "module": "vj dispatch-gate / vj suite pareto",
+      "switch_hint": "DISPATCH_TABLE=1",
+      "status": {
+        "hy41": "ready",
+        "ds41": "ready",
+        "qwen4": "ready",
+        "nano": "ready"
+      }
+    },
+    {
+      "id": "w4_vdot8_dense_acceptmoe",
+      "title": "Quality-gated W4 v_dot8 dense repack + AcceptMoE tail budgeting",
+      "regimes": ["swarm", "single"],
+      "expected_gain_ms": 1.4,
+      "expected_gain_note": "breaks Q8 HBM2 ceiling on dense GEMV and caps MoE union blowup in swarms",
+      "module": "vegajet_spine.bar0_int8_exchange",
+      "switch_hint": "ACCEPT_MOE_BUDGET=1",
+      "status": {
+        "hy41": "ready",
+        "ds41": "ready",
+        "qwen4": "ready",
+        "nano": "ready"
+      }
+    },
+    {
+      "id": "vrmem1_heat_pause",
+      "title": "Card 48 VrMem1 integrated heat pause (122/116 C soft pause, 128 C trip)",
+      "regimes": ["swarm"],
+      "expected_gain_ms": 1.5,
+      "expected_gain_note": "prevents 300s+ thermal holds on sustained multi-chat runs",
+      "module": "vj heat-guard",
+      "switch_hint": "vj heat-guard -- CMD",
+      "status": {
+        "hy41": "ready",
+        "ds41": "ready",
+        "qwen4": "ready",
+        "nano": "ready"
+      }
+    }
+  ]
+}

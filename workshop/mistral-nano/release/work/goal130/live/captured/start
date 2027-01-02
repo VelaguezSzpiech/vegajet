@@ -1,0 +1,24 @@
+set -eu
+gpuq verify
+umask 077
+here=$(dirname "$(realpath "$0")")
+engine=$(realpath "$1")
+depth=$2
+cd "$here/../../full"
+unset COLD_START M5N_REPLAY M5N_REST_INT8 M5N_SESSION_DIR
+export M5N_PRIVATE=$PWD/../production/fixture M5N_MEASURE=pi M5N_STACKED=1 M5N_FAST_READ=1
+python3 -Bu ../../src/tools/m5n/nano.py serve --swarm --independent --retain-two --share-prefix --metrics --wide-verify --draft-map ../wave/freq64.ids --depth "$depth" --engine "$engine" &
+server=$!
+trap 'kill -TERM "$server" 2>/dev/null || true; wait "$server" || true' EXIT
+for i in {1..300};do
+ kill -0 "$server"
+ if curl -sf http://127.0.0.1:8137/v1/models >/dev/null; then
+   python3 -Bu "$here/clients.py"
+   kill -TERM "$server"
+   wait "$server"
+   trap - EXIT
+   exit 0
+ fi
+ sleep 1
+done
+exit 1

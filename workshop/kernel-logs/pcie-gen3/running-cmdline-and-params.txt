@@ -1,0 +1,11 @@
+/proc/cmdline:
+BOOT_IMAGE=/boot/vmlinuz-7.0.0-43-generic root=UUID=<machine-id> ro quiet splash gpu_unlock.targets=<pci-43> pci=realloc=on iommu=pt amdgpu.ppfeaturemask=0xffffffff amdgpu.runpm=0 amdgpu.vm_fragment_size=9 vt.handoff=7
+
+amdgpu.ppfeaturemask=0xffffffff
+amdgpu.vm_fragment_size=9
+amdgpu.vm_block_size=-1
+amdgpu.vm_size=-1
+amdgpu.noretry=-1
+amdgpu.runpm=0
+amdgpu.pcie_gen_cap=0
+amdgpu.pcie_lane_cap=0

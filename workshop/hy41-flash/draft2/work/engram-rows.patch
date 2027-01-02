@@ -1,0 +1,36 @@
+diff --git a/core/hy41_rows_step.hpp b/core/hy41_rows_step.hpp
+index a33eb0c4..7cd245ee 100644
+--- a/core/hy41_rows_step.hpp
++++ b/core/hy41_rows_step.hpp
+@@ -33,6 +33,7 @@ public:
+     static bool shared(const std::string& n) { return n == "window" || n == "sparse" || n == "raw" || n == "keys" || n == "screen"; }
+     uint64_t operator()(const char* name, uint64_t bytes) {
+         if (shared(name)) return get_(name, bytes);
++        for (const char* n : {"rn", "z"}) if (!std::strcmp(name, n)) bytes = kMaxValueCols * 4ull;     // inputs of Engram and of dense down: as far apart as those of out, for vj_hy41_rows_q8s*. Not cur: the sites need its rows behind each other
+         if (bytes % 16u) bytes += 16u - bytes % 16u;
+         const uint64_t va = get_(name, bytes * K_);
+         size_[va] = bytes;
+@@ -120,16 +121,18 @@ inline bool rows_dense(const std::vector<const std::vector<Launch>*>& l, size_t
+     const uint32_t k = uint32_t(l.size());
+     const Launch& a = (*l[0])[i];
+     if (k < 2u) return false;
+-    const bool wide = !std::strcmp(a.kernel, "vj_hy41_q8s_one_l16");
+-    if (!std::strcmp(a.what, "out") && (wide || !std::strcmp(a.kernel, "vj_hy41_q8s_one_l8"))) {
++    static const char* const q8s4[] = {"", "", "vj_hy41_rows_q8s4_k2", "vj_hy41_rows_q8s4_k3", "vj_hy41_rows_q8s4_k4"};
++    const uint32_t W = !std::strcmp(a.kernel, "vj_hy41_q8s_one_l16") ? 16u : !std::strcmp(a.kernel, "vj_hy41_q8s_one_l8") ? 8u : !std::strcmp(a.kernel, "vj_hy41_q8s_one_l4") ? 4u : 0u;
++    const auto what = [&](const char* w) { return !std::strcmp(a.what, w); };
++    if (W && (what("out") || what("engram kv") || what("dense gate") || what("dense up") || what("dense down"))) {
+         Q8sOneKA q[kSiteRowsMax];
+         for (uint32_t m = 0; m < k; ++m) if (!rows_get((*l[m])[i], q[m]) || q[m].w != q[0].w || q[m].tmp || q[m].mode != kQ8sStore) return false;
+-        const uint32_t W = wide ? 16u : 8u, xs = rows_apart(k, [&](uint32_t m) { return q[m].x; }), ys = rows_apart(k, [&](uint32_t m) { return q[m].y; });
+-        if (xs != kMaxValueCols || !ys || a.gx != q[0].rows / 64u) return false;
++        const uint32_t xs = rows_apart(k, [&](uint32_t m) { return q[m].x; }), ys = rows_apart(k, [&](uint32_t m) { return q[m].y; });
++        if (xs != kMaxValueCols || !ys || q[0].cols > kMaxValueCols || q[0].cols % 64u || q[0].rows % 64u || a.gx != q[0].rows / 64u || a.block != W * 64u) return false;
+         RowsQ8sKA r{};
+         r.w[0] = q[0].w, r.y[0] = q[0].y, r.x = q[0].x, r.y_step[0] = ys, r.nseg = 1u, r.recs = q[0].cols / 64u, r.q = r.recs / W, r.rem = r.recs % W, r.x_step = xs;
+         for (uint32_t& e : r.wg_end) e = a.gx;
+-        out = rows_put(a, (wide ? q8s16 : q8s8)[k], a.what, a.gx, W * 64u, r);
++        out = rows_put(a, (W == 16u ? q8s16 : W == 8u ? q8s8 : q8s4)[k], a.what, a.gx, W * 64u, r);
+         return true;
+     }
+     if (!std::strcmp(a.what, "ffn out") && !std::strcmp(a.kernel, "vj_hy41_q8_row1_nb8")) {

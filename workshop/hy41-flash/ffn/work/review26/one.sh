@@ -1,0 +1,1 @@
+D=/srv/dev-bulk/builds/hy41/ffn/review26; R=/srv/dev/projects/hy41-flash; cd $D; export TMPDIR=$D TRACEAT=0:1920 PAUSE=0; . $R/ffn/work/trace/engine_args.sh; mkdir -p out/same8; WAY=same8 engine_args 64 trace $D/out/same8; $R/light.sh timeout 100 ./engine --dry "${A[@]}" > out/same8.log 2>&1; /usr/bin/grep -m1 -oE "FATAL.*|DRY PASS" out/same8.log

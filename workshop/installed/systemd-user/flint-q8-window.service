@@ -1,0 +1,20 @@
+[Unit]
+Description=Flint Q8 inside a gpuq window (router target for flint-q8)
+After=network.target
+
+[Service]
+Type=simple
+Environment=MI50_CONFIG=$MNT/coding/projects/flint-q8-impl-b66928/release-q8/q8.env
+Environment=MODEL=$MNT/ai-active/models/flint-q8/flint-Q8_0.gguf
+Environment=MODEL_SHA=5df42b56859c7b5142228005d7d63c327ec9e34c99c72548016d805309a0d284
+Environment=MODEL_ALIAS=flint-q8
+Environment=PORT=8018
+Environment=CTX=262144
+Environment=MAX_RUN_SECONDS=1700
+Environment=SUSTAINED_POWER_APPROVAL=user directive 2026-11-15: Flint Q8 integrated for OMP use; 150 W + all guards
+Environment=MI50_PYTHON=$HOME/code/flint-validation-env-59afbb/bin/python
+Environment=PATH=$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/bin/bash -lc 'exec $HOME/.local/bin/gpuq run --purpose "serve flint-q8 for OMP (router target)" --max-sec 1750 --loads 1 -- /bin/bash $MNT/coding/projects/flint-q8-impl-b66928/release-q8/kit/flint.sh q8-layer-dflash'
+KillMode=control-group
+KillSignal=SIGINT
+Restart=no

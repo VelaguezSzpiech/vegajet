@@ -1,0 +1,13 @@
+set -eu
+cd "$B"
+wave=path-c
+name=jointPathC
+grep -q 'queues, .* 0 errors' "$name.log"
+gpuq explain --cards 0,1,2 > "$name.release" || true
+python3 -IB "$B/ras-check" >"$wave/release.ras"
+python3 -IB path-c/report "$wave" >"$wave/report.log"
+python3 -IB path-c/speeds "$wave"
+python3 -IB joint/depth-wide-final "$wave"
+python3 -B "$P/tools/m5n/fast_mri.py" "$name.log" "mri-$name" >"$wave/mri.log"
+cat "$wave/health.log"
+head -5 "$wave/report.log" |cut -c1-105

@@ -1,0 +1,87 @@
+{
+ "claim": "Passes over 1 to 4 rows with drafts: a card starts as soon as the embeddings are there (@soon), the draft step starts behind its first launch, finished waves share the code blocks of the next kernels (SPREAD lists, also in the attention launches), one-row passes use @trips2 without @core2. No kernel changes for 2 to 4 rows. Same bits. Measured against the @walk base and the best arm of krow1b in the same load.",
+ "mechanism": "host_order_and_code_tails",
+ "baseline_us": 13027.0,
+ "forecast_us": 12134.0,
+ "baseline_note": "mean round of drafted decoding, code, @walk arm of krow1b (MEASURED); best arm there 12294 (MEASURED); new part 160 (ESTIMATE, proof hy41-split-krow3)",
+ "inputs": [
+  {
+   "label": "MEASURED",
+   "source": "split/work/cards/krow1b.log, arm @site4: host before the first launch at 1/2/3/4 rows (NEW tokens), host before the draft, launches recorded in one pass (525 launches)",
+   "value": [
+    [
+     28,
+     54,
+     80,
+     105
+    ],
+    47,
+    1400
+   ]
+  },
+  {
+   "label": "ESTIMATE",
+   "source": "after the change: 4/5/9/10 us in the CPU replay, where the old order takes 40 to 47 at 4 rows; times 2.3 as on the workstation with the cards. First doorbell after 1 instead of 14 launches: 25 us. Draft: 25 us. Together 109 a round, times 0.8",
+   "value": 87
+  },
+  {
+   "label": "MEASURED",
+   "source": "plain step: SPREAD -66 us (tail2), tails of the attention launches about -30 (next1). The same number of such launches in a pass over several rows; times 0.6",
+   "value": [
+    66,
+    30,
+    58
+   ]
+  },
+  {
+   "label": "MEASURED",
+   "source": "one1, tail2: @t2last -55, @t2qk -12, ffn_out loop -20 a one-row pass; 9 of 83 rounds en, 14 of 75 code have one row",
+   "value": [
+    87,
+    9,
+    16
+   ]
+  }
+ ],
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.35",
+   "--accepted",
+   "1.6",
+   "--target-tok-s",
+   "100"
+  ]
+ ],
+ "iron_rule_note": "the locked model has no pass over several rows; delta is about the saving per emitted token",
+ "impact": {
+  "rows": 4,
+  "note": "us a round, code; 733 of 893 already MEASURED in krow1b",
+  "parts": [
+   {
+    "op": "round of drafted decoding",
+    "layers": 1,
+    "delta_us": 893
+   }
+  ],
+  "step_us_saved": 893.0
+ },
+ "refuted_if": "in the case code the better new arm (@site3, @site4) is less than 75 us a round faster than @site2, or one token or best logit differs from the plain arm",
+ "cpu_check": {
+  "log": "split/work/krow/krow3-check.log"
+ },
+ "simulator": {
+  "none": "no kernel changes; the simulator models neither the host nor the tails of finished waves on a filled card. The tails are taken from card runs of the plain step"
+ },
+ "not_claimed": {
+  "what": "the one-time list building (about 540 us a round in the first case of an arm); downsl for several rows (38 to 43 us a round DERIVED, not built)",
+  "why": "not a cost of a running round; below the limit"
+ }
+}

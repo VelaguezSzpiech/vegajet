@@ -1,0 +1,4 @@
+set -eu
+gpuq verify
+export BRIEF=1
+exec ./shortbench ../wavesplit/group_1024*768*bin ../wavesplit/group_1376*bin ../wavesplit/group_1536*bin ../wavesplit/group_3072x1*bin ../wavesplit/group_3072x4096*bin ../wavesplit/group_4096*bin

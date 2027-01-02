@@ -1,0 +1,11 @@
+[Unit]
+Description=GPU queue web page (http://127.0.0.1:7799)
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/python3 -B /srv/dev/projects/gpuq-web/server.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

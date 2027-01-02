@@ -1,0 +1,122 @@
+--- a/ops/kernels/q4/vj_q4_gemv.hip
++++ b/ops/kernels/q4/vj_q4_gemv.hip
+@@ -1150,7 +1150,7 @@
+ 
+ // Two stripes together, one barrier. The output projection has a
+ // partial high stripe; the set projection has two complete stripes.
+-template<bool Full>
++template<bool Full, uint32_t TM = 16>
+ __device__ __forceinline__ void pair16_body(const GemvSeg& seg, uint32_t wg, uint64_t xq, uint64_t xd,
+                                            uint32_t M, uint32_t xs, uint32_t cols);
+ 
+@@ -1173,16 +1173,31 @@
+     pair16_body<true>(seg, bx-start, a->xq, a->xd, a->M, a->x_stride, 2048u);
+ }
+ 
+-// Keep the weights across two groups of eight tokens; sum<8> has the same tree as sum<16>.
+-template<bool Full>
++// Use one eight-wave group per eight output rows, including short segments.
++#ifdef Q4_EMU
++inline void vj_q4_set8_pair(const GemvSetKA& args) {
++    const auto* a = &args;
++#else
++extern "C" __global__ __launch_bounds__(512) void vj_q4_set8_pair(const GemvSetKA) {
++    const auto* a = (const __attribute__((address_space(4))) GemvSetKA*)__builtin_amdgcn_kernarg_segment_ptr();
++#endif
++    const uint32_t bx = blockIdx.x;
++    uint32_t s = 0u, start = 0u;
++    while (s + 1u < a->n_segs && bx >= a->seg[s].wg_end) start = a->seg[s++].wg_end;
++    const GemvSeg seg = a->seg[s];
++    pair16_body<true,8>(seg, bx-start, a->xq, a->xd, a->M, a->x_stride, 2048u);
++}
++
++// Keep the weights across one or two groups of eight tokens; sum<8> has the same tree as sum<16>.
++template<bool Full, uint32_t TM>
+ __device__ __forceinline__ void pair16_body(const GemvSeg& seg, uint32_t wg, uint64_t xq, uint64_t xd,
+                                            uint32_t M, uint32_t xs, uint32_t cols) {
+     const uint32_t lane = threadIdx.x & 63u, wave = Q4_UNIFORM(threadIdx.x >> 6);
+-    const uint32_t r = wg*16u + wave, first = blockIdx.y*16u;
++    const uint32_t r = wg*TM + wave, first = blockIdx.y*TM;
+     const uint32_t m = first + wave, stride = cols >> 4;
+     const bool high = Full || 1024u + lane*16u < cols;
+-    __shared__ uint4 q[16][128];
+-    __shared__ float d[16][64];
++    __shared__ uint4 q[TM][128];
++    __shared__ float d[TM][64];
+     const auto sx = make_srd(VJ_GLOBAL_PTR(const void, xq), M * xs);
+     const auto sc = make_srd(VJ_GLOBAL_PTR(const void, xd), M * (xs >> 3));
+     const auto sw = make_srd(VJ_GLOBAL_PTR(const void, seg.wq), seg.rows * cols);
+@@ -1200,7 +1215,7 @@
+     __syncthreads();
+     if (r >= seg.rows) return;
+ #pragma unroll 1
+-    for (uint32_t t = 0; t < 16; t += 8) {
++    for (uint32_t t = 0; t < TM; t += 8) {
+         float acc[8];
+ #pragma unroll
+         for (uint32_t j = 0; j < 8; ++j) {
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -25,7 +25,7 @@
+ 
+ struct KernelSet {
+     vjhsa::Kernel hc_down_tile1, hc_down_tile8, hc_down_ahead8, hc_down_tile4, gemv_m1_q8, gemv_m1_q8_4w, gemv_m4_q8_4w, gemv_m1_q4, gemv_m4_q8, gemv_m8_q8, gemv_m16_q8, out16_pair, gemv_m4_q4;
+-    vjhsa::Kernel out1_full, out1_tile, set1_tile, set1_eight, set16_pair, gemv_set_m1_q8, gemv_set_m1_q4, gemv_set_m4_q8, gemv_set_m8_q8, gemv_set_m16_q8, gemv_set_m4_q4;
++    vjhsa::Kernel out1_full, out1_tile, set1_tile, set1_eight, set8_pair, set16_pair, gemv_set_m1_q8, gemv_set_m1_q4, gemv_set_m4_q8, gemv_set_m8_q8, gemv_set_m16_q8, gemv_set_m4_q4;
+     vjhsa::Kernel hc_full8, hc_down_quad4, draft_norm, norm_q8, hc_down_epi, hc_up_streams, hc_up_mix_q8, hc_up_mix_q4, hc_up_mix_m4_q8, hc_up_mix_m4_q4, hc_up_mix_m8_q8, hc_up_mix_m8_q4, hc_combine;
+     vjhsa::Kernel ple_gate, ple_conv, mtp_add_streams, lm_head_q8, lm_head_q4, lm_head_m4_q8, lm_head_m4_q4, lm_head_m8_q8, lm_head_m8_q4, argmax_final, allreduce;
+     vjhsa::Kernel rollback_conv, ar_hc_combine;
+@@ -77,6 +77,7 @@
+         gemv_set_m1_q8 = L("vj_q4_gemv", "vj_q4_gemv_set_m1_q8");
+         gemv_set_m1_q4 = L("vj_q4_gemv", "vj_q4_gemv_set_m1_q4");
+         gemv_set_m4_q8 = L("vj_q4_gemv", "vj_q4_gemv_set_m4_q8");
++        set8_pair = L("vj_q4_gemv", "vj_q4_set8_pair");
+         gemv_set_m8_q8 = L("vj_q4_gemv", "vj_q4_gemv_set_m8_q8");
+         set16_pair = L("vj_q4_gemv", "vj_q4_set16_pair");
+         gemv_set_m16_q8 = L("vj_q4_gemv", "vj_q4_gemv_set_m16_q8");
+@@ -626,13 +627,15 @@
+         }
+         const bool is_q4 = (list[0].first->fmt == kWFmtQ4);
+         const bool use_m16 = (!is_q4 && M >= 9u && M > tile4().set);
++        static const bool pair8 = !std::getenv("VJ_Q4_OLD_SET_PAIR8");
++        const bool use_pair8 = pair8 && !is_q4 && cols == 2048u && M >= 5u && M <= 8u;
+         const bool one_per_wave = !is_q4 && M <= tile4().set && (cols == 2048u || !one_row(M, kMultiSet));
+         GemvSetKA ka{};
+         ka.xq = xq; ka.xd = xd; ka.xs = xs; ka.cols = cols; ka.M = M; ka.x_stride = cols; ka.n_segs = uint32_t(list.size());
+         uint32_t total_wg = 0;
+         for (size_t i = 0; i < list.size(); ++i) {
+             const DevMat& W = *list[i].first;
+-            const uint32_t rg = use_m16 ? 4u : (one_per_wave ? 1u : ((W.rows >= 1024u) ? 2u : 1u));
++            const uint32_t rg = use_m16 ? 4u : use_pair8 ? 2u : (one_per_wave ? 1u : ((W.rows >= 1024u) ? 2u : 1u));
+             const uint32_t wg = (W.rows + (rg * 4u) - 1u) / (rg * 4u);
+             total_wg += wg;
+             ka.seg[i] = {W.wq, W.wd, list[i].second, W.rows, W.rows, W.fmt, 0, total_wg, rg};
+@@ -650,6 +653,8 @@
+             static const bool pair = !std::getenv("VJ_Q4_OLD_SET16");
+             const auto& kernel = pair && cols == 2048u ? R.k.set16_pair : R.k.gemv_set_m16_q8;
+             R.q.dispatch(kernel, ka, barrier, total_wg, (M + 15u) / 16u, 1, 1024);
++        } else if (use_pair8) {
++            R.q.dispatch(R.k.set8_pair, ka, barrier, total_wg, 1, 1, 512);
+         } else if (!is_q4 && M > tile4().set) {
+             R.q.dispatch(R.k.gemv_set_m8_q8, ka, barrier, total_wg, (M + 7u) / 8u, 1, 256);
+         } else {
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -230,6 +230,17 @@
+                 for (size_t j = count*ys; j < sibling.size(); ++j) assert(sibling[j] == 1.f);
+             }
+         }
++        if (k == 2048) {
++            set.seg[0].rg = set.seg[1].rg = 2;
++            set.seg[0].wg_end = 2; set.seg[1].wg_end = 5;
++            for (uint32_t count = 5; count <= 8; ++count) {
++                set.M = count;
++                std::fill(sibling.begin(), sibling.end(), 1.f);
++                emu::launch(5, 1, 1, 512, [&] { vj_q4_set8_pair(set); });
++                assert(!std::memcmp(one.data(), sibling.data(), count*ys*sizeof(float)));
++                for (size_t j = count*ys; j < sibling.size(); ++j) assert(sibling[j] == 1.f);
++            }
++        }
+         // Route both one- and two-pass segments through the M8 set kernel.
+         for (uint32_t count : {5u, 8u, 9u}) {
+             set.M = count;

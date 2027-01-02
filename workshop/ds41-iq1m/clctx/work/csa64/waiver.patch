@@ -1,0 +1,17 @@
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1380,10 +1380,10 @@
+ vj_ds41_iq1m_long_sel tiled
+ vj_ds41_iq1m_csa_m6_f32 tiled
+ vj_ds41_iq1m_csa_m6_f32_t3 tiled
+-vj_ds41_iq1m_csa_rows_p2h5_f32 tiled
+-vj_ds41_iq1m_csa_rows_p2h4_f32 tiled
+-vj_ds41_iq1m_csa_rows_p4h5_f32 tiled
+-vj_ds41_iq1m_csa_rows_p4h4_f32 tiled
++vj_ds41_iq1m_csa_rows_p2h5_f32 tiled 80
++vj_ds41_iq1m_csa_rows_p2h4_f32 tiled 80
++vj_ds41_iq1m_csa_rows_p4h5_f32 tiled 80
++vj_ds41_iq1m_csa_rows_p4h4_f32 tiled 75
+ vj_ds41_iq1m_csa_m1_f32 tiled
+ vj_ds41_iq1m_wave_score_m6 tiled
+ vj_ds41_iq1m_wave_score_mx4_m6 tiled

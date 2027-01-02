@@ -1,0 +1,43 @@
+{
+  "error": "KeyboardInterrupt('signal 15')",
+  "reasons": [],
+  "load_seconds": 291.8605288710005,
+  "samples": 328,
+  "requests": [
+    {
+      "request": 0,
+      "seconds": 75.39347678400009,
+      "ttft_s": 63.15006821900079,
+      "content_events": 492
+    },
+    {
+      "request": 1,
+      "seconds": 74.48338460899959,
+      "ttft_s": 63.70514418699986,
+      "content_events": 490
+    },
+    {
+      "request": 2,
+      "seconds": 98.55186649999996,
+      "ttft_s": 78.43257936400005,
+      "content_events": 488
+    }
+  ],
+  "stop_returncode": 0,
+  "peak_temps": [
+    56.0,
+    74.0,
+    60.0,
+    62,
+    60,
+    42
+  ],
+  "rpm_range": [
+    1638,
+    3325
+  ],
+  "duty_range": [
+    45.88235294117647,
+    74.90196078431373
+  ]
+}

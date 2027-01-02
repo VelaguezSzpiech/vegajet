@@ -1,0 +1,130 @@
+7,8c7,8
+< GoldenPPID: 2556
+< GoldenRevision: 16984
+---
+> GoldenPPID: 2151
+> GoldenRevision: 13954
+10c10
+< PlatformCaps: 1
+---
+> PlatformCaps: 9
+12,14c12,14
+< SmallPowerLimit1: 225
+< SmallPowerLimit2: 225
+< BoostPowerLimit: 225
+---
+> SmallPowerLimit1: 178
+> SmallPowerLimit2: 178
+> BoostPowerLimit: 178
+17c17
+< SoftwareShutdownTemp: 108
+---
+> SoftwareShutdownTemp: 113
+22c22
+<     PowerSavingClockMax 0: 1725
+---
+>     PowerSavingClockMax 0: 1800
+63,64c63,64
+<     ODFeatureCapabilities 4: 0
+<     ODFeatureCapabilities 5: 0
+---
+>     ODFeatureCapabilities 4: 1
+>     ODFeatureCapabilities 5: 1
+73c73
+<     ODFeatureCapabilities 14: 0
+---
+>     ODFeatureCapabilities 14: 1
+103,104c103,104
+<     ODSettingsMax 10: 0
+<     ODSettingsMax 11: 0
+---
+>     ODSettingsMax 10: 4950
+>     ODSettingsMax 11: 4950
+122c122
+<     ODSettingsMax 29: 0
+---
+>     ODSettingsMax 29: 1
+136,137c136,137
+<     ODSettingsMin 10: 0
+<     ODSettingsMin 11: 0
+---
+>     ODSettingsMin 10: 400
+>     ODSettingsMin 11: 400
+167,169c167,169
+<     FeaturesToRun 0: 955576063
+<     FeaturesToRun 1: 1
+<   SocketPowerLimitAc0: 225
+---
+>     FeaturesToRun 0: 972353535
+>     FeaturesToRun 1: 3
+>   SocketPowerLimitAc0: 178
+177c177
+<   SocketPowerLimitDc: 225
+---
+>   SocketPowerLimitDc: 178
+183,184c183,184
+<   TedgeLimit: 100
+<   ThotspotLimit: 100
+---
+>   TedgeLimit: 105
+>   ThotspotLimit: 105
+205c205
+<   MaxVoltageGfx: 4550
+---
+>   MaxVoltageGfx: 4500
+344,351c344,351
+<     FreqTableGfx 1: 930
+<     FreqTableGfx 2: 1032
+<     FreqTableGfx 3: 1143
+<     FreqTableGfx 4: 1282
+<     FreqTableGfx 5: 1386
+<     FreqTableGfx 6: 1485
+<     FreqTableGfx 7: 1606
+<     FreqTableGfx 8: 1725
+---
+>     FreqTableGfx 1: 938
+>     FreqTableGfx 2: 1076
+>     FreqTableGfx 3: 1179
+>     FreqTableGfx 4: 1264
+>     FreqTableGfx 5: 1339
+>     FreqTableGfx 6: 1556
+>     FreqTableGfx 7: 1711
+>     FreqTableGfx 8: 1800
+446c446
+<     DcModeMaxFreq 0: 1725
+---
+>     DcModeMaxFreq 0: 1800
+464c464
+<   GfxclkFidle: 930
+---
+>   GfxclkFidle: 938
+477c477
+<   GfxclkDsMaxFreq: 1725
+---
+>   GfxclkDsMaxFreq: 1800
+507,512c507,512
+<   FanPwmMin: 20
+<   FanAcousticLimitRpm: 2900
+<   FanThrottlingRpm: 2900
+<   FanMaximumRpm: 3850
+<   FanTargetTemperature: 90
+<   FanTargetGfxclk: 300
+---
+>   FanPwmMin: 10
+>   FanAcousticLimitRpm: 2300
+>   FanThrottlingRpm: 2300
+>   FanMaximumRpm: 4950
+>   FanTargetTemperature: 95
+>   FanTargetGfxclk: 0
+559,561c559,561
+<       a:-0.10987
+<       b: 0.29114
+<       c:-0.1628
+---
+>       a: 0
+>       b: 0
+>       c: 0
+618c618
+<   MGpuFanBoostLimitRpm: 2900
+---
+>   MGpuFanBoostLimitRpm: 3000
