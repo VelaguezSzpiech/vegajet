@@ -4,7 +4,7 @@ For cloud agents and contributors. Everything here runs on an x86-64 Linux CPU.
 
 ## Setup
 ```bash
-sudo apt-get install -y cmake ninja-build g++ python3 python3-numpy zstd
+sudo apt-get install -y cmake ninja-build g++ llvm python3 python3-numpy zstd
 python3 tools/irongate/selftest.py            # simulator against times measured on real cards
 for t in tools/iron_rule/tests/test_*.py; do PYTHONPATH=tools/iron_rule python3 "$t"; done
 cmake -S . -B build-cpu -G Ninja -DVEGAJET_CPU_ONLY=ON && cmake --build build-cpu -j && ctest --test-dir build-cpu -j4 --output-on-failure
@@ -12,7 +12,7 @@ cmake -S . -B build-cpu -G Ninja -DVEGAJET_CPU_ONLY=ON && cmake --build build-cp
 To compile kernels you also need a HIP compiler with the gfx906 target. No GPU is needed:
 ```bash
 sudo apt-get install -y hipcc libamdhip64-dev     # Ubuntu 24.04; the project's own kernels are built with ROCm 6.3 or later
-hipcc -O3 --offload-arch=gfx906 --cuda-device-only --no-gpu-bundle-output -o new.hsaco new.hip
+HIP_PLATFORM=amd hipcc -O3 --offload-arch=gfx906 --cuda-device-only --no-gpu-bundle-output -o new.hsaco new.hip
 ```
 A different compiler version gives different code. Build the old and the new kernel with the same one.
 
