@@ -98,6 +98,38 @@ class CiRegression(unittest.TestCase):
         p = run("--gpu-matrix", "2", "--from-json", empty, "--report", self.d / "r.json")
         self.assertEqual(p.returncode, 1)
 
+    def test_baseline_requires_matched_positive_throughput(self):
+        cand = self.cards("cand", {1: GOOD})
+        for i, throughput in enumerate(({}, {"decode_m1_tok_s": 0},
+                                       {"new_tok_s": 0}, {"decode_m1_tok_s": 50})):
+            base = self.cards("base%d" % i, {1: dict(GOOD, throughput=throughput)})
+            p = run("--gpu-matrix", "1", "--from-json", cand, "--baseline-dir", base,
+                    "--report", self.d / "r.json")
+            expected = i == 3
+            self.assertEqual(p.returncode, 0 if expected else 1, p.stdout + p.stderr)
+            stage = next(s for s in json.loads((self.d / "r.json").read_text())["stages"] if s["name"] == "tp1 baseline")
+            self.assertEqual(stage["ok"], expected)
+            if not expected:
+                self.assertIn("no matched positive-baseline", stage["detail"])
+
+    def test_tp_identity_checked_before_waiver(self):
+        parity = {"code": "32/32", "hybrid": "129/129", "mtp_k4_lossless": "17/129"}
+        for i, meta in enumerate(({"actual_tp": 1, "tp": 3}, {"actual_tp": 3, "tp": 1},
+                                  {"tp": 1}, {}, {"actual_tp": 3.5})):
+            cand = self.cards("cand%d" % i, {3: dict(GOOD, parity=parity, meta=meta)})
+            p = run("--gpu-matrix", "3", "--from-json", cand, "--report", self.d / "r.json")
+            self.assertEqual(p.returncode, 0 if i in (1, 3) else 1, p.stdout + p.stderr)
+            if i == 3:
+                self.assertIn("TP identity not reported", p.stdout)
+            elif i not in (1, 3):
+                self.assertIn("does not match TP3", p.stdout)
+                self.assertNotIn("informational (DEC-010", p.stdout)
+        cand = self.cards("correct", {3: dict(GOOD, meta={"actual_tp": 3})})
+        base = self.cards("wrong", {3: dict(GOOD, meta={"actual_tp": 1})})
+        p = run("--gpu-matrix", "3", "--from-json", cand, "--baseline-dir", base)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("does not match TP3", p.stdout)
+
     def test_gpu_selection(self):
         """--gpu must be the first N of VJ_GPU_DEVICES, not the contiguous 0-(N-1) range (J2 TP=2 on 0,2)."""
         fake = self.d / "vegajet"
@@ -183,6 +215,14 @@ class CiRegression(unittest.TestCase):
     def test_selftest_stage(self):
         p = run("--cpu-only", "--stages", "selftests")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_missing_selftests_fail(self):
+        empty = self.d / "empty"
+        empty.mkdir()
+        p = run("--cpu-only", "--stages", "selftests", "--source", empty)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("required self-test missing", p.stdout)
+        self.assertNotIn("6 tool self-tests", p.stdout)
 
     def test_workflow(self):
         w = WORKFLOW.read_text()

@@ -2,6 +2,9 @@
 // Offline only. Run in separate processes with VJ_DS41_GPU_KAPATCH=0 and =1.
 #include "core/kfd_aql.hpp"
 #include "core/ds41_async_cpu_spec.hpp"
+#ifdef NDEBUG
+#error "test_ds41_kapatch_contract must be built with assertions enabled"
+#endif
 #include <array>
 #include <cassert>
 #include <cstdio>

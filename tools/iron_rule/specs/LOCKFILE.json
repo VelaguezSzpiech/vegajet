@@ -8,13 +8,13 @@
     },
     "baselines/lifted_w33_hot_catalog.json": {
       "bytes": 174382,
-      "sha256_canonical": "37a407cc7b98910900bd17b9c5c19111f38aa4fbdb99b1fa15f5945000785ade",
-      "sha256_raw": "019783558db021c1f3c7c3ce43ff5159699ee75dfa51fc472e28afae68828bf4"
+      "sha256_canonical": "64ea1320f010f40e1d62835d67c61f529cd2f262705551ea3401f3e7f0373f76",
+      "sha256_raw": "8958bee4c4d8854a61e89c0c72a5fc9ecd73ca1f518ff34aa5239bde54a21468"
     },
     "baselines/optimal_tiles.json": {
-      "bytes": 87307,
-      "sha256_canonical": "d4083fa34b5d0730ba89c8347465bd28f0b3e0a59f84e15b9134b2e15a270f25",
-      "sha256_raw": "74e03a263011dca08c65483f160fda9942d38b1e8d8936fbcbc489bdcad5c594"
+      "bytes": 86018,
+      "sha256_canonical": "dffdadc9fe39d292dd67c67bf9ae2388e4aeb0c5e3f19b8759ed5f2fc1f13dfb",
+      "sha256_raw": "c006964ec3006a1f3f6e854cf3866589009a0d503358ef08c627cbf851423f66"
     },
     "baselines/qwen4_one_card_build2.json": {
       "bytes": 14691,
@@ -28,8 +28,8 @@
     },
     "hw/3x_mi50_gfx906.json": {
       "bytes": 3908,
-      "sha256_canonical": "c7ee9c858e0c43ff939bc41b0a075984b0e91e024a82b6c3d41ec7612dae6a4b",
-      "sha256_raw": "455c7149a06e41d752d1b1fdd102624cb3a45e8acc156db5dfff2f69bf946b56"
+      "sha256_canonical": "7898bcce7445d1a0ae96c9ebc4755f015f43ef3b5fcdd1416a1ab5eabaa4a89f",
+      "sha256_raw": "58921ed0f040771cfc26b0c5c3528371746b8a5cb311edb282f8998e49d144a7"
     },
     "hw/host_cpu_ram_pcie.json": {
       "bytes": 5553,
