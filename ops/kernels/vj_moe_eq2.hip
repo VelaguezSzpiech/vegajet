@@ -679,6 +679,7 @@ namespace eq2 {
 namespace dev {
 
 typedef uint32_t eq2_u32x4 __attribute__((ext_vector_type(4)));
+typedef uint32_t eq2_u32x3 __attribute__((ext_vector_type(3)));
 
 // Untyped MUBUF SRD over a global pointer: 32-bit offen, no LDS bit.
 EQ2_HD __amdgpu_buffer_rsrc_t eq2_srd(const void* p) {
@@ -690,6 +691,11 @@ EQ2_HD uint4 eq2_mubuf_x4(__amdgpu_buffer_rsrc_t r, uint32_t voff) {
     return make_uint4(v[0], v[1], v[2], v[3]);
 }
 template <uint32_t kAux>
+EQ2_HD uint4 eq2_mubuf_x3(__amdgpu_buffer_rsrc_t r, uint32_t voff) {
+    const eq2_u32x3 v = __builtin_bit_cast(eq2_u32x3, __builtin_amdgcn_raw_buffer_load_b96(r, voff, 0u, kAux));
+    return make_uint4(v[0], v[1], v[2], 0u);
+}
+template <uint32_t kAux>
 EQ2_HD uint32_t eq2_mubuf_u32(__amdgpu_buffer_rsrc_t r, uint32_t voff) {
     return __builtin_amdgcn_raw_buffer_load_b32(r, voff, 0u, kAux);
 }
@@ -698,6 +704,13 @@ EQ2_HD uint32_t eq2_mubuf_u32(__amdgpu_buffer_rsrc_t r, uint32_t voff) {
 EQ2_HD uint4 eq2_ld_x4(__amdgpu_buffer_rsrc_t r, uint32_t voff, uint32_t aux) {
     if (aux == 0u) return eq2_mubuf_x4<0u>(r, voff);
     return eq2_mubuf_x4<3u>(r, voff);
+}
+// One 32-weight code block. A Q3 block is 12 B: a 16 B load would run past the end of the last row.
+template <bool kQ3>
+EQ2_HD uint4 eq2_ld_block(__amdgpu_buffer_rsrc_t r, uint32_t voff, uint32_t aux) {
+    if (!kQ3) return eq2_ld_x4(r, voff, aux);
+    if (aux == 0u) return eq2_mubuf_x3<0u>(r, voff);
+    return eq2_mubuf_x3<3u>(r, voff);
 }
 EQ2_HD uint32_t eq2_ld_u32(__amdgpu_buffer_rsrc_t r, uint32_t voff, uint32_t aux) {
     if (aux == 0u) return eq2_mubuf_u32<0u>(r, voff);
@@ -925,7 +938,7 @@ __device__ __forceinline__ void eq2_gu_body(const Eq2GuArgs& a) {
                 {
                     const float dga = eq2_ld_scale_ok(rg_s, soff + eq2_scale_index(lay, gc) * 2u, aux);
                     const float dgb = eq2_ld_scale_ok(rg_s, soff + eq2_scale_index(lay, gc + 16u) * 2u, aux);
-                    const uint4 cg = eq2_ld_x4(rg, goff, aux);
+                    const uint4 cg = eq2_ld_block<kQ3>(rg, goff, aux);
                     const uint32_t bg[4] = {cg.x, cg.y, cg.z, cg.w};
                     if (kQ3) {
                         // A shard's last block is a whole 12 B block whose weights past the shard end are zero.
@@ -940,7 +953,7 @@ __device__ __forceinline__ void eq2_gu_body(const Eq2GuArgs& a) {
                 {
                     const float dua = eq2_ld_scale_ok(ru_s, soff + eq2_scale_index(lay, gc) * 2u, aux);
                     const float dub = eq2_ld_scale_ok(ru_s, soff + eq2_scale_index(lay, gc + 16u) * 2u, aux);
-                    const uint4 cu = eq2_ld_x4(ru, goff, aux);
+                    const uint4 cu = eq2_ld_block<kQ3>(ru, goff, aux);
                     const uint32_t bu[4] = {cu.x, cu.y, cu.z, cu.w};
                     if (kQ3) {
                         eq2_expand_q3(bu, ew);
