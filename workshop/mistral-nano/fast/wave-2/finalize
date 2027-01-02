@@ -1,0 +1,28 @@
+set -eu
+cd "$P";export VJ_ALLOW_GPU=0
+d=$B/wave-2
+for i in 4 8; do 
+ w=$d/iron$i; mkdir -p "$w"/{work/bank,src/ops/kernels}
+ ln -sfn "$R/work/ir" "$w/work/ir"
+ ln -sfn "$P/ops/kernels/hsaco_gates.txt" "$w/src/ops/kernels/hsaco_gates.txt"
+ cp "$d/i8/"*down$i.co "$w/work/bank/"
+ if [ $i = 4 ];then cp "$d/i8/"*_i8.co "$w/work/bank/";fi
+ echo "{\"vj_m5n_compact_down\":$((i*1584))}" >"$w/work/irdyn.json"
+ (cd "$w/work";python3 -B "$R/work/irgate.py" "$PWD/bank" >"$d/iron$i.log";cat "$d/iron$i.log")
+done
+grep -q '3 of 3' "$d/iron4.log";grep -q '1 of 1' "$d/iron8.log"
+for k in bench-wave2 candidate-turbo; do (
+ cp "$d/i8/"*.co "$B/$k/"
+ opt=()
+ if [ "$k" = bench-wave2 ]; then opt=(-DM5N_TAGS -DM5N_FAST_BENCH);fi
+ bash "$B/verified-build" "$k" bash "$B/host" "$B/$k" "${opt[@]}" -DM5N_INT8_ROWS > "$d/build-$k.log" 2>&1
+ cd "$B/$k"
+ sha256sum vj_m5n_engine long20_*.co >SHA256SUMS
+ sha256sum -c --quiet SHA256SUMS
+ python3 -B "$P/tests/m5n_fast_emu/poll_check.py" "$PWD"/*.co > "$d/poll-$k.log"
+ tail -1 "$d/poll-$k.log"
+ bash "$B/protect" "$k final bank"
+) &
+if [ "$k" = bench-wave2 ];then a=$!;else b=$!;fi
+done
+wait "$a";wait "$b"

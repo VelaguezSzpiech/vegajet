@@ -1,0 +1,65 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Optional Fast Nano profile with native Tekken v15 tools for Mistral Vibe.
+# The protected production release and its default launchers are not modified.
+set -euo pipefail
+umask 077
+name=${0##*/}
+scale=${NANO_CONCISE_SCALE:-0}
+lanes=4
+depth=7
+case $name in
+  nano-vibe-fast) profile=fast; bank=q8 ;;
+  nano-vibe-fast-turbo) profile=fast-turbo; bank=turbo ;;
+  *) echo "Unknown Nano-Vibe launcher $name" >&2; exit 2 ;;
+esac
+PROJECT=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+PRODUCTION=${NANO_VIBE_PRODUCTION:-/srv/dev-bulk/builds/m5n/fast/production}
+WORK=${NANO_VIBE_WORK:-/srv/dev-bulk/nano-vibe}
+cd "$PRODUCTION"
+model=/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4
+weights=original
+while (( $# )); do
+    case $1 in
+      --heretic) weights=heretic; shift ;;
+      *) echo "Usage: $name [--heretic]" >&2; exit 2 ;;
+    esac
+done
+python3 -IB - "$scale" <<'PY'
+import socket,sys
+try:
+    v=float(sys.argv[1])
+    if not 0<=v<=1 or 0<v<=2.0**-150:raise ValueError
+except ValueError:
+    raise SystemExit('NANO_CONCISE_SCALE must be a representable number between 0 and 1.')
+with socket.socket() as s:
+    s.settimeout(1)
+    if s.connect_ex(('127.0.0.1',8137))==0:
+        raise SystemExit('A server already owns port 8137. Check nano-delegate --status.')
+PY
+sha256sum --quiet -c SHA256SUMS
+(cd "$bank" && sha256sum --quiet -c SHA256SUMS)
+(cd "$PROJECT" && sha256sum --quiet -c SHA256SUMS)
+if [[ $weights == heretic ]]; then
+    model=/srv/ai/models/mistral/nemochonk-nano-95b-heretic-q8-mxfp4/NemoChonk-Nano-95B-A7B-Heretic-Q8_0.gguf
+    echo 'Checking the opt-in Heretic model before requesting the cards.' >&2
+    printf '%s  %s\n' 1971383a77280c16f420eda514e1a31118e99f8d5e55c1afb0784ab74cd00518 "$model" | sha256sum --quiet -c -
+fi
+sessions="/srv/ai/work/nano-vibe/sessions-$profile-$weights"
+mkdir -m 700 -p "$sessions" "$WORK/telemetry"
+gpuq explain --cards 0,1,2 >&2 || exit 75
+python3 -IB early-vrmem >&2
+exec gpuq run --cards 0,1,2 --power-cap 175 --max-sec 1800 --wait 30 --stop-on-disconnect \
+  --purpose nano-vibe-server --desc "Serve Nano-Vibe $profile on 8137 at 175 W, $lanes private slots with $weights weights and native Vibe tools." \
+  -- $HOME/.local/bin/vj heat-guard -- bash -euc '
+    receipt=$(gpuq verify)
+    echo "$receipt" >&2
+    export NANO_LEASE_END_MS=$(python3 -IB -c "import json,time,sys; j=json.load(sys.stdin)[\"job\"]; print(int((time.monotonic()+1800-max(0,time.time()-j[\"created\"])-2)*1000))" <<< "$receipt")
+    [[ $NANO_LEASE_END_MS =~ ^[0-9]+$ ]]
+    for name in ${!M5N_@}; do unset "$name"; done
+    unset COLD_START
+    export M5N_SESSION_DIR="$7" M5N_STACKED=1 M5N_FAST_READ=1
+    exec python3 -IB monitor.py "${9}/telemetry/$1-$NANO_LEASE_END_MS.jsonl" \
+      python3 -B "$8/nano_vibe.py" serve --profile "$1" --concise-scale "$3" --swarm --lanes "$4" --independent --retain-two --share-prefix \
+      --metrics --wide-verify --draft-map "$PWD/freq64.ids" --depth "$5" --model "$6" --engine "$PWD/$2/vj_m5n_engine"
+  ' -- "$profile" "$bank" "$scale" "$lanes" "$depth" "$model" "$sessions" "$PROJECT" "$WORK"

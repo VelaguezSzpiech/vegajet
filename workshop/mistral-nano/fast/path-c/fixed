@@ -1,0 +1,13 @@
+import os,sys,json
+from pathlib import Path
+sys.path.insert(0,os.environ['P']+'/tools/m5n')
+from fast_report import parse
+def k(log):
+ return {(a['stop'],a['m'],a['variant'].split('/')[1]):a for a in parse(Path(log+'.log')) if a['op']=='verify'}
+old=k('jointPathB');new=k('jointPathC')
+keys=[k for k in old if k[2]=='int8b']
+assert len(keys)==12
+assert all([p[1] for p in old[a,b,l]['steps']]==[p[1]for p in new[a,b,'turbo']['steps']]for a,b,l in keys)
+print('12/12 forced steps ordered Turbo tokens identical')
+for z in ('turbo','tail8','tail10'):
+ for c in (8192,249984,1047552):print(c,z,*[f"{new[c,m,z]['ms']:.3f}" for m in (1,4,8,12)])

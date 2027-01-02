@@ -1,0 +1,45 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "SPLIT": 4,
+        "AUX": 3
+      },
+      "ok": false,
+      "compile_ms": 1535.2,
+      "error": "1 warning generated when compiling for gfx906."
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "SPLIT": 4,
+        "AUX": 0
+      },
+      "ok": false,
+      "compile_ms": 1497.6,
+      "error": "1 warning generated when compiling for gfx906."
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "SPLIT": 2,
+        "AUX": 3
+      },
+      "ok": false,
+      "compile_ms": 1540.0,
+      "error": "1 warning generated when compiling for gfx906."
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "SPLIT": 2,
+        "AUX": 0
+      },
+      "ok": false,
+      "compile_ms": 1518.9,
+      "error": "1 warning generated when compiling for gfx906."
+    }
+  ],
+  "survivors": []
+}

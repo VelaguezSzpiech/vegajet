@@ -1,0 +1,13 @@
+set -eu
+d="$B/wave-2/screen"
+cd "$d/experts";export TMPDIR="$d/tmp" VJ_ALLOW_GPU=0
+t=/srv/dev/opt/therock-7.12
+bash "$B/verified-build" i8-expert-probe g++ -std=c++20 -O3 -fno-strict-aliasing -ffp-contract=off -D__HIP_PLATFORM_AMD__ -I"$P" -I"$t/include" probe.cpp "$P/core/gguf_reader.cpp" -L"$t/lib" -Wl,-rpath,"$t/lib" -lamdhip64 -o probe
+model=(/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4/*.gguf); cap=$R/work/ten100.xSt4H2/blk10.bin
+ulimit -c 0
+for m in 4 8 12;do
+ args=("${model[0]}" "$cap" "$m" 6 0 plain)
+ "$B/joint/csafe/probe" cpu "${args[@]}" >"$m.cpu"
+ SUMMARY="$PWD/$m.json" /srv/dev/projects/irongate/sim/forecast ./probe sim "${args[@]}" > "$m.log" 2>&1 || { tail -4 "$m.log";exit 1; }
+ grep 'PASS' "$m.log"|tail -1
+done

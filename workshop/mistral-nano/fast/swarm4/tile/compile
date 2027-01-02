@@ -1,0 +1,8 @@
+set -eu
+source "$B/unified/env";cd "$B/swarm4/tile"
+echo 'swarm_strip8=640' >abi
+python3 -B "$B/unified/offline-only.py" --src "$PWD/wide.hip" --grid '{"ONCE_M":[10]}' --kernarg-map "$PWD/abi" --offline-only --max-vgpr 40 --work-dir "$PWD/test" --hipcc-flag=-DM5N_PACKED --hipcc-flag=-DM5N_LONG_SWARM --hipcc-flag=-DM5N_TEN --hipcc-flag=-DM5N_WIDE30 --hipcc-flag=-std=gnu++17
+test -s test/v000.hsaco
+cp test/v000.hsaco ../gate/work/modules/wide.co
+cd ../gate/work;python3 -IB "$R/work/irgate.py" "$PWD/modules" >../wide.log;cat ../wide.log
+grep -q '^1 of 1 functions' ../wide.log

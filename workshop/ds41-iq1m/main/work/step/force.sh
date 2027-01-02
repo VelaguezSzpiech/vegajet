@@ -1,0 +1,2 @@
+cd /srv/dev/projects/ds41-iq1m; L=$PWD/main/work/cards/e1-p1200.log
+for n in 3 6; do bash main/work/step/run.sh f1 f1-force$n 1200 VJ_IQ_LAYER_DUMP=1 VJ_IQ_PAUSE_SEC=45 VJ_IQ_FORCE_WINDOW=$n:$L >/dev/null; echo "== forced from n=$n"; grep -aE 'FORCED|FAIL' main/work/cards/f1-force$n.log | cut -c1-150; grep -a "MEASURED row m=$n" main/work/cards/f1-force$n.log; python3 main/work/step/diff.py main/work/cards/f1-force$n.log 1200 | grep -A5 "^n=$n" | cut -c1-240; done

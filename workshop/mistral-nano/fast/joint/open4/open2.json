@@ -1,0 +1,30 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "/srv/dev-bulk/builds/m5n/fast/joint/open4/sim2",
+  "/srv/dev-bulk/builds/m5n/release/work",
+  "4",
+  "real",
+  "64"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "base4@137": {
+   "runs": 1,
+   "us": 18.657
+  },
+  "reduce4@2": {
+   "runs": 1,
+   "us": 2.794
+  },
+  "once_strip4@137": {
+   "runs": 1,
+   "us": 18.65
+  }
+ }
+}

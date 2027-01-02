@@ -1,0 +1,2 @@
+draft2	12-25 00:14	Second arm in one load: the drafter was not reset between answers (start 0, expected 127). Reproduced in test_ds41_dspark_drafter_cpu; pass() now calls reset_history, iq3.bin relinked 00:13.
+draft3	12-25 00:27	No crash: one of four draft loops (depth 5, prose1) differs from plain greedy at answer token 87 (2924 against 8147); the adaptive loop on the same text is equal 96/96. Cause open: near tie between one-row and multi-row kernels, or a rollback fault. dspark checks the logit margin at position 112.

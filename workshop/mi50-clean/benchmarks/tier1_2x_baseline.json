@@ -1,0 +1,558 @@
+{
+  "generated_at_utc": "2026-11-21T17:11:46.296792+00:00",
+  "hardware": {
+    "gpu_count": 2,
+    "gpu_model": "AMD Instinct MI50 32GB (gfx906 / Vega 20)",
+    "hip_visible_devices": "0,1",
+    "usable_vram_gib": 62.5,
+    "vbios": "113-D1631711-100",
+    "power_cap_w": 150.0,
+    "runtime": "TheRock 7.12 rootless ($HOME/therock-7.12)",
+    "ggml_hip_no_vmm": 1
+  },
+  "summary": {
+    "runs_total": 12,
+    "runs_ok": 8,
+    "peak_tmem_c": 59.0,
+    "tmem_under_70c": true,
+    "peak_tjunction_c": 68.0,
+    "peak_instantaneous_power_w": 213.0,
+    "power_cap_enforced_w": 150.0,
+    "zero_ecc_errors": true,
+    "gpu_pids_after": true
+  },
+  "global_telemetry_peaks": {
+    "card1": {
+      "edge_c": 49.0,
+      "junction_c": 68.0,
+      "mem_c": 55.0,
+      "power_w": 210.0,
+      "power_cap_w": 150.0
+    },
+    "card2": {
+      "edge_c": 53.0,
+      "junction_c": 68.0,
+      "mem_c": 59.0,
+      "power_w": 213.0,
+      "power_cap_w": 150.0
+    }
+  },
+  "ras_before": {
+    "card1": {
+      "umc_err_count": {
+        "ue": 0,
+        "ce": 0,
+        "de": 0
+      },
+      "gfx_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "sdma_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "mmhub_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "pcie_bif_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "hdp_err_count": {
+        "ue": 0,
+        "ce": 0
+      }
+    },
+    "card2": {
+      "umc_err_count": {
+        "ue": 0,
+        "ce": 0,
+        "de": 0
+      },
+      "gfx_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "sdma_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "mmhub_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "pcie_bif_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "hdp_err_count": {
+        "ue": 0,
+        "ce": 0
+      }
+    }
+  },
+  "ras_after": {
+    "card1": {
+      "umc_err_count": {
+        "ue": 0,
+        "ce": 0,
+        "de": 0
+      },
+      "gfx_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "sdma_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "mmhub_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "pcie_bif_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "hdp_err_count": {
+        "ue": 0,
+        "ce": 0
+      }
+    },
+    "card2": {
+      "umc_err_count": {
+        "ue": 0,
+        "ce": 0,
+        "de": 0
+      },
+      "gfx_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "sdma_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "mmhub_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "pcie_bif_err_count": {
+        "ue": 0,
+        "ce": 0
+      },
+      "hdp_err_count": {
+        "ue": 0,
+        "ce": 0
+      }
+    }
+  },
+  "benchmarks": [
+    {
+      "engine": "mx-llama-ruquant",
+      "model": "ornith122b-ad-d4",
+      "model_path": "$AI_MODELS/ornith122b-ad-d4/Ornith-122B-AD-D4.gguf",
+      "model_size_gib": 42.07,
+      "kv_cache": "f16",
+      "split_mode": "layer",
+      "tensor_split": "1/1",
+      "flash_attn": true,
+      "repetitions": 3,
+      "elapsed_s": 45.6,
+      "telemetry_peaks": {
+        "card1": {
+          "edge_c": 42.0,
+          "junction_c": 60.0,
+          "mem_c": 46.0,
+          "power_w": 176.0,
+          "power_cap_w": 150.0
+        },
+        "card2": {
+          "edge_c": 42.0,
+          "junction_c": 58.0,
+          "mem_c": 46.0,
+          "power_w": 193.0,
+          "power_cap_w": 150.0
+        }
+      },
+      "status": "ok",
+      "pp2048_tok_s": 447.14,
+      "pp2048_stddev": 0.62,
+      "model_type": "qwen35moe 122B.A10B Q4_K - Medium",
+      "n_params": 124635206144,
+      "tg128_tok_s": 41.35,
+      "tg128_stddev": 0.12
+    },
+    {
+      "engine": "mx-llama-ruquant",
+      "model": "qwen38-27b-ud-q4_k_xl",
+      "model_path": "$AI_MODELS/castagna-qwen38-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+      "model_size_gib": 16.35,
+      "kv_cache": "f16",
+      "split_mode": "layer",
+      "tensor_split": "1/1",
+      "flash_attn": true,
+      "repetitions": 3,
+      "elapsed_s": 63.48,
+      "telemetry_peaks": {
+        "card1": {
+          "edge_c": 45.0,
+          "junction_c": 63.0,
+          "mem_c": 55.0,
+          "power_w": 199.0,
+          "power_cap_w": 150.0
+        },
+        "card2": {
+          "edge_c": 48.0,
+          "junction_c": 62.0,
+          "mem_c": 55.0,
+          "power_w": 192.0,
+          "power_cap_w": 150.0
+        }
+      },
+      "status": "ok",
+      "pp2048_tok_s": 364.0,
+      "pp2048_stddev": 0.75,
+      "model_type": "qwen35 27B Q4_K - Medium",
+      "n_params": 27320697856,
+      "tg128_tok_s": 27.44,
+      "tg128_stddev": 0.05
+    },
+    {
+      "engine": "mx-llama-ruquant",
+      "model": "flint-q8_0",
+      "model_path": "$MNT/ai-active/models/flint-q8/flint-Q8_0.gguf",
+      "model_size_gib": 39.4,
+      "kv_cache": "f16",
+      "split_mode": "layer",
+      "tensor_split": "1/1",
+      "flash_attn": true,
+      "repetitions": 3,
+      "elapsed_s": 0.27,
+      "telemetry_peaks": {
+        "card1": {
+          "edge_c": 44.0,
+          "junction_c": 49.0,
+          "mem_c": 49.0,
+          "power_w": 40.0,
+          "power_cap_w": 150.0
+        },
+        "card2": {
+          "edge_c": 47.0,
+          "junction_c": 51.0,
+          "mem_c": 49.0,
+          "power_w": 35.0,
+          "power_cap_w": 150.0
+        }
+      },
+      "status": "unsupported_or_failed",
+      "returncode": 1,
+      "error_tail": "llama_model_load: error loading model: unknown model architecture: 'flint'"
+    },
+    {
+      "engine": "llama-qwen4exp-mtp",
+      "model": "qwen38-27b-ud-q4_k_xl",
+      "model_path": "$AI_MODELS/castagna-qwen38-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+      "model_size_gib": 16.35,
+      "kv_cache": "f16",
+      "split_mode": "layer",
+      "tensor_split": "1/1",
+      "flash_attn": true,
+      "repetitions": 3,
+      "elapsed_s": 47.92,
+      "telemetry_peaks": {
+        "card1": {
+          "edge_c": 49.0,
+          "junction_c": 68.0,
+          "mem_c": 55.0,
+          "power_w": 210.0,
+          "power_cap_w": 150.0
+        },
+        "card2": {
+          "edge_c": 53.0,
+          "junction_c": 68.0,
+          "mem_c": 59.0,
+          "power_w": 212.0,
+          "power_cap_w": 150.0
+        }
+      },
+      "status": "ok",
+      "pp2048_tok_s": 327.14,
+      "pp2048_stddev": 0.9,
+      "model_type": "qwen35 27B Q4_K - Medium",
+      "n_params": 27320697856,
+      "tg128_tok_s": 23.98,
+      "tg128_stddev": 0.04
+    },
+    {
+      "engine": "llama-qwen4exp-mtp",
+      "model": "ornith122b-ad-d4",
+      "model_path": "$AI_MODELS/ornith122b-ad-d4/Ornith-122B-AD-D4.gguf",
+      "model_size_gib": 42.07,
+      "kv_cache": "f16",
+      "split_mode": "layer",
+      "tensor_split": "1/1",
+      "flash_attn": true,
+      "repetitions": 3,
+      "elapsed_s": 74.87,
+      "telemetry_peaks": {
+        "card1": {
+          "edge_c": 47.0,
+          "junction_c": 66.0,
+          "mem_c": 51.0,
+          "power_w": 176.0,
+          "power_cap_w": 150.0
+        },
+        "card2": {
+          "edge_c": 51.0,
+          "junction_c": 65.0,
+          "mem_c": 54.0,
+          "power_w": 176.0,
+          "power_cap_w": 150.0
+        }
+      },
+      "status": "ok",
+      "pp2048_tok_s": 370.1,
+      "pp2048_stddev": 10.69,
+      "model_type": "qwen35moe 122B.A10B Q4_K - Medium",
+      "n_params": 124635206144,
+      "tg128_tok_s": 29.88,
+      "tg128_stddev": 0.1
+    },
+    {
+      "engine": "llama-turbo3",
+      "model": "qwen38-27b-ud-q4_k_xl",
+      "model_path": "$AI_MODELS/castagna-qwen38-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+      "model_size_gib": 16.35,
+      "kv_cache": "turbo3",
+      "split_mode": "layer",
+      "tensor_split": "1/1",
+      "flash_attn": true,
+      "repetitions": 3,
+      "elapsed_s": 0.8,
+      "telemetry_peaks": {
+        "card1": {
+          "edge_c": 44.0,
+          "junction_c": 49.0,
+          "mem_c": 48.0,
+          "power_w": 40.0,
+          "power_cap_w": 150.0
+        },
+        "card2": {
+          "edge_c": 47.0,
+          "junction_c": 51.0,
+          "mem_c": 48.0,
+          "power_w": 35.0,
+          "power_cap_w": 150.0
+        }
+      },
+      "status": "unsupported_or_failed",
+      "returncode": 1,
+      "error_tail": "llama_model_load: error loading model: missing tensor 'blk.64.ssm_conv1d.weight' (pre-MTP ggml 0.9.8 fork does not recognize embedded Qwen3.8 MTP layer blk.64)"
+    },
+    {
+      "engine": "llama-turbo3",
+      "model": "ornith122b-ad-d4",
+      "model_path": "$AI_MODELS/ornith122b-ad-d4/Ornith-122B-AD-D4.gguf",
+      "model_size_gib": 42.07,
+      "kv_cache": "turbo3",
+      "split_mode": "layer",
+      "tensor_split": "1/1",
+      "flash_attn": true,
+      "repetitions": 3,
+      "elapsed_s": 0.78,
+      "telemetry_peaks": {
+        "card1": {
+          "edge_c": 44.0,
+          "junction_c": 48.0,
+          "mem_c": 47.0,
+          "power_w": 36.0,
+          "power_cap_w": 150.0
+        },
+        "card2": {
+          "edge_c": 46.0,
+          "junction_c": 50.0,
+          "mem_c": 47.0,
+          "power_w": 31.0,
+          "power_cap_w": 150.0
+        }
+      },
+      "status": "unsupported_or_failed",
+      "returncode": 1,
+      "error_tail": "llama_model_load: error loading model: missing tensor 'blk.48.ssm_conv1d.weight' (pre-MTP ggml 0.9.8 fork does not recognize embedded Ornith-1.5 MTP layer blk.48)"
+    },
+    {
+      "engine": "llama-turbo3",
+      "model": "flint-q8_0",
+      "model_path": "$MNT/ai-active/models/flint-q8/flint-Q8_0.gguf",
+      "model_size_gib": 39.4,
+      "kv_cache": "turbo3",
+      "split_mode": "layer",
+      "tensor_split": "1/1",
+      "flash_attn": true,
+      "repetitions": 3,
+      "elapsed_s": 0.25,
+      "telemetry_peaks": {
+        "card1": {
+          "edge_c": 43.0,
+          "junction_c": 48.0,
+          "mem_c": 47.0,
+          "power_w": 36.0,
+          "power_cap_w": 150.0
+        },
+        "card2": {
+          "edge_c": 46.0,
+          "junction_c": 50.0,
+          "mem_c": 47.0,
+          "power_w": 31.0,
+          "power_cap_w": 150.0
+        }
+      },
+      "status": "unsupported_or_failed",
+      "returncode": 1,
+      "error_tail": "llama_model_load: error loading model: unknown model architecture: 'flint'"
+    },
+    {
+      "engine": "llama-hy-v4-flash",
+      "model": "ornith122b-ad-d4",
+      "model_path": "$AI_MODELS/ornith122b-ad-d4/Ornith-122B-AD-D4.gguf",
+      "model_size_gib": 42.07,
+      "kv_cache": "f16",
+      "split_mode": "layer",
+      "tensor_split": "1/1",
+      "flash_attn": true,
+      "repetitions": 3,
+      "elapsed_s": 41.05,
+      "telemetry_peaks": {
+        "card1": {
+          "edge_c": 41.0,
+          "junction_c": 60.0,
+          "mem_c": 46.0,
+          "power_w": 167.0,
+          "power_cap_w": 150.0
+        },
+        "card2": {
+          "edge_c": 43.0,
+          "junction_c": 59.0,
+          "mem_c": 47.0,
+          "power_w": 165.0,
+          "power_cap_w": 150.0
+        }
+      },
+      "status": "ok",
+      "pp2048_tok_s": 563.37,
+      "pp2048_stddev": 4.21,
+      "model_type": "qwen35moe 122B.A10B Q4_K - Medium",
+      "n_params": 124635206144,
+      "tg128_tok_s": 40.28,
+      "tg128_stddev": 0.06
+    },
+    {
+      "engine": "llama-hy-v4-flash",
+      "model": "qwen38-27b-ud-q4_k_xl",
+      "model_path": "$AI_MODELS/castagna-qwen38-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+      "model_size_gib": 16.35,
+      "kv_cache": "f16",
+      "split_mode": "layer",
+      "tensor_split": "1/1",
+      "flash_attn": true,
+      "repetitions": 3,
+      "elapsed_s": 56.49,
+      "telemetry_peaks": {
+        "card1": {
+          "edge_c": 46.0,
+          "junction_c": 65.0,
+          "mem_c": 54.0,
+          "power_w": 210.0,
+          "power_cap_w": 150.0
+        },
+        "card2": {
+          "edge_c": 50.0,
+          "junction_c": 65.0,
+          "mem_c": 57.0,
+          "power_w": 210.0,
+          "power_cap_w": 150.0
+        }
+      },
+      "status": "ok",
+      "pp2048_tok_s": 361.46,
+      "pp2048_stddev": 0.35,
+      "model_type": "qwen35 27B Q4_K - Medium",
+      "n_params": 27320697856,
+      "tg128_tok_s": 25.2,
+      "tg128_stddev": 0.01
+    },
+    {
+      "engine": "llama-gyro-l",
+      "model": "ornith122b-ad-d4",
+      "model_path": "$AI_MODELS/ornith122b-ad-d4/Ornith-122B-AD-D4.gguf",
+      "model_size_gib": 42.07,
+      "kv_cache": "f16",
+      "split_mode": "layer",
+      "tensor_split": "1/1",
+      "flash_attn": true,
+      "repetitions": 3,
+      "elapsed_s": 70.29,
+      "telemetry_peaks": {
+        "card1": {
+          "edge_c": 46.0,
+          "junction_c": 65.0,
+          "mem_c": 50.0,
+          "power_w": 167.0,
+          "power_cap_w": 150.0
+        },
+        "card2": {
+          "edge_c": 48.0,
+          "junction_c": 65.0,
+          "mem_c": 51.0,
+          "power_w": 209.0,
+          "power_cap_w": 150.0
+        }
+      },
+      "status": "ok",
+      "pp2048_tok_s": 415.98,
+      "pp2048_stddev": 1.61,
+      "model_type": "qwen35moe 122B.A10B Q4_K - Medium",
+      "n_params": 124635206144,
+      "tg128_tok_s": 39.66,
+      "tg128_stddev": 0.24
+    },
+    {
+      "engine": "llama-gyro-l",
+      "model": "qwen38-27b-ud-q4_k_xl",
+      "model_path": "$AI_MODELS/castagna-qwen38-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+      "model_size_gib": 16.35,
+      "kv_cache": "f16",
+      "split_mode": "layer",
+      "tensor_split": "1/1",
+      "flash_attn": true,
+      "repetitions": 3,
+      "elapsed_s": 56.86,
+      "telemetry_peaks": {
+        "card1": {
+          "edge_c": 49.0,
+          "junction_c": 67.0,
+          "mem_c": 54.0,
+          "power_w": 179.0,
+          "power_cap_w": 150.0
+        },
+        "card2": {
+          "edge_c": 52.0,
+          "junction_c": 68.0,
+          "mem_c": 59.0,
+          "power_w": 213.0,
+          "power_cap_w": 150.0
+        }
+      },
+      "status": "ok",
+      "pp2048_tok_s": 326.22,
+      "pp2048_stddev": 0.88,
+      "model_type": "qwen35 27B Q4_K - Medium",
+      "n_params": 27320697856,
+      "tg128_tok_s": 23.93,
+      "tg128_stddev": 0.05
+    }
+  ]
+}

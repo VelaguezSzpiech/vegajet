@@ -1,0 +1,5 @@
+AMD clang version 19.0.0git (https://github.com/RadeonOpenCompute/llvm-project roc-6.4.1 25184 c87081df219c42dc27c5b6d86c0525bc7d01f727)
+Target: x86_64-unknown-linux-gnu
+Thread model: posix
+InstalledDir: /opt/rocm-6.4.1/lib/llvm/bin
+Configuration file: /opt/rocm-6.4.1/lib/llvm/bin/clang++.cfg

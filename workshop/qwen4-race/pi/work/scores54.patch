@@ -1,0 +1,96 @@
+diff -ru a54/ops/kernels/q4/vj_q4_full_attn.hip b54/ops/kernels/q4/vj_q4_full_attn.hip
+--- a54/ops/kernels/q4/vj_q4_full_attn.hip	2026-12-23 01:31:17.767047557 +0100
++++ b54/ops/kernels/q4/vj_q4_full_attn.hip	2026-12-23 01:31:39.257297948 +0100
+@@ -602,11 +602,12 @@
+     return r;
+ }
+ 
+-// Grid (q_heads, M, kDenseScoreGroups) x 256: each wave scores two keys per round.
++// Sparse waves own a complete block, including a possible short tail.
++template<uint32_t Width = 2>
+ __device__ __forceinline__ void attn_scores_impl(const AttnSplitKA& ka) {
+     const auto& a = ka.attn;
+     const uint32_t m = blockIdx.y, h = blockIdx.x, row = m * a.q_heads + h;
+-    const uint32_t first = blockIdx.z * 8u + Q4_UNIFORM(threadIdx.x >> 6) * 2u;
++    const uint32_t first = (blockIdx.z * 4u + Q4_UNIFORM(threadIdx.x >> 6)) * Width;
+     const AttnRow R = attn_row(a, m);
+     const uint32_t n = R.n;
+     if (first >= n) return;
+@@ -619,16 +620,17 @@
+ #pragma unroll
+     for (uint32_t j = 0; j < 4; ++j) query[j] = q[j * 64u];
+ #pragma unroll 1
+-    for (uint32_t i = first; i < n; i += kDenseScoreGroups * 8u) {
+-        float dot[2][4];
++    for (uint32_t i = first; i < n; i += kDenseScoreGroups * 4u * Width) {
++        float dot[Width][4];
++        const uint32_t block = Width == 4 ? R.token(i) : 0u;
+ #pragma unroll
+-        for (uint32_t u = 0; u < 2; ++u) {
+-            const uint32_t p = R.token(i + u < n ? i + u : i);
++        for (uint32_t u = 0; u < Width; ++u) {
++            const uint32_t p = Width == 4 ? block + (i + u < n ? u : 0u) : R.token(i + u < n ? i + u : i);
+ #pragma unroll
+             for (uint32_t j = 0; j < 4; ++j) dot[u][j] = query[j] * f16_bits_to_f32(keys[p * 512u + j * 64u]);
+         }
+ #pragma unroll
+-        for (uint32_t u = 0; u < 2; ++u) {
++        for (uint32_t u = 0; u < Width; ++u) {
+             vjred::sum<4>(dot[u], 64u, lane);
+             const float v0 = dot[u][0], v1 = vjred::lane_xor<1>(v0);
+             const float v2 = vjred::lane_xor<2>(v0), v3 = vjred::lane_xor<2>(v1);
+@@ -639,6 +641,8 @@
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_attn_scores(const AttnSplitKA ka) { attn_scores_impl(ka); }
+ extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_scores_six(const AttnSplitKA ka) { attn_scores_impl(ka); }
+ 
++extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_sparse_scores(const AttnSplitKA ka) { attn_scores_impl<4>(ka); }
++
+ // Each group processes P adjacent logical parts per channel, sharing the
+ // score maximum and completion atomic. Keep the 32 separate partials and
+ // their original FMA order even when fewer groups are launched.
+diff -ru a54/tests/test_q4_emu.cpp b54/tests/test_q4_emu.cpp
+--- a54/tests/test_q4_emu.cpp	2026-12-23 01:31:17.775757309 +0100
++++ b54/tests/test_q4_emu.cpp	2026-12-23 01:31:51.484196691 +0100
+@@ -637,6 +637,10 @@
+             std::fill(oxq.begin(), oxq.end(), int8_t(99)); std::fill(oxd.begin(), oxd.end(), NAN);
+             AttnSplitKA ska{aka, addr(scores.data()), addr(part.data()), addr(done.data())};
+             emu::launch(16, 1, kDenseScoreGroups, 256, [&] { vj_q4_attn_scores(ska); });
++            const auto ref_scores = scores;
++            std::fill(scores.begin(), scores.end(), 0.f);
++            emu::launch(16, 1, kDenseScoreGroups, 256, [&] { vj_q4_sparse_scores(ska); });
++            assert(!std::memcmp(scores.data(), ref_scores.data(), scores.size()*sizeof(float)));
+             emu::launch(16, 1, kAttnParts, 256, [&] { vj_q4_attn_values(ska); });
+             for (uint32_t r = 0; r < kD; ++r) gpu_out[r] = qmat_dot_row(L.full_o, r, oxq.data(), oxd.data(), oxs.data());
+             const float c2 = cos_sim(gpu_out, ref_out), d2 = max_diff(gpu_out, ref_out);
+diff -ru a54/tools/q4/q4_runtime.hpp b54/tools/q4/q4_runtime.hpp
+--- a54/tools/q4/q4_runtime.hpp	2026-12-23 01:31:17.771387507 +0100
++++ b54/tools/q4/q4_runtime.hpp	2026-12-23 01:31:47.380230708 +0100
+@@ -31,7 +31,7 @@
+     vjhsa::Kernel rollback_conv, ar_hc_combine;
+     vjhsa::Kernel site_out, site_out_ar, site_moe_q5k, site_moe_ar_q5k, site_moe_q6k, site_moe_ar_q6k;
+     vjhsa::Kernel lin_conv_check, lin_conv, lin_l2, lin_gdn_m1, lin_gdn, lin_gdn_verify, lin_norm, lin_conv_gdn_m1;
+-    vjhsa::Kernel full_prep, full_prep_fused, idx_pool, qsa_score, qsa_blocks, qsa_select, full_attn, dense_scores, dense_values, attn_scores, scores_six, attn_values, values_pairs, values_check, values_first;
++    vjhsa::Kernel full_prep, full_prep_fused, idx_pool, qsa_score, qsa_blocks, qsa_select, sparse_scores, full_attn, dense_scores, dense_values, attn_scores, scores_six, attn_values, values_pairs, values_check, values_first;
+     vjhsa::Kernel router_pair, router_logits, router_logits_pair8, router_logits_m8, router_topk, router_fused_m1, router_wave, router_fused_m4;
+     vjhsa::Kernel moe_up_q4_q8, moe_up_q4_q4, moe_up_q8_q8;
+     vjhsa::Kernel moe_down_q4_q8, moe_down_q4_q4, moe_down_q8_q8;
+@@ -134,6 +134,7 @@
+         qsa_score = L("vj_q4_full_attn", "vj_q4_qsa_score");
+         qsa_blocks = L("vj_q4_full_attn", "vj_q4_qsa_blocks");
+         qsa_select = L("vj_q4_full_attn", "vj_q4_qsa_select");
++        sparse_scores = L("vj_q4_full_attn", "vj_q4_sparse_scores");
+         full_attn = L("vj_q4_full_attn", "vj_q4_full_attn");
+         dense_scores = L("vj_q4_full_attn", "vj_q4_dense_scores");
+         dense_values = L("vj_q4_full_attn", "vj_q4_dense_values");
+@@ -1006,7 +1007,10 @@
+         if (split && a.idx_budget <= kIdxBudget) {
+             AttnSplitKA ka{a, R.dense_scores, R.attn_partial, R.attn_done};
+             static const bool six = !std::getenv("VJ_Q4_OLD_SCORES_TEN");  // more rows are faster with ten waves
+-            R.q.dispatch(six && a.M <= 4u ? R.k.scores_six : R.k.attn_scores, ka, wait_scores, a.q_heads, a.M, kDenseScoreGroups, 256);
++            static const bool quartet = !std::getenv("VJ_Q4_OLD_SPARSE_SCORES");
++            const auto& scores = sparse && quartet ? R.k.sparse_scores :
++                                 six && a.M <= 4u ? R.k.scores_six : R.k.attn_scores;
++            R.q.dispatch(scores, ka, wait_scores, a.q_heads, a.M, kDenseScoreGroups, 256);
+             static const bool ahead = std::getenv("VJ_Q4_VALUES1");
+             static const bool check = !std::getenv("VJ_Q4_OLD_VALUES_CHECK");
+             if (check && a.M == 4u) {

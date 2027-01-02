@@ -1,0 +1,110 @@
+{
+ "claim": "Passes over 1 to 4 rows: gate/up (@once) and q_b+k_b+norm (@rmq) read every weight once, q_a+kv_a and values once for two rows and in more waves (@in16), four small kernels make fewer memory trips one after the other (@ktrips), the pass of one row uses the kernels of the 137.3 tok/s base (@query @last @trips @gate1) and @in16. Same bits.",
+ "mechanism": "share_read",
+ "baseline_us": 13656.0,
+ "forecast_us": 13301,
+ "baseline_note": "mean round of drafted decoding, en, arm 2 of ram1b (MEASURED); 1/2/3/4 rows in 9/22/20/32 rounds, code 14/16/14/31",
+ "inputs": [
+  {
+   "label": "MEASURED",
+   "source": "draft2/work/cards/ram1b.log, arm 2: mean us a round en, code; tok/s en, code",
+   "value": [
+    13656,
+    13135,
+    168.5,
+    193.9
+   ]
+  },
+  {
+   "label": "ESTIMATE",
+   "source": "simulator 3d90b9a1ce3b, saving us a pass at 2, 3, 4 rows, addresses of the real list for the last four: @once, @rmq, @ktrips without q_a+kv_a and values, @in16",
+   "value": [
+    [
+     45,
+     225,
+     344
+    ],
+    [
+     70,
+     99,
+     308
+    ],
+    [
+     70,
+     70,
+     70
+    ],
+    [
+     97,
+     102,
+     189
+    ]
+   ]
+  },
+  {
+   "label": "ESTIMATE",
+   "source": "one row: gains of @query, @trips, @last on the plain step in raw5 and raw7 (MEASURED) plus 9 for @gate1 (simulator) = 215, taken as 200, plus 0.6 x 94 for @in16 (simulator)",
+   "value": [
+    215,
+    94,
+    256
+   ]
+  },
+  {
+   "label": "ESTIMATE",
+   "source": "forecast us a pass at 1/2/3/4 rows = 0.6 x simulator (factor seen so far 0.4 to 0.8); us a round en, code",
+   "value": [
+    [
+     256,
+     169,
+     298,
+     547
+    ],
+    355,
+    366
+   ]
+  }
+ ],
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.12",
+   "--accepted",
+   "1.6",
+   "--target-tok-s",
+   "100"
+  ]
+ ],
+ "iron_rule_note": "the locked model has no pass over several rows; delta is about the saving per emitted token",
+ "impact": {
+  "rows": 4,
+  "note": "us a round of en, weighted with its rows",
+  "parts": [
+   {
+    "op": "round of drafted decoding",
+    "layers": 1,
+    "delta_us": 355
+   }
+  ],
+  "step_us_saved": 355.0
+ },
+ "refuted_if": "in one load the arm @site4 is less than 175 us a round faster than the arm @site2 (mean, en and code), or its median pass over 4 rows is less than 270 us faster, or one token or one best logit differs from the plain arm. @in16 alone is refuted if the arm @site4 is not faster than the arm @site3",
+ "cpu_check": {
+  "log": "split/work/krow/krow-check.log"
+ },
+ "simulator": {
+  "version": "3d90b9a1ce3b",
+  "log": "split/work/krow/krow-check.log"
+ },
+ "not_claimed": {
+  "what": "how much @once, @rmq and @ktrips bring one by one (arm @site3 has them together); the plain step",
+  "why": "one load has room for four arms; the simulator does not model waits between launches"
+ }
+}

@@ -1,0 +1,27 @@
+from pathlib import Path
+import collections,json,re,sys,hashlib
+b=Path(__file__).absolute().parent.parent;w=b/'path-b'
+s=(b/'jointPathB.log').read_text()
+assert '3 queues' in s and '0 errors' in s
+assert 'SAME_WIDTH_ERROR' not in s and 'RAW_REPLAY_ERROR' not in s
+tele=[json.loads(line) for line in (b/'jointPathB.jsonl').read_text().splitlines()]
+v=[int(l.split()[1]) for l in (b/'jointPathB.jsonl.vr').read_text().splitlines()]
+assert len(v)==len(tele)>400
+peak,j,h,raw=max(max(t[1]) for t in tele),max(max(a[0] for a in t[2].values()) for t in tele),max(max(a[1] for a in t[2].values()) for t in tele),max(v)
+assert peak<=30.2 and j<=88 and h<=71 and raw<126
+ready=[l.split() for l in s.splitlines() if l.startswith('TURN_READY')]
+pauses=list(map(float,re.findall('thermal pause_ms=([0-9.]+)',s)))
+assert len(ready)==len(pauses)==110 and not any(pauses),(len(ready),len(pauses),sum(pauses))
+assert all(0<float(row[2])<=118 for row in ready)
+assert (b/'agents/pathb-review/RESULT.md').read_text().strip().endswith('VERDICT: PASS')
+assert (w/'cross-check.log').read_text().count('difference []')==3
+assert (w/'quality.log').read_text().count('KL=0 max_abs=0 lane/step byte identical PASS')==5
+assert (w/'gate.log').read_text().count('recall ')==24
+for arm in ('fast','pathb'):
+ d=json.loads((w/(arm+'.gate.json')).read_text()); assert d['correct'] and d['compiler']
+for bank in ('q8','turbo'):
+ for m in (w/bank).glob('*.co'):
+  q=b/'bench-path-b'/m.name
+  if not q.is_file() or q.read_bytes()!=m.read_bytes():
+   print('Check bank-specific code',bank,m.name)
+print('Measured telemetry',peak,j,h,raw,'zero thermal pause',len(ready),'cooled',sum(float(row[3]) for row in ready)/1000,'s')

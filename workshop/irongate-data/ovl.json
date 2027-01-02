@@ -1,0 +1,17 @@
+{
+ "tool": "irongate-sim",
+ "model": "3d90b9a1ce3b",
+ "parameters": {},
+ "command": [
+  "./ovl_kfd2",
+  "../mod/m10",
+  "w.hsaco",
+  "../rgu/rgu.hsaco",
+  "../../../clkern/work/pair/in.bin"
+ ],
+ "rc": 1,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {}
+}

@@ -1,0 +1,53 @@
+{
+ "memory_limit": "44g",
+ "requested_image": "xxdoman/llama-mi50-rocm7.2:v5",
+ "engine_bin": "$HOME/local-ai/engines/strata-ornith-iq-candidate/build-gfx906/strata",
+ "model_host": "$MNT/d/LocalAI/models/ornith122b-iq3xxs-b/Ornith-1.5-122B-IQ3_XXS-B-00001-of-00002.gguf",
+ "dpm_policy": "high",
+ "container_env": {
+  "HSA_OVERRIDE_GFX_VERSION": "9.0.6",
+  "ENGINE_PORT": "8101",
+  "STRATA_Q36_PACK": "1",
+  "STRATA_Q36_PACK_FILE": "/pack/ornith-iq3xxs-b.q36pack",
+  "STRATA_Q36_DTIME": "1",
+  "STRATA_Q36_PACK_STREAM": "1"
+ },
+ "extra_mounts": [
+  "-v",
+  "$HOME/local-ai/engines/strata-ornith-iq-candidate/build-gfx906/strata:/opt/strata/engine/strata:ro",
+  "-v",
+  "$HOME/LocalAI-models/ornith-q36pack:/pack:rw"
+ ],
+ "instrumentation": true,
+ "request_template": {
+  "reasoning_effort": "none",
+  "chat_template_kwargs": {
+   "enable_thinking": false
+  }
+ },
+ "wrapper_mode": "host",
+ "wrapper_source": "$HOME/src/strata-ornith-9986",
+ "engine_config": {
+  "exe": "$HOME/local-ai/run/ornith-arm-strata-packed-stream-high-65536/engine-launch.sh",
+  "args": [
+   "--model",
+   "/selected-model/Ornith-1.5-122B-IQ3_XXS-B-00001-of-00002.gguf",
+   "--expert-slots",
+   "0",
+   "--cpu-threads",
+   "12",
+   "--max-context",
+   "73728",
+   "--mtp",
+   "0"
+  ],
+  "cwd": "$HOME/src/strata-ornith-9986",
+  "host": "127.0.0.1",
+  "port": 8101,
+  "api_key": "0",
+  "log": "$HOME/local-ai/run/ornith-arm-strata-packed-stream-high-65536/strata.log",
+  "tokenizer": "$HOME/local-ai/run/ornith-assets/tokenizer",
+  "arch": "qwen35moe",
+  "model_name": "ornith"
+ }
+}

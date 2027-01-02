@@ -1,0 +1,52 @@
+# Nano multi-turn trials, 2026-12-28
+
+All paths below are relative to release/work. Tests use greedy output on three MI50s through GPUQ. The test-job limit remains under 300 seconds except the single owner-approved 30-minute shared-document trial. The local Iron Rule speed prover has no Nano baseline. These measurements do not certify a kernel speed improvement.
+
+## CPU, compiler and correctness
+
+* The old eight-lane raw result of 103 tok/s per active lane used a changing denominator. Its 721 tok/s aggregate amounts to 90.1 tok/s per configured slot. The old 32,768 positions split eight ways gave each 4,096. MTP limited the old launcher to four lanes.
+* The new CPU lane tests cover lanes one through eight and all 2,007,040 lane-position pairs. Boundary tokenization produced 250,000 tokens per conversation on eight generated inputs. The source emulator compared 193 outputs on a mixed batch including positions 65,535, 65,536, 131,072, 250,001 and 250,879 with zero differences (long/emu.log). A separate CPU test copies rank-specific checkpoint bytes in both directions and rejects invalid frequency maps.
+* 36/36 compiled modules passed the register and spill gate and all 17 polls passed. Initial long/iron.log flagged 15 functions affected by build-specific scalar reservations. Following the existing r7 process in a private copy, long/audit/rec.log records the hardware allocations. long/audit/waves.log checked 37 reservations without wave loss. long/audit/compiler.log passed 132/132 functions. No sealed baseline changed.
+* The eight-lane synthetic six-layer test matched 3,584 token IDs across raw, MTP and repeated raw. No synthetic drafts were accepted. Swarm runs on real weights did accept drafts. Neither comparison proves bit equality on every full-weight prompt.
+* The Pi tool fixture in fr64/extension_test.py found session IDs could change when reopening a saved parent. The tool now keys by session file where available. Separate lane histories persisted across parent restarts in the fixture. The full prompt transport test in full/check_transport.py checked Pi's real request against the expected system and user content.
+
+## Hardware trials
+
+* swarm/live.log measured 80.4–84.2 generated tokens/s near 8K with MTP. Every 224-token response stopped in reasoning, so this run provides no prose speed.
+* long/live.log allocated 250,880 positions per lane. Eight distinct Pi prompts of 1,569–1,585 tokens and their follow-ups produced 16 visible prose responses. Median prompt read time fell from 1,400 ms to 198 ms with 1,568 cached tokens per return. Median generated rates were 92.7 and 89.4 tokens/s. Visible answer tokens divided by total decode time gave 16.3 and 17.2 tokens/s.
+* fr64/live.log used the frequency-selected head and two host slots. Ten 629-token requests took 6.094 seconds cold and 1.346 seconds on replay, matching all 420 IDs after host restoration. Ten Pi workers returned prose on both turns with 17.304 and 13.757 seconds wall time. The 99-token first prompts and roughly 280-token follow-ups gave median generated rates of 98.8 and 100.7 tokens/s. Visible rates were 16.1 and 13.5. Eight workers can decode concurrently, so short tail batches raise the per-request rates. The prompts differ from the prior test and cannot isolate a speed gain from the new map.
+* The maximum reported allocation before checkpoint setup dropped from 30.14 GiB to 29.91 GiB with the trimmed draft screen. Ten independent full GPU slots would need another 2 × 250,880 × 9 × 660 bytes per card just for sparse keys, KV and scales, plus recurrent and other state. That exceeds the physical capacity. The two host slots do not expand the eight-row verifier.
+
+## Timing convention
+
+Each generated rate divides completion tokens after the first by engine decode time. Visible rates divide retokenized answer text by total decode time including reasoning. These rates exclude prefill, queueing, client startup and thermal pauses. Wall times measure the entire batch. Completion-token counts include reasoning. There is no streaming measurement of visible-only intervals.
+
+## 250K shared document
+
+The complete hardware scripts and logs are in full/. The input is an archive of local technical documents with a distinct final topic for each worker. The ten prompt lengths in check.log are 250,006 to 250,008. The eight verifier rows do not imply that every worker stays active for every step. Report per-request ranges alongside batch wall time. This test measures one cold history, exact copies, divergent tails and follow-ups. It does not measure eight unrelated cold reads.
+
+The initial run in pi-budget-before.log reported 277.603 s of engine prefill for 250,007 tokens. The elapsed time between the 8,192 and 245,760 progress markers alone was 347.426 s. The engine subtracts cooling pauses. All eight replays reused 249,984 tokens each, took 37–51 ms of engine prefill each and agreed on every one of their 32 generated IDs. Five cross-lane copies were observed, with other requests served in place. The first Pi trial asked for just one token because its prompt estimate exceeded the window. It produced no prose. Its follow-ups failed on the missing assistant message. The long worker now sets the API output ceiling to 4,096 and the server clamps by the exact Tekken token count. full/transport.log verifies the client change. Both runs share one 30-minute elapsed deadline.
+
+The retry in full/live.log read the 250,007-token prompt in 377.568 seconds wall time (662 tokens/s), including 277.273 seconds of engine prefill. The final complete 8,192-token interval ran at 555 tokens/s wall. All eight 32-token sequences matched. Eight Pi requests reused 249,984 tokens apiece. Their engine prefill was 36–51 ms. The batch finished in 18.42 seconds. Generated rates ranged from 43.3 to 101.0 tokens/s with a median of 48.5. Visible answer rates were 10.6–38.2 with a median of 14.6. Two additional workers produced prose in a separate batch. All ten first-turn requests finished normally. The ten simultaneous follow-ups exposed a lost shared checkpoint and triggered a cold read on lane 0. I interrupted the retry. The engine reported no release errors and GPUQ drained the job. The Python server aborted during interpreter shutdown as disconnected daemon clients wrote errors to stderr. The server now suppresses routine disconnect errors. The exact interruption scenario has not been rerun.
+
+The repair keeps one additional shared GDP and MTP checkpoint on each card. A lane can reuse the saved checkpoint only when both the incoming token prefix and the lane's retained KV history agree with it. A different lane can copy the same verified prefix. No suffix state crosses a divergence. The sanitized CPU test exercises 32→64-token progression with both local reuse and remote copies. The reduced hardware regression lives under shared/ and uses 131,094–131,096 token inputs to fit the original elapsed deadline.
+
+## 2026-12-28 Wave checkpoint and Pi test
+
+GPUQ job 3a30cbf3a8674d889cf5cdff70261716 used the approved second window for 788 seconds at 200 W per card. See release/work/wave/save.log and restore.log. A shared technical archive had 250,007 prompt tokens. Cold wall time including save and 32 generated IDs was 344.890 seconds. Engine prefill took 289.085 seconds excluding waits. The old 82/69 run took 377.568 seconds with a different output length and no snapshot write. Cooling time cannot be isolated exactly from the cold wall figures. With the new soft thresholds, sampled peaks by PCI address were 0c 86/71, 45 80/65, 48 83/71 °C junction/HBM. Card 48 reached 71 in ten one-second samples. All MCLK samples showed 1140 MHz. HBM remained the limiting sensor.
+
+The owner-only 4,489,568,312-byte RAM image survived engine exit. After weight load, the first restored request took 10.054 seconds wall including 9.011 seconds engine prefill and generated the same 32 token IDs. Eight follow-up copies also matched, including hidden reasoning. All twenty actual Pi answers contained visible prose. All ten return prompts hit 249,984 tokens, with median engine prefill 228 ms and maximum 284 ms. Median generated/visible rates per request during decode were 54.91/15.80 tok/s on eight initial conversations and 47.18/12.94 on ten returns. Initial eight produced 984 visible tokens in 16.89 s wall. The ten returns produced 739 in 14.645 s wall. Eight hardware lanes maximum. All ten histories shared the same archive. The low effort field is explicit in the Pi transport. The model still spent 70% of initial output IDs on nonvisible output. No 100 visible tok/s result.
+
+The restarted server measured 0 ms cooling waits and peak junction 71 °C. It shared 4,452,433,920 immutable bytes for each of two displaced histories. Confidence-ranked split verification used two launches in only three of 1,549 rounds and peaked at 14 logical rows. Keep this optional until a matched throughput test. Physical limit stays eight rows per launch. ReplaySSM passed 1,600 rollback cases in CPU emulation only. No GPU replay speed claim. Both engines released three queues with zero errors.
+
+The staged power comparison uses 299 seconds per GPUQ job including model load and a 60-second cached workload. It evaluates cached decode rather than sustained cold prefill.
+
+## 2026-12-28 installed GPUQ power check
+
+Logs in release/work/wave/soak-UPjDeQQN. The cached 250K benchmark submitted groups of eight 128-token requests. At 175 W the server generated 14,336 IDs in 60.865 s (235.5/s). At 200 W it generated 15,360 IDs in 64.01 s (240.0/s). Neither test paused. Both held 1140 MHz with zero UE/DE. Card 48 HBM peaked at 66 and 67 °C respectively. Both used the same saved prefix and matched 32 cold IDs. One trial each does not establish a reliable 1.9% gain. These are aggregate generation figures for a cached thermal test. The tests did not measure cold prefill at 175 W.
+
+The first script exited after the 175 W job because card 1 was still draining after GPUQ released its reservation. The revised monitor.py retries only the explicit VRAM drain error with an empty managed queue. It encountered the same condition at the end of the 200 W job, waited, and confirmed successful preflight and 200 W idle restoration.
+
+## Nano swarm final measurement
+
+See release/src/tools/m5n/HANDOFF.md for the Pi results and the ten dense shapes. The three-rank A/B/A data is in release/work/diag/shape.csv. The weight-once experiment remains disabled.

@@ -1,0 +1,470 @@
+USE vj_hy41_copy 52 - | inputs | x layer 0
+USE vj_hy41_begin 192 - | begin | x layer 0
+USE vj_hy41_site 16 - | site attn | x layer 0
+USE vj_hy41_lin_in16 432 - | q_a+kv_a+index_k | x layer 0
+USE vj_hy41_lin_qk_t 360 - | q_b+k_b+norm | x layer 0
+USE vj_hy41_lin_query 216 - | attend+gate+index store | x layer 0
+USE vj_hy41_q8s_val_t 176 - | values | x layer 0
+USE vj_hy41_q8s_one_l8 384 - | out | x layer 0
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 0
+USE vj_hy41_q8s_one_l4 288 - | dense gate | x layer 0
+USE vj_hy41_q8s_one_l4 288 - | dense up | x layer 0
+USE vj_hy41_act 72 - | act | x layer 0
+USE vj_hy41_q8s_one_l8 384 - | dense down | x layer 0
+USE vj_hy41_engram_rows_t 24 - | engram rows | x layer 1
+USE vj_hy41_site_en_kv 240 - | engram kv | x layer 1
+USE vj_hy41_site_engram_x 32 - | site attn | x layer 1
+USE vj_hy41_lin_in16 432 - | q_a+kv_a+index_k | x layer 1
+USE vj_hy41_lin_qk_t 360 - | q_b+k_b+norm | x layer 1
+USE vj_hy41_lin_query 216 - | attend+gate+index store | x layer 1
+USE vj_hy41_q8s_val_t 176 - | values | x layer 1
+USE vj_hy41_q8s_one_l8 384 - | out | x layer 1
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 1
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 1
+USE vj_hy41_gu_s64_sl_16 1536 - | expert gate/up | x layer 1
+USE vj_hy41_down_sl_18 1536 - | expert down | x layer 1
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 1
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 1
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 2
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 2
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 2
+USE vj_hy41_q8s_val_t 352 - | values | x layer 2
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 2
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 2
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 2
+USE vj_hy41_gu_s64_sl_16 1536 - | expert gate/up | x layer 2
+USE vj_hy41_down_sl_18 1536 - | expert down | x layer 2
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 2
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 2
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 3
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 3
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 3
+USE vj_hy41_q8s_val_t 352 - | values | x layer 3
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 3
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 3
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 3
+USE vj_hy41_gu_s64_sl_16 1536 - | expert gate/up | x layer 3
+USE vj_hy41_down_sl_18 1536 - | expert down | x layer 3
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 3
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 3
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 4
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 4
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 4
+USE vj_hy41_q8s_val_t 352 - | values | x layer 4
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 4
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 4
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 4
+USE vj_hy41_gu_s64_sl_16 1536 - | expert gate/up | x layer 4
+USE vj_hy41_down_sl_18 1536 - | expert down | x layer 4
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 4
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 4
+USE vj_hy41_lin_in16 432 - | q_a+kv_a+index_k | x layer 5
+USE vj_hy41_lin_qk_t 360 - | q_b+k_b+norm | x layer 5
+USE vj_hy41_lin_query 216 - | attend+gate+index store | x layer 5
+USE vj_hy41_q8s_val_t 176 - | values | x layer 5
+USE vj_hy41_q8s_one_l8 384 - | out | x layer 5
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 5
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 5
+USE vj_hy41_gu_s64_sl_16 1536 - | expert gate/up | x layer 5
+USE vj_hy41_down_sl_18 1536 - | expert down | x layer 5
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 5
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 5
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 6
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 6
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 6
+USE vj_hy41_q8s_val_t 352 - | values | x layer 6
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 6
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 6
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 6
+USE vj_hy41_gu_s64_sl_22 1536 - | expert gate/up | x layer 6
+USE vj_hy41_down_sl_18 1536 - | expert down | x layer 6
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 6
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 6
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 7
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 7
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 7
+USE vj_hy41_q8s_val_t 352 - | values | x layer 7
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 7
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 7
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 7
+USE vj_hy41_gu_s64_sl_22 1536 - | expert gate/up | x layer 7
+USE vj_hy41_down_sl_18 1536 - | expert down | x layer 7
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 7
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 7
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 8
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 8
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 8
+USE vj_hy41_q8s_val_t 352 - | values | x layer 8
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 8
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 8
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 8
+USE vj_hy41_gu_s64_sl_22 1536 - | expert gate/up | x layer 8
+USE vj_hy41_down_sl_21 1536 - | expert down | x layer 8
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 8
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 8
+USE vj_hy41_lin_in16 432 - | q_a+kv_a+index_k | x layer 9
+USE vj_hy41_lin_qk_t 360 - | q_b+k_b+norm | x layer 9
+USE vj_hy41_lin_query 216 - | attend+gate+index store | x layer 9
+USE vj_hy41_q8s_val_t 176 - | values | x layer 9
+USE vj_hy41_q8s_one_l8 384 - | out | x layer 9
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 9
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 9
+USE vj_hy41_gu_s64_sl_22 1536 - | expert gate/up | x layer 9
+USE vj_hy41_down_sl_21 1536 - | expert down | x layer 9
+USE vj_hy41_q8_row1_nb8_t+1 504 - | engram rows | x layer 11
+USE vj_hy41_site_en_kv+1 288 - | site attn | x layer 9
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 10
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 10
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 10
+USE vj_hy41_q8s_val_t 352 - | values | x layer 10
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 10
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 10
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 10
+USE vj_hy41_gu_s64_sl_22 1536 - | expert gate/up | x layer 10
+USE vj_hy41_down_sl_21 1536 - | expert down | x layer 10
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 10
+USE vj_hy41_site_engram_x 32 - | site attn | x layer 11
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 11
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 11
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 11
+USE vj_hy41_q8s_val_t 352 - | values | x layer 11
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 11
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 11
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 11
+USE vj_hy41_gu_s64_sl_22 1536 - | expert gate/up | x layer 11
+USE vj_hy41_down_sl_21 1536 - | expert down | x layer 11
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 11
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 11
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 12
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 12
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 12
+USE vj_hy41_q8s_val_t 352 - | values | x layer 12
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 12
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 12
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 12
+USE vj_hy41_gu_s64_sl_22 1536 - | expert gate/up | x layer 12
+USE vj_hy41_down_sl_21 1536 - | expert down | x layer 12
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 12
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 12
+USE vj_hy41_lin_in16 432 - | q_a+kv_a+index_k | x layer 13
+USE vj_hy41_lin_qk_t 360 - | q_b+k_b+norm | x layer 13
+USE vj_hy41_lin_query 216 - | attend+gate+index store | x layer 13
+USE vj_hy41_q8s_val_t 176 - | values | x layer 13
+USE vj_hy41_q8s_one_l8 384 - | out | x layer 13
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 13
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 13
+USE vj_hy41_gu_s64_sl_22 1536 - | expert gate/up | x layer 13
+USE vj_hy41_down_sl_21 1536 - | expert down | x layer 13
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 13
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 13
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 14
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 14
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 14
+USE vj_hy41_q8s_val_t 352 - | values | x layer 14
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 14
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 14
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 14
+USE vj_hy41_gu_s64_sl_22 1536 - | expert gate/up | x layer 14
+USE vj_hy41_down_sl_21 1536 - | expert down | x layer 14
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 14
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 14
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 15
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 15
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 15
+USE vj_hy41_q8s_val_t 352 - | values | x layer 15
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 15
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 15
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 15
+USE vj_hy41_gu_s64_sl_22_18 1536 - | expert gate/up | x layer 15
+USE vj_hy41_down_sl_21 1536 - | expert down | x layer 15
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 15
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 15
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 16
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 16
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 16
+USE vj_hy41_q8s_val_t 352 - | values | x layer 16
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 16
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 16
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 16
+USE vj_hy41_gu_s64_sl_18 1536 - | expert gate/up | x layer 16
+USE vj_hy41_down_sl_21 1536 - | expert down | x layer 16
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 16
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 16
+USE vj_hy41_lin_in16 432 - | q_a+kv_a+index_k | x layer 17
+USE vj_hy41_lin_qk_t 360 - | q_b+k_b+norm | x layer 17
+USE vj_hy41_lin_query 216 - | attend+gate+index store | x layer 17
+USE vj_hy41_q8s_val_t 176 - | values | x layer 17
+USE vj_hy41_q8s_one_l8 384 - | out | x layer 17
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 17
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 17
+USE vj_hy41_gu_s64_sl_18 1536 - | expert gate/up | x layer 17
+USE vj_hy41_down_sl_21 1536 - | expert down | x layer 17
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 17
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 17
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 18
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 18
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 18
+USE vj_hy41_q8s_val_t 352 - | values | x layer 18
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 18
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 18
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 18
+USE vj_hy41_gu_s64_sl_18 1536 - | expert gate/up | x layer 18
+USE vj_hy41_down_sl_21 1536 - | expert down | x layer 18
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 18
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 18
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 19
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 19
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 19
+USE vj_hy41_q8s_val_t 352 - | values | x layer 19
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 19
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 19
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 19
+USE vj_hy41_gu_s64_sl_21 1536 - | expert gate/up | x layer 19
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 19
+USE vj_hy41_q8_row1_nb8_t+1 504 - | engram rows | x layer 21
+USE vj_hy41_site_en_kv+1 288 - | site attn | x layer 19
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 20
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 20
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 20
+USE vj_hy41_q8s_val_t 352 - | values | x layer 20
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 20
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 20
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 20
+USE vj_hy41_gu_s64_sl_21 1536 - | expert gate/up | x layer 20
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 20
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 20
+USE vj_hy41_site_engram_x 32 - | site attn | x layer 21
+USE vj_hy41_lin_in16 432 - | q_a+kv_a+index_k | x layer 21
+USE vj_hy41_lin_qk_t 360 - | q_b+k_b+norm | x layer 21
+USE vj_hy41_lin_query 216 - | attend+gate+index store | x layer 21
+USE vj_hy41_q8s_val_t 176 - | values | x layer 21
+USE vj_hy41_q8s_one_l8 384 - | out | x layer 21
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 21
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 21
+USE vj_hy41_gu_s64_sl_21 1536 - | expert gate/up | x layer 21
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 21
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 21
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 21
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 22
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 22
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 22
+USE vj_hy41_q8s_val_t 352 - | values | x layer 22
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 22
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 22
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 22
+USE vj_hy41_gu_s64_sl_21 1536 - | expert gate/up | x layer 22
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 22
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 22
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 22
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 23
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 23
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 23
+USE vj_hy41_q8s_val_t 352 - | values | x layer 23
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 23
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 23
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 23
+USE vj_hy41_gu_s64_sl_21 1536 - | expert gate/up | x layer 23
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 23
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 23
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 23
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 24
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 24
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 24
+USE vj_hy41_q8s_val_t 352 - | values | x layer 24
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 24
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 24
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 24
+USE vj_hy41_gu_s64_sl_21 1536 - | expert gate/up | x layer 24
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 24
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 24
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 24
+USE vj_hy41_lin_in16 432 - | q_a+kv_a+index_k | x layer 25
+USE vj_hy41_lin_qk_t 360 - | q_b+k_b+norm | x layer 25
+USE vj_hy41_lin_query 216 - | attend+gate+index store | x layer 25
+USE vj_hy41_q8s_val_t 176 - | values | x layer 25
+USE vj_hy41_q8s_one_l8 384 - | out | x layer 25
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 25
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 25
+USE vj_hy41_gu_s64_sl_21 1536 - | expert gate/up | x layer 25
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 25
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 25
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 25
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 26
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 26
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 26
+USE vj_hy41_q8s_val_t 352 - | values | x layer 26
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 26
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 26
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 26
+USE vj_hy41_gu_s64_sl_21 1536 - | expert gate/up | x layer 26
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 26
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 26
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 26
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 27
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 27
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 27
+USE vj_hy41_q8s_val_t 352 - | values | x layer 27
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 27
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 27
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 27
+USE vj_hy41_gu_s64_sl_21 1536 - | expert gate/up | x layer 27
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 27
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 27
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 27
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 28
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 28
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 28
+USE vj_hy41_q8s_val_t 352 - | values | x layer 28
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 28
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 28
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 28
+USE vj_hy41_gu_s64_sl_21 1536 - | expert gate/up | x layer 28
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 28
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 28
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 28
+USE vj_hy41_lin_in16 432 - | q_a+kv_a+index_k | x layer 29
+USE vj_hy41_lin_qk_t 360 - | q_b+k_b+norm | x layer 29
+USE vj_hy41_lin_query 216 - | attend+gate+index store | x layer 29
+USE vj_hy41_q8s_val_t 176 - | values | x layer 29
+USE vj_hy41_q8s_one_l8 384 - | out | x layer 29
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 29
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 29
+USE vj_hy41_gu_s64_sl_21 1536 - | expert gate/up | x layer 29
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 29
+USE vj_hy41_q8_row1_nb8_t+1 504 - | engram rows | x layer 31
+USE vj_hy41_site_en_kv+1 288 - | site attn | x layer 29
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 30
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 30
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 30
+USE vj_hy41_q8s_val_t 352 - | values | x layer 30
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 30
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 30
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 30
+USE vj_hy41_gu_s64_sl_23 1536 - | expert gate/up | x layer 30
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 30
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 30
+USE vj_hy41_site_engram_x 32 - | site attn | x layer 31
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 31
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 31
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 31
+USE vj_hy41_q8s_val_t 352 - | values | x layer 31
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 31
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 31
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 31
+USE vj_hy41_gu_s64_sl_23 1536 - | expert gate/up | x layer 31
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 31
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 31
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 31
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 32
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 32
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 32
+USE vj_hy41_q8s_val_t 352 - | values | x layer 32
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 32
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 32
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 32
+USE vj_hy41_gu_s64_sl_23 1536 - | expert gate/up | x layer 32
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 32
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 32
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 32
+USE vj_hy41_lin_in16 432 - | q_a+kv_a+index_k | x layer 33
+USE vj_hy41_lin_qk_t 360 - | q_b+k_b+norm | x layer 33
+USE vj_hy41_lin_query 216 - | attend+gate+index store | x layer 33
+USE vj_hy41_q8s_val_t 176 - | values | x layer 33
+USE vj_hy41_q8s_one_l8 384 - | out | x layer 33
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 33
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 33
+USE vj_hy41_gu_s64_sl_23 1536 - | expert gate/up | x layer 33
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 33
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 33
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 33
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 34
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 34
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 34
+USE vj_hy41_q8s_val_t 352 - | values | x layer 34
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 34
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 34
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 34
+USE vj_hy41_gu_s64_sl_23 1536 - | expert gate/up | x layer 34
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 34
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 34
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 34
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 35
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 35
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 35
+USE vj_hy41_q8s_val_t 352 - | values | x layer 35
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 35
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 35
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 35
+USE vj_hy41_gu_s64_sl_23 1536 - | expert gate/up | x layer 35
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 35
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 35
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 35
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 36
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 36
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 36
+USE vj_hy41_q8s_val_t 352 - | values | x layer 36
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 36
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 36
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 36
+USE vj_hy41_gu_s64_sl_23 1536 - | expert gate/up | x layer 36
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 36
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 36
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 36
+USE vj_hy41_lin_in16 432 - | q_a+kv_a+index_k | x layer 37
+USE vj_hy41_lin_qk_t 360 - | q_b+k_b+norm | x layer 37
+USE vj_hy41_lin_query 216 - | attend+gate+index store | x layer 37
+USE vj_hy41_q8s_val_t 176 - | values | x layer 37
+USE vj_hy41_q8s_one_l8 384 - | out | x layer 37
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 37
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 37
+USE vj_hy41_gu_s64_sl_23 1536 - | expert gate/up | x layer 37
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 37
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 37
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 37
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 38
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 38
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 38
+USE vj_hy41_q8s_val_t 352 - | values | x layer 38
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 38
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 38
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 38
+USE vj_hy41_gu_s64_sl_23 1536 - | expert gate/up | x layer 38
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 38
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 38
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 38
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 39
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 39
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 39
+USE vj_hy41_q8s_val_t 352 - | values | x layer 39
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 39
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 39
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 39
+USE vj_hy41_gu_s64_sl_23 1536 - | expert gate/up | x layer 39
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 39
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 39
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 39
+USE vj_hy41_lin_in16 400 - | q_a+kv_a | x layer 40
+USE vj_hy41_lin_qk_t 712 - | q_b+k_b+norm | x layer 40
+USE vj_hy41_lin_query 424 - | attend+gate | x layer 40
+USE vj_hy41_q8s_val_t 352 - | values | x layer 40
+USE vj_hy41_q8s_one_l16 768 - | out | x layer 40
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 40
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 40
+USE vj_hy41_gu_s64_sl_23 1536 - | expert gate/up | x layer 40
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 40
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 40
+USE vj_hy41_site4_rows64 48 - | site attn | x layer 40
+USE vj_hy41_lin_in16 432 - | q_a+kv_a+index_k | x layer 41
+USE vj_hy41_lin_qk_t 360 - | q_b+k_b+norm | x layer 41
+USE vj_hy41_lin_query 216 - | attend+gate+index store | x layer 41
+USE vj_hy41_q8s_val_t 176 - | values | x layer 41
+USE vj_hy41_q8s_one_l8 384 - | out | x layer 41
+USE vj_hy41_site4_rows64 48 - | site ffn | x layer 41
+USE vj_hy41_split_last_t 633 - | ffn in | x layer 41
+USE vj_hy41_gu_s64_sl_23 1536 - | expert gate/up | x layer 41
+USE vj_hy41_down_sl_23 1536 - | expert down | x layer 41
+USE vj_hy41_q8_row1_nb8_t 480 - | ffn out | x layer 41
+USE vj_hy41_hc_site 16 - | site head | x layer 41
+USE vj_hy41_head_screen8 5040 - | head | x layer 42
+USE vj_hy41_head_pick 630 - | head | x layer 42
+USE vj_hy41_argmax_t 16 - | argmax | x layer 42

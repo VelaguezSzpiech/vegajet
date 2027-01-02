@@ -1,0 +1,292 @@
+{
+  "id": "20261112T0037Z-d89da8-global",
+  "session": "d89da8",
+  "purpose": "System-wide scheduling, memory pressure and IO flight recorder around clock collapse",
+  "kind": "soak",
+  "uses_gpu": true,
+  "hypothesis": null,
+  "baseline_run": null,
+  "model": [],
+  "engine": [],
+  "image": [],
+  "configs": [
+    "capture_global.py"
+  ],
+  "context_tokens": null,
+  "flags_note": null,
+  "mode": "wrapped",
+  "status": "done",
+  "started_utc": "2026-11-12T00:37:18Z",
+  "finished_utc": "2026-11-12T00:42:50Z",
+  "duration_s": 332.1,
+  "exit_code": 0,
+  "host": "workstation",
+  "command": [
+    "python3",
+    "$MNT/coding/projects/mi50-kernel-research-20261112/capture_global.py",
+    "20261112T0037Z-d89da8-global"
+  ],
+  "results": {},
+  "correctness": null,
+  "verdict": "REJECT stability; global diagnostic captured clock drop and stopped inference. 202940397-byte perf trace plus process/memory snapshots saved; real scheduling payload decoded. Fourth-request decode began about2s before detected drop; causal analysis pending. No kernel-level HIP dispatch coverage.",
+  "notes": [
+    "POLICY: cap 150.0 W is above 100 W: burst of 3 min or less only, or approved: User explicitly authorized bounded guarded 150W global diagnostics 2026-11-12"
+  ],
+  "power_cap_w_at_start": [
+    150.0
+  ],
+  "pid": 19835,
+  "telemetry_summary": {
+    "samples": 315,
+    "t_s": {
+      "min": 1.0,
+      "median": 166.1,
+      "max": 331.2
+    },
+    "amd0_sclk_mhz": {
+      "min": 922.0,
+      "median": 1468.0,
+      "max": 1723.0
+    },
+    "amd0_mclk_mhz": {
+      "min": 350.0,
+      "median": 1000.0,
+      "max": 1000.0
+    },
+    "amd0_power_w": {
+      "min": 15.0,
+      "median": 145.0,
+      "max": 204.0
+    },
+    "amd0_cap_w": {
+      "min": 150.0,
+      "median": 150.0,
+      "max": 150.0
+    },
+    "amd0_edge_c": {
+      "min": 26.0,
+      "median": 54.0,
+      "max": 55.0
+    },
+    "amd0_junction_c": {
+      "min": 28.0,
+      "median": 71.0,
+      "max": 74.0
+    },
+    "amd0_mem_c": {
+      "min": 30.0,
+      "median": 57.0,
+      "max": 60.0
+    },
+    "amd0_busy_pct": {
+      "min": 0.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_vram_used_mib": {
+      "min": 38.03,
+      "median": 32194.62,
+      "max": 32196.47
+    },
+    "amd0_gfx_act_pct": {
+      "min": 0.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_umc_pct": {
+      "min": 0.0,
+      "median": 8.0,
+      "max": 41.0
+    },
+    "fan_it8686.fan1_rpm": {
+      "min": 440.0,
+      "median": 532.0,
+      "max": 929.0
+    },
+    "fan_it8686.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan4_rpm": {
+      "min": 1642.0,
+      "median": 2755.0,
+      "max": 3199.0
+    },
+    "fan_it8686.fan5_rpm": {
+      "min": 718.0,
+      "median": 807.0,
+      "max": 1220.0
+    },
+    "fan_it8792.fan1_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "cpu_mhz_avg": {
+      "min": 3415.0,
+      "median": 3564.0,
+      "max": 3692.0
+    },
+    "cpu_mhz_max": {
+      "min": 3671.9,
+      "median": 3836.92,
+      "max": 4001.49
+    },
+    "cpu_busy_pct": {
+      "min": 1.0,
+      "median": 10.0,
+      "max": 76.2
+    },
+    "cpu_tdie_c": {
+      "min": 37.5,
+      "median": 46.5,
+      "max": 56.75
+    },
+    "ram_used_gib": {
+      "min": 5.57,
+      "median": 31.1,
+      "max": 33.52
+    },
+    "swap_used_gib": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme0n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 963.1
+    },
+    "nvme0n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.1,
+      "max": 223.2
+    },
+    "nvme1n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme1n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.5
+    },
+    "nvme2n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 1069.3
+    },
+    "nvme2n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdf_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdf_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nv_sm_mhz": {
+      "min": 240.0,
+      "median": 435.0,
+      "max": 1770.0
+    },
+    "nv_mem_mhz": {
+      "min": 405.0,
+      "median": 810.0,
+      "max": 7001.0
+    },
+    "nv_power_w": {
+      "min": 35.74,
+      "median": 37.44,
+      "max": 64.7
+    },
+    "nv_temp_c": {
+      "min": 52.0,
+      "median": 55.0,
+      "max": 59.0
+    },
+    "nv_util_pct": {
+      "min": 3.0,
+      "median": 31.0,
+      "max": 94.0
+    },
+    "nv_mem_used_mib": {
+      "min": 1607.0,
+      "median": 2289.0,
+      "max": 2498.0
+    }
+  }
+}

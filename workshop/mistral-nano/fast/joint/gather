@@ -1,0 +1,8 @@
+set -eu
+cd "$B"
+wave=$1
+python3 -IB joint/reporter "$wave" >"$wave/report.log"
+python3 -IB joint/speeds.py "$wave"
+python3 -IB joint/card-summary "$wave"
+python3 -IB joint/depth-report.py "$wave"
+tail -1 "$wave/report.log"

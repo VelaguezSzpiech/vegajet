@@ -1,0 +1,362 @@
+{
+  "id": "20261115T1344Z-b66928-flint-v3-omp-check",
+  "session": "b66928",
+  "purpose": "Minimal-scope real OMP check: one coding task + dependent follow-up on flint-v3-best (optimized, single card)",
+  "kind": "config-test",
+  "uses_gpu": true,
+  "hypothesis": null,
+  "baseline_run": null,
+  "model": [
+    "$MNT/h/ai-runtime-work-59afbb/flint-models/flint-UD-Q4_K_XL.gguf"
+  ],
+  "engine": [
+    "$HOME/local-ai/run/flint-v3-campaign-37e5de/flint-v3-best.sh"
+  ],
+  "image": [],
+  "configs": [],
+  "context_tokens": null,
+  "flags_note": null,
+  "mode": "wrapped",
+  "status": "done",
+  "started_utc": "2026-11-15T13:44:09Z",
+  "finished_utc": "2026-11-15T13:47:42Z",
+  "duration_s": 213.5,
+  "exit_code": 0,
+  "host": "workstation",
+  "command": [
+    "env",
+    "OUT=$HOME/local-ai/run/flint-v3-campaign-37e5de/omp/runs/20261115T1344Z-b66928-flint-v3-omp-check",
+    "bash",
+    "$HOME/local-ai/run/flint-v3-campaign-37e5de/omp/omp-check.sh"
+  ],
+  "results": {
+    "task1_wall_s": 45.56,
+    "task2_wall_s": 58.58,
+    "tests_pass": 9.0,
+    "tests_total": 9.0,
+    "tools_used": "read,edit,bash",
+    "fallback": "false",
+    "kv_cache_reuse_tokens": 13361.0,
+    "decode_tps_engine_diag": 78.7,
+    "ctx_occupied_tokens": 13682.0
+  },
+  "correctness": "Real OMP check passed: engine starts, OMP connects (no fallback); task1 real coding task completed with readx2/editx2/bashx2 all OK, model's unittest run 8/8 OK; dependent follow-up in same session completed, added deep-nesting test, 9/9 OK with KV cache reuse (13361->13682 cached tokens); independent re-run 9/9 OK. Summary tests_exit=1 was the harness validation cwd bug (ran unittest from wrong dir), not a model failure. Decode ~78-83 t/s at ~13.7K ctx (engine log).",
+  "verdict": "PASS",
+  "notes": [
+    "POLICY: cap 150.0 W is above 100 W: burst of 3 min or less only, or approved: user directive 2026-11-15: OMP-first Flint campaign; 150 W + all guards",
+    "Minimal-scope per user directive 2026-11-15: one task + one follow-up only. v3 optimized single-card, all 4 flags on, REPACK=0, bundled Tensile, 150W, guards. Trap fixed this run: kit run_flint.sh self-locks gpu.lock; external flock wrapper deadlocks it (2 dead runs 1338Z/1343Z). Lease courtesy of d40a54 priority release."
+  ],
+  "power_cap_w_at_start": [
+    150.0,
+    150.0
+  ],
+  "pid": 1269232,
+  "telemetry_summary": {
+    "samples": 201,
+    "t_s": {
+      "min": 1.0,
+      "median": 106.9,
+      "max": 212.2
+    },
+    "amd0_sclk_mhz": {
+      "min": 920.0,
+      "median": 1699.0,
+      "max": 1759.0
+    },
+    "amd0_mclk_mhz": {
+      "min": 1000.0,
+      "median": 1000.0,
+      "max": 1000.0
+    },
+    "amd0_power_w": {
+      "min": 24.0,
+      "median": 33.0,
+      "max": 176.0
+    },
+    "amd0_cap_w": {
+      "min": 150.0,
+      "median": 150.0,
+      "max": 150.0
+    },
+    "amd0_edge_c": {
+      "min": 32.0,
+      "median": 36.0,
+      "max": 55.0
+    },
+    "amd0_junction_c": {
+      "min": 34.0,
+      "median": 38.0,
+      "max": 71.0
+    },
+    "amd0_mem_c": {
+      "min": 35.0,
+      "median": 39.0,
+      "max": 62.0
+    },
+    "amd0_busy_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd0_vram_used_mib": {
+      "min": 43.36,
+      "median": 24847.4,
+      "max": 25168.92
+    },
+    "amd0_gfx_act_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd0_umc_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 30.0
+    },
+    "amd1_sclk_mhz": {
+      "min": 1719.0,
+      "median": 1720.0,
+      "max": 1724.0
+    },
+    "amd1_mclk_mhz": {
+      "min": 1000.0,
+      "median": 1000.0,
+      "max": 1000.0
+    },
+    "amd1_power_w": {
+      "min": 27.0,
+      "median": 27.0,
+      "max": 32.0
+    },
+    "amd1_cap_w": {
+      "min": 150.0,
+      "median": 150.0,
+      "max": 150.0
+    },
+    "amd1_edge_c": {
+      "min": 33.0,
+      "median": 36.0,
+      "max": 39.0
+    },
+    "amd1_junction_c": {
+      "min": 35.0,
+      "median": 38.0,
+      "max": 41.0
+    },
+    "amd1_mem_c": {
+      "min": 35.0,
+      "median": 38.0,
+      "max": 41.0
+    },
+    "amd1_busy_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "amd1_vram_used_mib": {
+      "min": 20.2,
+      "median": 20.23,
+      "max": 20.23
+    },
+    "amd1_gfx_act_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "amd1_umc_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan1_rpm": {
+      "min": 487.0,
+      "median": 527.0,
+      "max": 561.0
+    },
+    "fan_it8686.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan4_rpm": {
+      "min": 1473.0,
+      "median": 1480.0,
+      "max": 2170.0
+    },
+    "fan_it8686.fan5_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan1_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "cpu_mhz_avg": {
+      "min": 3487.0,
+      "median": 3578.0,
+      "max": 3634.0
+    },
+    "cpu_mhz_max": {
+      "min": 3692.51,
+      "median": 3693.38,
+      "max": 3996.28
+    },
+    "cpu_busy_pct": {
+      "min": 12.9,
+      "median": 16.6,
+      "max": 29.8
+    },
+    "cpu_tdie_c": {
+      "min": 43.88,
+      "median": 46.0,
+      "max": 47.75
+    },
+    "ram_used_gib": {
+      "min": 7.24,
+      "median": 8.92,
+      "max": 9.86
+    },
+    "swap_used_gib": {
+      "min": 7.68,
+      "median": 8.69,
+      "max": 8.95
+    },
+    "nvme0n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.2,
+      "max": 134.7
+    },
+    "nvme0n1_write_mbs": {
+      "min": 0.1,
+      "median": 0.3,
+      "max": 445.8
+    },
+    "nvme1n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 10.4
+    },
+    "nvme1n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 32.5
+    },
+    "nvme2n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme2n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdf_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 549.6
+    },
+    "sdf_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nv_sm_mhz": {
+      "min": 270.0,
+      "median": 495.0,
+      "max": 1770.0
+    },
+    "nv_mem_mhz": {
+      "min": 405.0,
+      "median": 810.0,
+      "max": 7001.0
+    },
+    "nv_power_w": {
+      "min": 31.06,
+      "median": 32.34,
+      "max": 56.08
+    },
+    "nv_temp_c": {
+      "min": 32.0,
+      "median": 33.0,
+      "max": 35.0
+    },
+    "nv_util_pct": {
+      "min": 4.0,
+      "median": 24.0,
+      "max": 71.0
+    },
+    "nv_mem_used_mib": {
+      "min": 2631.0,
+      "median": 2659.0,
+      "max": 2731.0
+    }
+  }
+}

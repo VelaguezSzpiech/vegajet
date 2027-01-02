@@ -1,0 +1,573 @@
+case,isa_id,kernel,part,launches,raw_sum_us,net_charged_us,floor_us,gap_us
+short · read / plain,560,kfd_memset_u32,Copies & inputs,438,10633.3688,4555.5403,475.2447,4080.2956
+short · read / plain,559,kfd_memcpy_u32,Copies & inputs,30,80.8008,101.915,73.4528,28.4622
+short · read / plain,565,kfd_step_inputs,Copies & inputs,24,553.7646,353.7939,37.4883,316.3056
+short · read / plain,434,vj_ds41_verify_seed_bf16,Draft & seed,21,79.3606,46.9053,46.9053,0.0
+short · read / plain,403,vj_ds41_verify_moe_prep_pre12,"State, norm & prepare",480,16622.2186,6717.2408,496.0,6221.2408
+short · read / plain,311,vj_verify_dense_v5_m12_w4a8,Other projections,615,29952.8902,12585.3586,635.5,11949.8586
+short · read / plain,397,vj_ds41_micro_rms,"State, norm & prepare",792,4668.5184,2253.1553,818.4,1434.7553
+short · read / plain,309,vj_verify_dense_v5_m12_w4a4,Other projections,720,15667.6515,7378.2266,744.0,6634.2266
+short · read / plain,29,vj_ds41_rope_ring_fused,"State, norm & prepare",7200,32462.1895,14108.5998,7440.0,6668.5998
+short · read / plain,38,vj_ds41_csa_fast,Sparse attention,7200,91777.0871,40083.3663,7440.0,32643.3663
+short · read / plain,472,vj_woa_w4_verify_prep_v3_m12,Attention output A,600,2613.1418,1162.441,620.0,542.441
+short · read / plain,473,vj_woa_w4_verify_v3_m12,Attention output A,600,26229.1795,12005.0199,4951.0748,7053.9451
+short · read / plain,299,vj_verify_dense_v5_quant,Other projections,636,2555.0613,1108.1393,657.2,450.9393
+short · read / plain,479,vj_ds41_verify_wob_ar_v6_m12,Output B + exchange,600,49471.2917,20828.419,6033.8435,14794.5756
+short · read / plain,416,vj_verify_pmc_hc12,"State, norm & prepare",600,19339.2012,8100.5773,620.0,7480.5773
+short · read / plain,427,vj_ds41_verify_router_onepass_m12,Router & grouping,1440,20359.5302,9426.7428,1488.0,7938.7428
+short · read / plain,56,vj_ds41_fitq_act_bridge,Expert bridges,720,4609.4777,2223.8368,744.0,1479.8368
+short · read / plain,99,vj_ds41_fitq_w4_pack,Shared expert + combine,720,2881.464,1382.3684,744.0,638.3684
+short · read / plain,93,vj_ds41_fitq_t3_gu_m,Routed gate/up,720,104164.2295,46009.6175,17840.3478,28169.2696
+short · read / plain,102,vj_ds41_fitq_w4_gu_act,Shared expert + combine,720,26336.2195,11770.2652,3661.0728,8109.1924
+short · read / plain,94,vj_ds41_fitq_gu_bridge_m,Expert bridges,840,4290.5963,2106.669,868.0,1238.669
+short · read / plain,63,vj_ds41_fitq_down_h128_m,Routed Down,720,61586.9135,27340.2389,9292.1739,18048.0649
+short · read / plain,103,vj_ds41_fitq_w4_combine,Shared expert + combine,720,12883.9482,5769.2752,2202.5364,3566.7388
+short · read / plain,224,vj_ds41_verify_ar_post_v5,Exchange & posts,720,30267.2919,14132.0566,744.0,13388.0566
+short · read / plain,435,vj_ds41_verify_enraw,Engram,36,143.3612,68.4475,37.2,31.2475
+short · read / plain,50,vj_ds41_engram_batch_gather,Engram,36,4152.6747,1818.9609,37.2,1781.7609
+short · read / plain,49,vj_ds41_engram,Engram,42,725.6061,355.1052,43.4,311.7052
+short · read / plain,310,vj_verify_dense_v5_m12_q8,Other projections,300,13069.2293,5496.8965,310.0,5186.8965
+short · read / plain,31,vj_ds41_pool,Compression & index,732,3207.8666,1431.619,756.4,675.219
+short · read / plain,398,vj_ds41_micro_aux,Compression & index,72,276.1623,133.6956,74.4,59.2956
+short · read / plain,130,vj_ds41_ikey_mx4_write,Compression & index,732,2686.4227,1274.0483,756.4,517.6483
+short · read / plain,34,vj_ds41_fp4_row_fast,Compression & index,2172,7921.0263,3676.5453,2244.4,1432.1453
+short · read / plain,131,vj_ds41_idx_score_mx4,Compression & index,1440,7562.623,3311.1612,1488.0,1823.1612
+short · read / plain,35,vj_ds41_idx_select_fast,Compression & index,1440,10775.7698,4748.1202,1488.0,3260.1202
+short · read / plain,234,vj_ds41_verify_main_tap,"State, norm & prepare",54,215.2018,103.1767,55.8,47.3767
+short · read / plain,236,vj_ds41_verify_seed_quant12,Draft & seed,60,242.082,99.5091,99.5091,0.0
+short · read / plain,237,vj_ds41_verify_seed_q8wave12,Draft & seed,15,6988.3783,2936.692,2936.692,0.0
+short · read / plain,235,vj_ds41_verify_seed_norm12,Draft & seed,60,600.4849,252.1326,252.1326,0.0
+short · read / plain,238,vj_ds41_verify_seed_w4a8_12,Draft & seed,45,2140.178,897.5806,897.5806,0.0
+short · read / plain,422,vj_ds41_verify_rope_ring_m,Draft & seed,54,305.6026,149.3194,149.3194,0.0
+short · read / plain,105,vj_ds41_hc_pre,"State, norm & prepare",30,103.5209,53.4355,30.3801,23.0554
+short · read / plain,404,vj_ds41_verify_moe_prep_pre6,"State, norm & prepare",120,2030.0969,1586.1111,124.0,1462.1111
+short · read / plain,317,vj_verify_dense_v5_m3_w4a8,Other projections,123,2466.9007,1951.7878,127.1,1824.6878
+short · read / plain,315,vj_verify_dense_v5_m3_w4a4,Other projections,144,2169.1381,1823.0815,148.8,1674.2815
+short · read / plain,470,vj_woa_w4_verify_prep_v3,Attention output A,120,441.6036,347.1273,124.0,223.1273
+short · read / plain,471,vj_woa_w4_verify_v3,Attention output A,120,2133.7776,1828.3812,460.2417,1368.1395
+short · read / plain,464,vj_ds41_verify_wob_ar_v6_m3,Output B + exchange,120,5116.5227,4506.6002,544.3021,3962.2981
+short · read / plain,418,vj_verify_pmc_hc6,"State, norm & prepare",120,2480.3408,1943.8384,124.0,1819.8384
+short · read / plain,316,vj_verify_dense_v5_m3_q8,Other projections,60,1507.0527,1180.3092,62.0,1118.3092
+short · read / plain,509,vj_dspark_tile_quant,Draft & seed,24,89.4407,57.9413,57.9413,0.0
+short · read / plain,500,vj_dspark_tile_q8_wave,Draft & seed,6,1201.77,819.4628,819.4628,0.0
+short · read / plain,506,vj_dspark_tile_norm,Draft & seed,24,140.9611,95.4992,95.4992,0.0
+short · read / plain,499,vj_dspark_tile_w4a8,Draft & seed,9,150.0813,118.4852,118.4852,0.0
+short · read / plain,417,vj_verify_pmc_pre12,"State, norm & prepare",120,3296.3476,1617.8266,124.0,1493.8266
+short · read / plain,209,vj_ds41_sol_dual_v2,Q-A + KV + HC,120,2331.2193,1339.2225,371.147,968.0755
+short · read / plain,202,vj_ds41_sol_chain,Q-B + ring,120,1751.3749,1056.135,544.3021,511.8329
+short · read / plain,206,vj_ds41_sol_csa_v2,Sparse attention,120,2292.8191,1314.8867,124.0,1190.8867
+short · read / plain,173,vj_ds41_raw_woa,Attention output A,120,1616.1735,991.9272,460.2417,531.6855
+short · read / plain,185,vj_ds41_raw_wob_stage0_v2,Output B + exchange,120,4928.8408,2777.6706,544.3021,2233.3685
+short · read / plain,71,vj_ds41_fitq_t3_gu_hdr,Routed gate/up,120,3329.468,1903.1832,965.4799,937.7033
+short · read / plain,62,vj_ds41_fitq_down_h128,Routed Down,120,1809.6151,1033.6349,547.2209,486.414
+short · read / plain,90,vj_ds41_fitq_shared_mega_m1,Shared expert + combine,120,3145.4663,1731.1395,439.2266,1291.9129
+short · read / plain,214,vj_ds41_trunk_gemv_b,Other projections,6,492.1641,281.8007,6.2,275.6007
+short · read / plain,48,vj_ds41_engram_gather,Engram,6,102.7208,57.0735,6.2,50.8735
+short · read / plain,218,vj_ds41_trunk_gemv_sk,Other projections,21,231.042,133.3546,21.7,111.6546
+short · read / plain,190,vj_ds41_quant_aux,Compression & index,12,44.8004,25.5185,12.4,13.1185
+short · read / plain,215,vj_ds41_trunk_gemv_b_ultra,Other projections,12,53.6004,30.4575,12.4,18.0575
+short · read / plain,186,vj_ds41_rms_quant,"State, norm & prepare",12,47.6804,27.988,12.4,15.588
+short · read / plain,117,vj_ds41_head,Output head,3,731.8461,419.5454,150.4976,269.0478
+short · read / plain,503,vj_dspark_tile_w4a8_m3,Draft & seed,9,80.8007,46.3723,46.3723,0.0
+short · read / plain,27,vj_ds41_rope_tail,Draft & seed,9,34.8803,21.9513,21.9513,0.0
+short · read / plain,734,vj_ds41_ring_fuse,Draft & seed,9,41.2804,23.3233,23.3233,0.0
+short · plain,565,kfd_step_inputs,Copies & inputs,570,3349.1479,1796.3024,658.4166,1137.8858
+short · plain,434,vj_ds41_verify_seed_bf16,Draft & seed,285,1310.4108,557.5761,557.5761,0.0
+short · plain,209,vj_ds41_sol_dual_v2,Q-A + KV + HC,11400,220217.6784,74813.3418,35071.7435,39741.5983
+short · plain,202,vj_ds41_sol_chain,Q-B + ring,11400,162710.6391,58504.1485,51708.3533,6795.7952
+short · plain,206,vj_ds41_sol_csa_v2,Sparse attention,11400,301175.3145,102716.6931,11780.0,90936.6931
+short · plain,173,vj_ds41_raw_woa,Attention output A,11400,151537.7477,55812.4311,43722.9625,12089.4686
+short · plain,185,vj_ds41_raw_wob_stage0_v2,Output B + exchange,11400,466257.4876,155754.8667,51708.7031,104046.1637
+short · plain,71,vj_ds41_fitq_t3_gu_hdr,Routed gate/up,11400,315962.4751,107249.9019,91720.591,15529.3109
+short · plain,94,vj_ds41_fitq_gu_bridge_m,Expert bridges,11400,46567.9078,16068.1359,11780.0,4288.1359
+short · plain,62,vj_ds41_fitq_down_h128,Routed Down,11400,170902.5449,58198.2461,51985.9857,6212.2604
+short · plain,90,vj_ds41_fitq_shared_mega_m1,Shared expert + combine,11400,297961.366,97477.7614,41726.5273,55751.2341
+short · plain,214,vj_ds41_trunk_gemv_b,Other projections,570,46634.6293,15874.5131,589.0,15285.5131
+short · plain,48,vj_ds41_engram_gather,Engram,570,9367.7581,3206.2827,589.0,2617.2827
+short · plain,49,vj_ds41_engram,Engram,570,9507.2793,3235.4726,589.0,2646.4726
+short · plain,218,vj_ds41_trunk_gemv_sk,Other projections,1995,20873.9343,7091.5359,2061.5,5030.0359
+short · plain,31,vj_ds41_pool,Compression & index,1140,6038.2903,2062.6934,1178.0,884.6934
+short · plain,190,vj_ds41_quant_aux,Compression & index,1140,4282.436,1445.3373,1178.0,267.3373
+short · plain,215,vj_ds41_trunk_gemv_b_ultra,Other projections,1140,5065.3226,1729.5022,1178.0,551.5022
+short · plain,186,vj_ds41_rms_quant,"State, norm & prepare",1140,4562.1176,1539.0509,1178.0,361.0509
+short · plain,130,vj_ds41_ikey_mx4_write,Compression & index,1140,4556.6781,1578.4297,1178.0,400.4297
+short · plain,34,vj_ds41_fp4_row_fast,Compression & index,1140,4658.2788,1606.378,1178.0,428.378
+short · plain,105,vj_ds41_hc_pre,"State, norm & prepare",1140,4616.1985,1555.9439,1178.0,377.9439
+short · plain,117,vj_ds41_head,Output head,285,68389.0508,23305.8711,14297.2743,9008.5967
+short · plain,509,vj_dspark_tile_quant,Draft & seed,1140,4158.1152,1387.8254,1387.8254,0.0
+short · plain,500,vj_dspark_tile_q8_wave,Draft & seed,285,53034.3627,17991.9528,17991.9528,0.0
+short · plain,506,vj_dspark_tile_norm,Draft & seed,1140,6695.8957,2276.2222,2276.2222,0.0
+short · plain,503,vj_dspark_tile_w4a8_m3,Draft & seed,855,7729.824,2621.4774,2621.4774,0.0
+short · plain,27,vj_ds41_rope_tail,Draft & seed,855,3223.0671,1117.8687,1117.8687,0.0
+short · plain,734,vj_ds41_ring_fuse,Draft & seed,855,3896.6723,1277.9705,1277.9705,0.0
+short · read / drafts,560,kfd_memset_u32,Copies & inputs,438,10637.7602,3475.1629,463.2171,3011.9458
+short · read / drafts,559,kfd_memcpy_u32,Copies & inputs,30,81.9212,68.205,69.8078,-1.6028
+short · read / drafts,565,kfd_step_inputs,Copies & inputs,24,553.6073,244.7879,37.0497,207.7381
+short · read / drafts,434,vj_ds41_verify_seed_bf16,Draft & seed,21,76.0012,29.7915,29.7915,0.0
+short · read / drafts,403,vj_ds41_verify_moe_prep_pre12,"State, norm & prepare",480,16629.5299,5419.9734,496.0,4923.9734
+short · read / drafts,311,vj_verify_dense_v5_m12_w4a8,Other projections,615,29937.5702,9702.3255,635.5,9066.8255
+short · read / drafts,397,vj_ds41_micro_rms,"State, norm & prepare",792,4655.2702,1501.2475,818.4,682.8475
+short · read / drafts,309,vj_verify_dense_v5_m12_w4a4,Other projections,720,15679.2885,5692.6547,744.0,4948.6547
+short · read / drafts,29,vj_ds41_rope_ring_fused,"State, norm & prepare",7200,32422.7261,10427.8741,7440.0,2987.8741
+short · read / drafts,38,vj_ds41_csa_fast,Sparse attention,7200,91747.7811,29695.7043,7440.0,22255.7043
+short · read / drafts,472,vj_woa_w4_verify_prep_v3_m12,Attention output A,600,2610.9203,894.5699,620.0,274.5699
+short · read / drafts,473,vj_woa_w4_verify_v3_m12,Attention output A,600,26223.7715,9324.8451,4951.0748,4373.7703
+short · read / drafts,299,vj_verify_dense_v5_quant,Other projections,636,2549.9583,841.2045,657.2,184.0045
+short · read / drafts,479,vj_ds41_verify_wob_ar_v6_m12,Output B + exchange,600,50344.6067,16855.6662,6033.8435,10821.8227
+short · read / drafts,416,vj_verify_pmc_hc12,"State, norm & prepare",600,19334.6911,6273.5214,620.0,5653.5214
+short · read / drafts,427,vj_ds41_verify_router_onepass_m12,Router & grouping,1440,20363.3462,6584.2565,1488.0,5096.2565
+short · read / drafts,56,vj_ds41_fitq_act_bridge,Expert bridges,720,4605.9893,1491.383,744.0,747.383
+short · read / drafts,99,vj_ds41_fitq_w4_pack,Shared expert + combine,720,2881.1631,919.1375,744.0,175.1375
+short · read / drafts,93,vj_ds41_fitq_t3_gu_m,Routed gate/up,720,104099.0053,33668.449,17840.3478,15828.1011
+short · read / drafts,102,vj_ds41_fitq_w4_gu_act,Shared expert + combine,720,26327.9168,8529.5015,3661.0728,4868.4287
+short · read / drafts,94,vj_ds41_fitq_gu_bridge_m,Expert bridges,840,4285.9838,1393.2806,868.0,525.2806
+short · read / drafts,63,vj_ds41_fitq_down_h128_m,Routed Down,720,61566.8462,19915.3317,9292.1739,10623.1577
+short · read / drafts,103,vj_ds41_fitq_w4_combine,Shared expert + combine,720,12892.5137,4167.108,2202.5364,1964.5716
+short · read / drafts,224,vj_ds41_verify_ar_post_v5,Exchange & posts,720,30268.7871,10371.2029,744.0,9627.2029
+short · read / drafts,435,vj_ds41_verify_enraw,Engram,36,143.8422,46.0768,37.2,8.8768
+short · read / drafts,50,vj_ds41_engram_batch_gather,Engram,36,4135.1021,1328.7661,37.2,1291.5661
+short · read / drafts,49,vj_ds41_engram,Engram,42,724.3308,233.3441,43.4,189.9441
+short · read / drafts,310,vj_verify_dense_v5_m12_q8,Other projections,300,13057.6366,4248.3219,310.0,3938.3219
+short · read / drafts,31,vj_ds41_pool,Compression & index,732,3211.2488,1058.49,756.4,302.09
+short · read / drafts,398,vj_ds41_micro_aux,Compression & index,72,274.5642,87.7975,74.4,13.3975
+short · read / drafts,130,vj_ds41_ikey_mx4_write,Compression & index,732,2680.5216,935.996,756.4,179.596
+short · read / drafts,34,vj_ds41_fp4_row_fast,Compression & index,2172,7917.4026,2728.4639,2244.4,484.0639
+short · read / drafts,131,vj_ds41_idx_score_mx4,Compression & index,1440,7546.0334,2452.0846,1488.0,964.0846
+short · read / drafts,35,vj_ds41_idx_select_fast,Compression & index,1440,10774.4022,3510.8451,1488.0,2022.8451
+short · read / drafts,234,vj_ds41_verify_main_tap,"State, norm & prepare",54,213.6032,69.1926,55.8,13.3926
+short · read / drafts,236,vj_ds41_verify_seed_quant12,Draft & seed,60,238.7238,77.1733,77.1733,0.0
+short · read / drafts,237,vj_ds41_verify_seed_q8wave12,Draft & seed,15,6986.5051,2264.0594,2264.0594,0.0
+short · read / drafts,235,vj_ds41_verify_seed_norm12,Draft & seed,60,598.4089,195.3148,195.3148,0.0
+short · read / drafts,238,vj_ds41_verify_seed_w4a8_12,Draft & seed,45,2144.3522,695.6721,695.6721,0.0
+short · read / drafts,422,vj_ds41_verify_rope_ring_m,Draft & seed,54,306.8846,99.1231,99.1231,0.0
+short · read / drafts,105,vj_ds41_hc_pre,"State, norm & prepare",30,102.7216,33.1149,30.5404,2.5745
+short · read / drafts,404,vj_ds41_verify_moe_prep_pre6,"State, norm & prepare",120,2009.9504,631.6703,124.0,507.6703
+short · read / drafts,317,vj_verify_dense_v5_m3_w4a8,Other projections,123,2469.4773,783.4588,127.1,656.3588
+short · read / drafts,315,vj_verify_dense_v5_m3_w4a4,Other projections,144,2144.9934,726.103,148.8,577.303
+short · read / drafts,470,vj_woa_w4_verify_prep_v3,Attention output A,120,440.6466,138.6223,124.0,14.6223
+short · read / drafts,471,vj_woa_w4_verify_v3,Attention output A,120,2125.3134,726.7083,460.2417,266.4666
+short · read / drafts,464,vj_ds41_verify_wob_ar_v6_m3,Output B + exchange,120,5110.9607,1796.4922,544.3021,1252.19
+short · read / drafts,418,vj_verify_pmc_hc6,"State, norm & prepare",120,2466.2771,778.4646,124.0,654.4646
+short · read / drafts,316,vj_verify_dense_v5_m3_q8,Other projections,60,1503.8626,475.7957,62.0,413.7957
+short · read / drafts,509,vj_dspark_tile_quant,Draft & seed,24,86.2412,27.3146,27.3146,0.0
+short · read / drafts,500,vj_dspark_tile_q8_wave,Draft & seed,6,1198.5781,383.2576,383.2576,0.0
+short · read / drafts,506,vj_dspark_tile_norm,Draft & seed,24,139.8421,44.7678,44.7678,0.0
+short · read / drafts,499,vj_dspark_tile_w4a8,Draft & seed,9,149.9223,47.065,47.065,0.0
+short · read / drafts,417,vj_verify_pmc_pre12,"State, norm & prepare",120,3294.1296,1042.467,124.0,918.467
+short · read / drafts,209,vj_ds41_sol_dual_v2,Q-A + KV + HC,120,2329.795,760.6356,369.7147,390.9209
+short · read / drafts,202,vj_ds41_sol_chain,Q-B + ring,120,1750.4271,617.6716,544.3021,73.3694
+short · read / drafts,206,vj_ds41_sol_csa_v2,Sparse attention,120,2286.7545,751.3117,124.0,627.3117
+short · read / drafts,173,vj_ds41_raw_woa,Attention output A,120,1616.5051,572.6528,460.2417,112.4111
+short · read / drafts,185,vj_ds41_raw_wob_stage0_v2,Output B + exchange,120,4843.7522,1550.3182,544.3021,1006.0161
+short · read / drafts,71,vj_ds41_fitq_t3_gu_hdr,Routed gate/up,120,3327.5699,1088.0087,965.4799,122.5288
+short · read / drafts,62,vj_ds41_fitq_down_h128,Routed Down,120,1806.5871,590.4399,547.2209,43.219
+short · read / drafts,90,vj_ds41_fitq_shared_mega_m1,Shared expert + combine,120,3144.2069,996.3971,439.2266,557.1705
+short · read / drafts,214,vj_ds41_trunk_gemv_b,Other projections,6,492.6474,161.8161,6.2,155.6161
+short · read / drafts,48,vj_ds41_engram_gather,Engram,6,102.4015,33.2132,6.2,27.0132
+short · read / drafts,218,vj_ds41_trunk_gemv_sk,Other projections,21,231.2035,75.2414,21.7,53.5414
+short · read / drafts,190,vj_ds41_quant_aux,Compression & index,12,45.2807,14.9539,12.4,2.5539
+short · read / drafts,215,vj_ds41_trunk_gemv_b_ultra,Other projections,12,53.2807,17.3149,12.4,4.9149
+short · read / drafts,186,vj_ds41_rms_quant,"State, norm & prepare",12,46.8807,15.4261,12.4,3.0261
+short · read / drafts,117,vj_ds41_head,Output head,3,704.9706,231.3908,150.4976,80.8932
+short · read / drafts,503,vj_dspark_tile_w4a8_m3,Draft & seed,9,82.7213,27.2317,27.2317,0.0
+short · read / drafts,27,vj_ds41_rope_tail,Draft & seed,9,33.4405,10.8612,10.8612,0.0
+short · read / drafts,734,vj_ds41_ring_fuse,Draft & seed,9,41.4407,13.852,13.852,0.0
+short · drafts,565,kfd_step_inputs,Copies & inputs,324,2471.7143,1551.1582,568.6921,982.4661
+short · drafts,520,vj_dspark_lookup_batch,Draft & seed,126,471.3669,311.9739,311.9739,0.0
+short · drafts,513,vj_ds41_hc_pre_fused_batch,Draft & seed,756,21561.4443,7582.1824,7582.1824,0.0
+short · drafts,508,vj_dspark_qkv_dense,Draft & seed,378,11141.9271,3732.9655,3732.9655,0.0
+short · drafts,507,vj_dspark_qkv_norm,Draft & seed,378,3151.4076,1060.3643,1060.3643,0.0
+short · drafts,534,vj_dspark_qb_store_v3,Draft & seed,378,20273.4249,6798.2016,6798.2016,0.0
+short · drafts,536,vj_dspark_attention_v3_batch,Draft & seed,378,39934.3592,13354.6037,13354.6037,0.0
+short · drafts,524,vj_dspark_woa_prep_v2,Draft & seed,378,1914.109,644.0462,644.0462,0.0
+short · drafts,525,vj_dspark_woa_w4_v2,Draft & seed,378,30329.2551,10126.7725,10126.7725,0.0
+short · drafts,509,vj_dspark_tile_quant,Draft & seed,954,3558.9328,1156.9941,1156.9941,0.0
+short · drafts,535,vj_dspark_ob_hcpost_v3,Draft & seed,378,31345.7531,10586.2725,10586.2725,0.0
+short · drafts,514,vj_dspark_f32_batch,Draft & seed,378,3312.2096,1106.8704,1106.8704,0.0
+short · drafts,516,vj_router_sqrtsf_topp_r1k3_batch,Draft & seed,378,2628.8393,876.2183,876.2183,0.0
+short · drafts,547,vj_dspark_v5_gu,Draft & seed,378,25135.2582,8426.946,8426.946,0.0
+short · drafts,548,vj_dspark_v5_down,Draft & seed,378,15578.6349,5234.1498,5234.1498,0.0
+short · drafts,523,vj_ds41_hc_post_ar_fused_batch,Draft & seed,378,15042.3127,5373.8281,5373.8281,0.0
+short · drafts,522,vj_ds41_hc_pre_batch,Draft & seed,126,469.6071,155.7426,155.7426,0.0
+short · drafts,506,vj_dspark_tile_norm,Draft & seed,702,5497.203,1837.9789,1837.9789,0.0
+short · drafts,499,vj_dspark_tile_w4a8,Draft & seed,396,55224.5107,18540.8815,18540.8815,0.0
+short · drafts,491,vj_dspark_markov_conf,Draft & seed,630,47559.5967,16022.5775,16022.5775,0.0
+short · drafts,559,kfd_memcpy_u32,Copies & inputs,1335,4482.951,2199.7451,2026.8465,172.8985
+short · drafts,434,vj_ds41_verify_seed_bf16,Draft & seed,144,532.1677,250.0982,250.0982,0.0
+short · drafts,404,vj_ds41_verify_moe_prep_pre6,"State, norm & prepare",3600,65489.3057,22097.5598,3720.0,18377.5598
+short · drafts,283,vj_verify_dense_v5_m4_w4a8,Other projections,492,10846.5637,3613.4222,508.4,3105.0222
+short · drafts,397,vj_ds41_micro_rms,"State, norm & prepare",3960,23572.0342,7996.219,4092.0,3904.219
+short · drafts,386,vj_verify_macro_chain,Q-B + ring,1200,20366.5592,7363.2891,6245.2325,1118.0566
+short · drafts,385,vj_verify_macro_attn,Sparse attention,2160,81060.7444,26691.8525,2232.0,24459.8525
+short · drafts,466,vj_woa_w4_verify_v3_q,Attention output A,1200,38711.3198,13697.0925,5244.3987,8452.6938
+short · drafts,475,vj_ds41_verify_wob59r_m4,Output B + exchange,2880,189029.7172,63222.5521,13063.2513,50159.3008
+short · drafts,93,vj_ds41_fitq_t3_gu_m,Routed gate/up,3600,237100.2082,79843.7989,35214.8686,44628.9302
+short · drafts,94,vj_ds41_fitq_gu_bridge_m,Expert bridges,5760,27453.0527,9242.9053,5952.0,3290.9053
+short · drafts,63,vj_ds41_fitq_down_h128_m,Routed Down,3600,144465.0553,48703.9657,19492.2438,29211.7219
+short · drafts,91,vj_ds41_fitq_shared_mega_m4,Shared expert + combine,2880,102100.9095,35305.1407,10541.4385,24763.7023
+short · drafts,435,vj_ds41_verify_enraw,Engram,180,729.771,246.0963,186.0,60.0963
+short · drafts,299,vj_verify_dense_v5_quant,Other projections,180,695.8505,236.7795,186.0,50.7795
+short · drafts,50,vj_ds41_engram_batch_gather,Engram,180,7736.4361,2598.7617,186.0,2412.7617
+short · drafts,49,vj_ds41_engram,Engram,288,4851.2733,1627.4519,297.6,1329.8519
+short · drafts,282,vj_verify_dense_v5_m4_q8,Other projections,144,4269.1842,1416.149,148.8,1267.349
+short · drafts,371,vj_ds41_pool_m12,Compression & index,360,5001.5154,1685.6683,372.0,1313.6683
+short · drafts,398,vj_ds41_micro_aux,Compression & index,360,1364.9804,458.3233,372.0,86.3233
+short · drafts,134,vj_ds41_ikey_mx4_write_m12,Compression & index,360,1388.5007,471.1234,372.0,99.1234
+short · drafts,373,vj_ds41_fp4_row_fast_m12,Compression & index,360,1767.0665,600.1821,372.0,228.1821
+short · drafts,234,vj_ds41_verify_main_tap,"State, norm & prepare",270,1085.6161,365.7133,279.0,86.7133
+short · drafts,500,vj_dspark_tile_q8_wave,Draft & seed,144,28868.9138,9659.9897,9659.9897,0.0
+short · drafts,242,vj_ds41_verify_rope_ring_long_m,Draft & seed,270,1667.3853,568.3639,568.3639,0.0
+short · drafts,105,vj_ds41_hc_pre,"State, norm & prepare",306,1262.0988,416.5226,316.2,100.3226
+short · drafts,119,vj_ds41_head_batch_prep,Output head,90,3843.7378,1303.4473,93.0,1210.4473
+short · drafts,120,vj_ds41_head_batch_m4,Output head,72,14259.8951,4879.6142,3611.943,1267.6713
+short · drafts,317,vj_verify_dense_v5_m3_w4a8,Other projections,1230,24449.1681,8070.3631,1271.0,6799.3631
+short · drafts,462,vj_verify_macro_chain_ultra,Q-B + ring,2400,37285.2244,13868.7058,10886.0428,2982.663
+short · drafts,471,vj_woa_w4_verify_v3,Attention output A,2400,39203.3332,14529.1182,9204.8342,5324.284
+short · drafts,316,vj_verify_dense_v5_m3_q8,Other projections,360,10048.3109,3307.7252,372.0,2935.7252
+short · drafts,314,vj_verify_dense_v5_m2_w4a8,Other projections,1230,21530.0839,7640.7035,1271.0,6369.7035
+short · drafts,313,vj_verify_dense_v5_m2_q8,Other projections,360,8688.4508,3077.0763,372.0,2705.0763
+short · drafts,286,vj_verify_dense_v5_m6_w4a8,Other projections,738,20505.5889,6826.4685,762.6,6063.8685
+short · drafts,476,vj_ds41_verify_wob59r_m6,Output B + exchange,720,64831.357,20674.3546,4068.2899,16606.0647
+short · drafts,92,vj_ds41_fitq_shared_mega_m6,Shared expert + combine,720,39710.6793,13287.0112,3237.2174,10049.7938
+short · drafts,285,vj_verify_dense_v5_m6_q8,Other projections,216,7065.2262,2342.8021,223.2,2119.6021
+short · drafts,121,vj_ds41_head_batch_m6,Output head,18,7044.5862,2345.5258,1184.41,1161.1158
+short · drafts,209,vj_ds41_sol_dual_v2,Q-A + KV + HC,2160,41667.0275,13855.3016,6705.3415,7149.9601
+short · drafts,202,vj_ds41_sol_chain,Q-B + ring,2160,30868.1559,10790.9636,9804.9037,986.0599
+short · drafts,206,vj_ds41_sol_csa_v2,Sparse attention,2160,63649.1187,21046.2629,2232.0,18814.2629
+short · drafts,173,vj_ds41_raw_woa,Attention output A,2160,28744.9282,10263.6449,8284.3508,1979.2941
+short · drafts,185,vj_ds41_raw_wob_stage0_v2,Output B + exchange,2160,88334.7577,28590.3951,9797.4385,18792.9566
+short · drafts,71,vj_ds41_fitq_t3_gu_hdr,Routed gate/up,2160,59918.6621,19720.8174,17378.6383,2342.1791
+short · drafts,62,vj_ds41_fitq_down_h128,Routed Down,2160,32412.8078,10713.3377,9849.9762,863.3615
+short · drafts,90,vj_ds41_fitq_shared_mega_m1,Shared expert + combine,2160,56493.9558,17912.6072,7906.0789,10006.5283
+short · drafts,214,vj_ds41_trunk_gemv_b,Other projections,108,8841.7333,2920.6076,111.6,2809.0076
+short · drafts,48,vj_ds41_engram_gather,Engram,108,1775.8667,587.7143,111.6,476.1143
+short · drafts,218,vj_ds41_trunk_gemv_sk,Other projections,378,3965.0197,1307.5514,390.6,916.9514
+short · drafts,31,vj_ds41_pool,Compression & index,216,1143.3772,377.5283,223.2,154.3283
+short · drafts,190,vj_ds41_quant_aux,Compression & index,216,815.5323,267.1455,223.2,43.9455
+short · drafts,215,vj_ds41_trunk_gemv_b_ultra,Other projections,216,966.7348,321.4753,223.2,98.2753
+short · drafts,186,vj_ds41_rms_quant,"State, norm & prepare",216,864.4929,282.5504,223.2,59.3504
+short · drafts,130,vj_ds41_ikey_mx4_write,Compression & index,216,862.0933,288.9969,223.2,65.7969
+short · drafts,34,vj_ds41_fp4_row_fast,Compression & index,216,892.6533,298.5931,223.2,75.3931
+short · drafts,117,vj_ds41_head,Output head,54,12984.8356,4292.8621,2708.9572,1583.9048
+short · drafts,503,vj_dspark_tile_w4a8_m3,Draft & seed,162,1475.5421,484.2508,484.2508,0.0
+short · drafts,27,vj_ds41_rope_tail,Draft & seed,162,609.6092,179.4518,179.4518,0.0
+short · drafts,734,vj_ds41_ring_fuse,Draft & seed,162,744.0112,189.7776,189.7776,0.0
+short · drafts,243,vj_ds41_verify_csa_splitkv_m,Sparse attention,1440,34915.8957,13544.6119,1488.0,12056.6119
+short · drafts,390,vj_verify_macro_reduce,Sparse attention,1440,8252.2841,2938.5001,1488.0,1450.5001
+long · read / plain,560,kfd_memset_u32,Copies & inputs,438,10697.2131,3432.7623,493.791,2938.9712
+long · read / plain,559,kfd_memcpy_u32,Copies & inputs,10827,216007.7864,220927.5904,25338.35,195589.2404
+long · read / plain,565,kfd_step_inputs,Copies & inputs,441,127428.3035,58461.6999,679.8093,57781.8907
+long · read / plain,434,vj_ds41_verify_seed_bf16,Draft & seed,78,278.0824,103.5998,103.5998,0.0
+long · read / plain,403,vj_ds41_verify_moe_prep_pre12,"State, norm & prepare",2640,91455.8356,31884.6894,2728.0,29156.6894
+long · read / plain,311,vj_verify_dense_v5_m12_w4a8,Other projections,2952,143861.2519,51252.8727,3050.4,48202.4727
+long · read / plain,397,vj_ds41_micro_rms,"State, norm & prepare",3300,19404.009,6894.396,3410.0,3484.396
+long · read / plain,309,vj_verify_dense_v5_m12_w4a4,Other projections,3456,75716.5002,30254.3834,3571.2,26683.1834
+long · read / plain,29,vj_ds41_rope_ring_fused,"State, norm & prepare",33960,150095.7071,52546.0665,35092.0,17454.0665
+long · read / plain,38,vj_ds41_csa_fast,Sparse attention,3240,27730.4817,8878.2157,3348.0,5530.2157
+long · read / plain,472,vj_woa_w4_verify_prep_v3_m12,Attention output A,56313,238844.799,85834.2939,58305.6789,27528.615
+long · read / plain,473,vj_woa_w4_verify_v3_m12,Attention output A,56313,2438769.7631,913708.1717,474116.6356,439591.5361
+long · read / plain,299,vj_verify_dense_v5_quant,Other projections,3030,12152.1051,4407.8271,3131.0,1276.8271
+long · read / plain,479,vj_ds41_verify_wob_ar_v6_m12,Output B + exchange,2880,255376.9331,98913.1919,29570.3188,69342.8731
+long · read / plain,416,vj_verify_pmc_hc12,"State, norm & prepare",2880,94165.4585,33347.5003,2976.0,30371.5003
+long · read / plain,427,vj_ds41_verify_router_onepass_m12,Router & grouping,6000,89106.6958,31563.3608,6200.0,25363.3608
+long · read / plain,56,vj_ds41_fitq_act_bridge,Expert bridges,7932,63711.5933,21820.7808,8199.5,13621.2808
+long · read / plain,99,vj_ds41_fitq_w4_pack,Shared expert + combine,56559,205824.1958,69008.3997,58577.0367,10431.363
+long · read / plain,93,vj_ds41_fitq_t3_gu_m,Routed gate/up,3000,490812.2701,173459.5981,83737.7739,89721.8242
+long · read / plain,102,vj_ds41_fitq_w4_gu_act,Shared expert + combine,56559,2242086.8713,764807.7312,319088.6632,445719.068
+long · read / plain,94,vj_ds41_fitq_gu_bridge_m,Expert bridges,3120,16534.2244,6094.3105,3224.0,2870.3105
+long · read / plain,63,vj_ds41_fitq_down_h128_m,Routed Down,3000,286029.6877,101155.9725,43418.887,57737.0856
+long · read / plain,103,vj_ds41_fitq_w4_combine,Shared expert + combine,56559,1128688.699,385403.7586,188931.4225,196472.3361
+long · read / plain,224,vj_ds41_verify_ar_post_v5,Exchange & posts,3000,142885.0824,53969.6395,3100.0,50869.6395
+long · read / plain,435,vj_ds41_verify_enraw,Engram,150,595.2053,210.6168,155.0,55.6168
+long · read / plain,50,vj_ds41_engram_batch_gather,Engram,4176,559133.8239,189619.314,4315.2,185304.114
+long · read / plain,49,vj_ds41_engram,Engram,528,33679.3328,11291.3705,545.6,10745.7705
+long · read / plain,310,vj_verify_dense_v5_m12_q8,Other projections,1440,62771.4262,22378.1342,1488.0,20890.1342
+long · read / plain,31,vj_ds41_pool,Compression & index,3408,14731.0082,5304.3932,3521.6,1782.7932
+long · read / plain,398,vj_ds41_micro_aux,Compression & index,300,1147.85,410.9478,310.0,100.9478
+long · read / plain,130,vj_ds41_ikey_mx4_write,Compression & index,3408,12445.068,4749.0134,3521.6,1227.4134
+long · read / plain,34,vj_ds41_fp4_row_fast,Compression & index,10224,37189.9238,14028.1155,10564.8,3463.3155
+long · read / plain,131,vj_ds41_idx_score_mx4,Compression & index,6816,362616.1138,128766.9022,7043.2,121723.7022
+long · read / plain,35,vj_ds41_idx_select_fast,Compression & index,6816,252737.2393,90491.7622,7043.2,83448.5622
+long · read / plain,234,vj_ds41_verify_main_tap,"State, norm & prepare",225,900.3281,315.5623,232.5,83.0623
+long · read / plain,236,vj_ds41_verify_seed_quant12,Draft & seed,288,1164.0103,409.771,409.771,0.0
+long · read / plain,237,vj_ds41_verify_seed_q8wave12,Draft & seed,72,33598.3722,11960.5996,11960.5996,0.0
+long · read / plain,235,vj_ds41_verify_seed_norm12,Draft & seed,288,2878.9048,1031.4317,1031.4317,0.0
+long · read / plain,238,vj_ds41_verify_seed_w4a8_12,Draft & seed,216,10395.9305,3690.9086,3690.9086,0.0
+long · read / plain,422,vj_ds41_verify_rope_ring_m,Draft & seed,225,1269.2913,455.2656,455.2656,0.0
+long · read / plain,105,vj_ds41_hc_pre,"State, norm & prepare",87,280.9624,115.3676,88.0005,27.367
+long · read / plain,404,vj_ds41_verify_moe_prep_pre6,"State, norm & prepare",120,2011.8574,628.3996,124.0,504.3996
+long · read / plain,317,vj_verify_dense_v5_m3_w4a8,Other projections,123,2464.3416,770.815,127.1,643.715
+long · read / plain,315,vj_verify_dense_v5_m3_w4a4,Other projections,144,2145.6188,721.0899,148.8,572.2899
+long · read / plain,470,vj_woa_w4_verify_prep_v3,Attention output A,120,440.0038,137.9084,124.0,13.9084
+long · read / plain,471,vj_woa_w4_verify_v3,Attention output A,120,2133.4587,724.2447,460.2417,264.003
+long · read / plain,464,vj_ds41_verify_wob_ar_v6_m3,Output B + exchange,120,5155.2444,1817.4467,544.3021,1273.1445
+long · read / plain,418,vj_verify_pmc_hc6,"State, norm & prepare",120,2463.0617,772.4675,124.0,648.4675
+long · read / plain,316,vj_verify_dense_v5_m3_q8,Other projections,60,1503.373,468.2577,62.0,406.2577
+long · read / plain,509,vj_dspark_tile_quant,Draft & seed,24,90.0808,44.1955,44.1955,0.0
+long · read / plain,500,vj_dspark_tile_q8_wave,Draft & seed,6,1203.2105,599.6955,599.6955,0.0
+long · read / plain,506,vj_dspark_tile_norm,Draft & seed,24,140.9612,71.2957,71.2957,0.0
+long · read / plain,499,vj_dspark_tile_w4a8,Draft & seed,9,150.4013,46.8708,46.8708,0.0
+long · read / plain,115,vj_ds41_hc_pre_fused,"State, norm & prepare",9864,2352353.7414,782940.1941,10193.1189,772747.0752
+long · read / plain,1043,vj_vm_gemm_w4a8_lds_kernel,Other projections,10050,3172274.8011,1069134.6169,10385.0194,1058749.5975
+long · read / plain,189,vj_ds41_verify_rms_pair,"State, norm & prepare",4932,75078.8937,25197.1581,5096.4,20100.7581
+long · read / plain,916,vj_prefill_q4_rt,Other projections,10824,2418960.9466,900841.0319,11185.0058,889656.0261
+long · read / plain,242,vj_ds41_verify_rope_ring_long_m,"State, norm & prepare",4932,85853.3887,31019.4627,5096.4,25923.0627
+long · read / plain,239,vj_ds41_verify_csa_attn_m,Sparse attention,4932,6213309.6014,2335601.9803,5096.7943,2330505.1861
+long · read / plain,1033,vj_vm_quant_batch_kernel,"State, norm & prepare",6048,62800.5482,22983.5247,6249.6,16733.9247
+long · read / plain,1024,vj_vm_batch_ar_kernel,Exchange & posts,9864,5480147.1961,1500555.137,10192.8,1490362.337
+long · read / plain,106,vj_ds41_hc_post,"State, norm & prepare",9864,284681.3578,96100.5057,10196.5023,85904.0034
+long · read / plain,423,vj_ds41_verify_router_logits,Router & grouping,4932,2546305.6744,858650.3586,5096.9318,853553.4268
+long · read / plain,970,vj_router_sqrtsf_topp_r3k6,Router & grouping,528,3304.1886,1100.6931,545.6,555.0931
+long · read / plain,892,vj_prefill_fitq_groups_v2,Router & grouping,4932,22626.7563,7643.7595,5099.5,2544.2595
+long · read / plain,894,vj_prefill_fitq_project_tile4,Routed wide matrices,14796,11389014.7818,3858291.0556,2233129.1429,1625161.9126
+long · read / plain,895,vj_prefill_fitq_bridge_v2,Expert bridges,4932,93696.3331,31958.0509,5114.6414,26843.4095
+long · read / plain,896,vj_prefill_fitq_inverse_inplace_v2,Expert bridges,4932,368461.766,125104.3872,5100.1749,120004.2123
+long · read / plain,968,vj_router_sqrtsf_topp_r2k6,Router & grouping,3456,40802.1149,13801.334,3587.1087,10214.2253
+long · read / plain,886,vj_prefill_gemm_q8_64x64_kernel,Other projections,2961,469023.6003,158485.5421,3061.7566,155423.7855
+long · read / plain,367,vj_ds41_pool_m,Compression & index,744,197657.2394,66668.5893,770.3268,65898.2625
+long · read / plain,188,vj_ds41_verify_rms,"State, norm & prepare",744,2868.5054,954.163,768.8,185.363
+long · read / plain,132,vj_ds41_ikey_mx4_write_m,Compression & index,744,3248.8281,1118.3414,768.8,349.5414
+long · read / plain,369,vj_ds41_fp4_row_fast_m,Compression & index,1704,18806.4037,6324.1968,1760.8,4563.3968
+long · read / plain,133,vj_ds41_idx_score_mx4_m,Compression & index,15156,4577291.0223,1516650.1155,15667.2087,1500982.9069
+long · read / plain,370,vj_ds41_idx_select_fast_m,Compression & index,15156,410616.6945,137678.0998,15673.6,122004.4998
+long · read / plain,1031,vj_vm_gemm_q8_kernel,Other projections,186,473588.4407,160740.2645,192.2,160548.0645
+long · read / plain,972,vj_router_sqrtsf_topp_r4k6,Router & grouping,948,13519.6376,4529.8842,982.7,3547.1842
+long · read / plain,36,vj_ds41_csa_attn,Sparse attention,30840,1458348.3668,524490.2766,31868.0,492622.2766
+long · read / plain,417,vj_verify_pmc_pre12,"State, norm & prepare",240,6066.4526,2642.4839,248.0,2394.4839
+long · read / plain,749,vj_mla_olora_w4_v2,Attention output A,63,14686.5278,5053.2986,703.3637,4349.9349
+long · read / plain,885,vj_prefill_gemm_q8_32x64_kernel,Other projections,45,7751.9075,2593.176,46.5,2546.676
+long · read / plain,209,vj_ds41_sol_dual_v2,Q-A + KV + HC,120,2329.6203,1660.7984,369.1762,1291.6222
+long · read / plain,202,vj_ds41_sol_chain,Q-B + ring,120,1743.0554,1319.6653,544.3021,775.3632
+long · read / plain,173,vj_ds41_raw_woa,Attention output A,120,1627.6941,1255.9594,460.2417,795.7176
+long · read / plain,185,vj_ds41_raw_wob_stage0_v2,Output B + exchange,120,4867.2425,3391.4674,544.3021,2847.1653
+long · read / plain,71,vj_ds41_fitq_t3_gu_hdr,Routed gate/up,120,3356.3491,2383.4803,965.4799,1418.0004
+long · read / plain,62,vj_ds41_fitq_down_h128,Routed Down,120,1804.9757,1285.0723,547.2209,737.8514
+long · read / plain,90,vj_ds41_fitq_shared_mega_m1,Shared expert + combine,120,3132.5073,2180.3757,439.2266,1741.1491
+long · read / plain,214,vj_ds41_trunk_gemv_b,Other projections,30,693.1259,494.5747,31.0,463.5747
+long · read / plain,48,vj_ds41_engram_gather,Engram,6,101.6009,71.5832,6.2,65.3832
+long · read / plain,218,vj_ds41_trunk_gemv_sk,Other projections,45,384.9634,279.8251,46.5,233.3251
+long · read / plain,190,vj_ds41_quant_aux,Compression & index,12,45.6004,33.2228,12.4,20.8228
+long · read / plain,215,vj_ds41_trunk_gemv_b_ultra,Other projections,12,51.6804,36.3054,12.4,23.9054
+long · read / plain,186,vj_ds41_rms_quant,"State, norm & prepare",12,47.3604,34.2503,12.4,21.8503
+long · read / plain,117,vj_ds41_head,Output head,3,715.6862,511.6998,150.4976,361.2022
+long · read / plain,503,vj_dspark_tile_w4a8_m3,Draft & seed,9,80.3207,56.5131,56.5131,0.0
+long · read / plain,27,vj_ds41_rope_tail,Draft & seed,9,33.7603,23.9753,23.9753,0.0
+long · read / plain,734,vj_ds41_ring_fuse,Draft & seed,9,40.8003,28.7702,28.7702,0.0
+long · plain,565,kfd_step_inputs,Copies & inputs,237,1423.3721,796.0574,309.0585,486.9989
+long · plain,434,vj_ds41_verify_seed_bf16,Draft & seed,117,535.0446,173.7091,173.7091,0.0
+long · plain,209,vj_ds41_sol_dual_v2,Q-A + KV + HC,4800,92752.6482,31441.1116,14776.2793,16664.8323
+long · plain,202,vj_ds41_sol_chain,Q-B + ring,4800,68363.4747,24512.6403,21782.1905,2730.4497
+long · plain,36,vj_ds41_csa_attn,Sparse attention,4800,261336.9932,88700.0796,4961.6287,83738.4509
+long · plain,173,vj_ds41_raw_woa,Attention output A,4800,64677.6842,23759.6086,18411.0704,5348.5382
+long · plain,185,vj_ds41_raw_wob_stage0_v2,Output B + exchange,4800,196665.8691,65625.9901,21772.0855,43853.9045
+long · plain,71,vj_ds41_fitq_t3_gu_hdr,Routed gate/up,4800,134483.409,45515.8353,38619.1962,6896.6391
+long · plain,94,vj_ds41_fitq_gu_bridge_m,Expert bridges,4800,19680.4922,6754.0134,4960.0,1794.0134
+long · plain,62,vj_ds41_fitq_down_h128,Routed Down,4800,72022.8664,24462.5593,21888.8361,2573.7232
+long · plain,90,vj_ds41_fitq_shared_mega_m1,Shared expert + combine,4800,125441.4105,41176.2044,17569.0641,23607.1403
+long · plain,214,vj_ds41_trunk_gemv_b,Other projections,1200,27360.0782,9297.7223,1240.0,8057.7223
+long · plain,48,vj_ds41_engram_gather,Engram,240,3946.9142,1329.5033,248.0,1081.5033
+long · plain,49,vj_ds41_engram,Engram,240,4028.6751,1365.7611,248.0,1117.7611
+long · plain,218,vj_ds41_trunk_gemv_sk,Other projections,1800,14912.6099,5061.2333,1860.0,3201.2333
+long · plain,31,vj_ds41_pool,Compression & index,480,2537.302,867.607,496.0,371.607
+long · plain,190,vj_ds41_quant_aux,Compression & index,480,1813.7759,613.1125,496.0,117.1125
+long · plain,215,vj_ds41_trunk_gemv_b_ultra,Other projections,480,2034.4176,690.8641,496.0,194.8641
+long · plain,186,vj_ds41_rms_quant,"State, norm & prepare",480,1922.0972,646.7074,496.0,150.7074
+long · plain,130,vj_ds41_ikey_mx4_write,Compression & index,480,1918.8967,664.1442,496.0,168.1442
+long · plain,34,vj_ds41_fp4_row_fast,Compression & index,1440,5646.9293,1978.672,1488.0,490.672
+long · plain,131,vj_ds41_idx_score_mx4,Compression & index,960,74195.2054,24948.5759,992.0,23956.5759
+long · plain,35,vj_ds41_idx_select_fast,Compression & index,960,54316.4729,18469.7653,992.0,17477.7653
+long · plain,105,vj_ds41_hc_pre,"State, norm & prepare",480,1935.6968,645.7724,496.0,149.7724
+long · plain,117,vj_ds41_head,Output head,120,28697.2097,9758.5424,6019.905,3738.6374
+long · plain,509,vj_dspark_tile_quant,Draft & seed,480,1753.1352,582.1902,582.1902,0.0
+long · plain,500,vj_dspark_tile_q8_wave,Draft & seed,120,22331.3945,7552.9008,7552.9008,0.0
+long · plain,506,vj_dspark_tile_norm,Draft & seed,480,2795.8641,949.5318,949.5318,0.0
+long · plain,503,vj_dspark_tile_w4a8_m3,Draft & seed,360,3252.1885,1102.3812,1102.3812,0.0
+long · plain,27,vj_ds41_rope_tail,Draft & seed,360,1353.9316,468.2237,468.2237,0.0
+long · plain,734,vj_ds41_ring_fuse,Draft & seed,360,1637.7744,550.6926,550.6926,0.0
+long · plain,559,kfd_memcpy_u32,Copies & inputs,3,7.3601,7.8225,6.8632,0.9593
+long · read / drafts,560,kfd_memset_u32,Copies & inputs,438,10638.3365,3477.482,462.7,3014.782
+long · read / drafts,559,kfd_memcpy_u32,Copies & inputs,10827,217160.3518,215579.0054,26636.5148,188942.4907
+long · read / drafts,565,kfd_step_inputs,Copies & inputs,441,126389.7781,57969.8331,677.2985,57292.5346
+long · read / drafts,434,vj_ds41_verify_seed_bf16,Draft & seed,78,274.8826,90.4302,90.4302,0.0
+long · read / drafts,403,vj_ds41_verify_moe_prep_pre12,"State, norm & prepare",2640,91481.4702,30107.7538,2728.0,27379.7538
+long · read / drafts,311,vj_verify_dense_v5_m12_w4a8,Other projections,2952,143853.3035,47328.3994,3050.4,44277.9994
+long · read / drafts,397,vj_ds41_micro_rms,"State, norm & prepare",3300,19411.6963,6396.5551,3410.0,2986.5551
+long · read / drafts,309,vj_verify_dense_v5_m12_w4a4,Other projections,3456,75737.8098,27946.8323,3571.2,24375.6323
+long · read / drafts,29,vj_ds41_rope_ring_fused,"State, norm & prepare",33960,150133.8411,48860.0014,35092.0,13768.0014
+long · read / drafts,38,vj_ds41_csa_fast,Sparse attention,3240,27719.6113,8994.3966,3348.0,5646.3966
+long · read / drafts,472,vj_woa_w4_verify_prep_v3_m12,Attention output A,56313,239159.1345,84285.3266,58360.0065,25925.32
+long · read / drafts,473,vj_woa_w4_verify_v3_m12,Attention output A,56313,2442760.804,897895.5904,474555.2569,423340.3335
+long · read / drafts,299,vj_verify_dense_v5_quant,Other projections,3030,12124.75,4062.1667,3131.0,931.1667
+long · read / drafts,479,vj_ds41_verify_wob_ar_v6_m12,Output B + exchange,2880,242723.1541,83347.924,29570.3188,53777.6051
+long · read / drafts,416,vj_verify_pmc_hc12,"State, norm & prepare",2880,94176.5339,30947.6737,2976.0,27971.6737
+long · read / drafts,427,vj_ds41_verify_router_onepass_m12,Router & grouping,6000,89055.6868,29331.6125,6200.0,23131.6125
+long · read / drafts,56,vj_ds41_fitq_act_bridge,Expert bridges,7932,63742.1786,21053.0324,8198.9096,12854.1227
+long · read / drafts,99,vj_ds41_fitq_w4_pack,Shared expert + combine,56559,206348.5963,67857.249,58646.6018,9210.6471
+long · read / drafts,93,vj_ds41_fitq_t3_gu_m,Routed gate/up,3000,490823.4925,161260.8617,83737.7739,77523.0878
+long · read / drafts,102,vj_ds41_fitq_w4_gu_act,Shared expert + combine,56559,2247536.2273,751936.7325,319251.0312,432685.7013
+long · read / drafts,94,vj_ds41_fitq_gu_bridge_m,Expert bridges,3120,16528.1513,5477.8077,3224.0,2253.8077
+long · read / drafts,63,vj_ds41_fitq_down_h128_m,Routed Down,3000,285862.1112,93915.5741,43418.887,50496.6871
+long · read / drafts,103,vj_ds41_fitq_w4_combine,Shared expert + combine,56559,1131501.3023,379037.3967,189066.6964,189970.7002
+long · read / drafts,224,vj_ds41_verify_ar_post_v5,Exchange & posts,3000,141933.9286,49538.2587,3100.0,46438.2587
+long · read / drafts,435,vj_ds41_verify_enraw,Engram,150,593.1254,194.7894,155.0,39.7894
+long · read / drafts,50,vj_ds41_engram_batch_gather,Engram,4176,560518.683,185838.3661,4315.2,181523.1661
+long · read / drafts,49,vj_ds41_engram,Engram,528,33444.7833,10793.2896,545.6,10247.6896
+long · read / drafts,310,vj_verify_dense_v5_m12_q8,Other projections,1440,62700.5687,20577.7005,1488.0,19089.7005
+long · read / drafts,31,vj_ds41_pool,Compression & index,3408,14764.934,4952.8275,3521.6,1431.2275
+long · read / drafts,398,vj_ds41_micro_aux,Compression & index,300,1146.8906,382.8164,310.0,72.8164
+long · read / drafts,130,vj_ds41_ikey_mx4_write,Compression & index,3408,12442.9928,4412.6732,3521.6,891.0732
+long · read / drafts,34,vj_ds41_fp4_row_fast,Compression & index,10224,37201.9369,13006.2514,10564.8,2441.4514
+long · read / drafts,131,vj_ds41_idx_score_mx4,Compression & index,6816,362287.1267,118374.2448,7043.2,111331.0448
+long · read / drafts,35,vj_ds41_idx_select_fast,Compression & index,6816,252734.2912,83436.3628,7043.2,76393.1628
+long · read / drafts,234,vj_ds41_verify_main_tap,"State, norm & prepare",225,898.8882,294.5692,232.5,62.0692
+long · read / drafts,236,vj_ds41_verify_seed_quant12,Draft & seed,288,1164.8106,378.4832,378.4832,0.0
+long · read / drafts,237,vj_ds41_verify_seed_q8wave12,Draft & seed,72,33588.6247,11043.1258,11043.1258,0.0
+long · read / drafts,235,vj_ds41_verify_seed_norm12,Draft & seed,288,2883.2261,949.6341,949.6341,0.0
+long · read / drafts,238,vj_ds41_verify_seed_w4a8_12,Draft & seed,216,10385.8541,3423.5544,3423.5544,0.0
+long · read / drafts,422,vj_ds41_verify_rope_ring_m,Draft & seed,225,1269.7717,423.255,423.255,0.0
+long · read / drafts,105,vj_ds41_hc_pre,"State, norm & prepare",87,283.2024,95.011,91.4004,3.6106
+long · read / drafts,404,vj_ds41_verify_moe_prep_pre6,"State, norm & prepare",120,2012.8182,651.0074,124.0,527.0074
+long · read / drafts,317,vj_verify_dense_v5_m3_w4a8,Other projections,123,2465.6227,802.198,127.1,675.098
+long · read / drafts,315,vj_verify_dense_v5_m3_w4a4,Other projections,144,2144.0192,748.9464,148.8,600.1464
+long · read / drafts,470,vj_woa_w4_verify_prep_v3,Attention output A,120,440.804,142.0041,124.0,18.0041
+long · read / drafts,471,vj_woa_w4_verify_v3,Attention output A,120,2127.3794,750.0364,460.2417,289.7947
+long · read / drafts,464,vj_ds41_verify_wob_ar_v6_m3,Output B + exchange,120,5205.0075,1904.1304,544.3021,1359.8283
+long · read / drafts,418,vj_verify_pmc_hc6,"State, norm & prepare",120,2461.9421,798.7724,124.0,674.7724
+long · read / drafts,316,vj_verify_dense_v5_m3_q8,Other projections,60,1507.0537,487.2045,62.0,425.2045
+long · read / drafts,509,vj_dspark_tile_quant,Draft & seed,24,89.1208,27.8951,27.8951,0.0
+long · read / drafts,500,vj_dspark_tile_q8_wave,Draft & seed,6,1198.8909,387.6862,387.6862,0.0
+long · read / drafts,506,vj_dspark_tile_norm,Draft & seed,24,141.9212,45.449,45.449,0.0
+long · read / drafts,499,vj_dspark_tile_w4a8,Draft & seed,9,149.7613,48.4246,48.4246,0.0
+long · read / drafts,115,vj_ds41_hc_pre_fused,"State, norm & prepare",9864,2354285.0251,770047.6598,10192.8365,759854.8233
+long · read / drafts,1043,vj_vm_gemm_w4a8_lds_kernel,Other projections,10050,3172204.1307,1050174.351,10385.6788,1039788.6722
+long · read / drafts,189,vj_ds41_verify_rms_pair,"State, norm & prepare",4932,75076.8396,24755.4357,5097.9379,19657.4978
+long · read / drafts,916,vj_prefill_q4_rt,Other projections,10824,2421538.5309,886259.5218,11185.4454,875074.0763
+long · read / drafts,242,vj_ds41_verify_rope_ring_long_m,"State, norm & prepare",4932,85835.8203,30503.1009,5101.613,25401.4879
+long · read / drafts,239,vj_ds41_verify_csa_attn_m,Sparse attention,4932,6216271.0378,2307962.9686,5096.8303,2302866.1384
+long · read / drafts,1033,vj_vm_quant_batch_kernel,"State, norm & prepare",6048,63050.9737,22628.4007,6252.7,16375.7007
+long · read / drafts,1024,vj_vm_batch_ar_kernel,Exchange & posts,9864,5483942.269,1470330.7607,10192.8,1460137.9607
+long · read / drafts,106,vj_ds41_hc_post,"State, norm & prepare",9864,284399.6981,94353.0506,10196.9321,84156.1185
+long · read / drafts,423,vj_ds41_verify_router_logits,Router & grouping,4932,2549868.7288,846410.7156,5097.1599,841313.5557
+long · read / drafts,970,vj_router_sqrtsf_topp_r3k6,Router & grouping,528,3301.7898,1089.8667,545.6,544.2667
+long · read / drafts,892,vj_prefill_fitq_groups_v2,Router & grouping,4932,22621.0046,7524.5767,5102.5616,2422.0151
+long · read / drafts,894,vj_prefill_fitq_project_tile4,Routed wide matrices,14796,11395101.9251,3792116.7019,2233066.4117,1559050.2902
+long · read / drafts,895,vj_prefill_fitq_bridge_v2,Expert bridges,4932,94028.6941,31438.8315,5106.9195,26331.912
+long · read / drafts,896,vj_prefill_fitq_inverse_inplace_v2,Expert bridges,4932,369368.9519,123362.2032,5102.2938,118259.9094
+long · read / drafts,968,vj_router_sqrtsf_topp_r2k6,Router & grouping,3456,40848.8514,13525.1658,3582.8248,9942.3409
+long · read / drafts,886,vj_prefill_gemm_q8_64x64_kernel,Other projections,2961,469034.9745,155354.2213,3064.3238,152289.8976
+long · read / drafts,367,vj_ds41_pool_m,Compression & index,744,197620.3522,65514.9338,771.2807,64743.6531
+long · read / drafts,188,vj_ds41_verify_rms,"State, norm & prepare",744,2874.7461,935.3775,768.8,166.5775
+long · read / drafts,132,vj_ds41_ikey_mx4_write_m,Compression & index,744,3249.4696,1093.1033,768.8,324.3033
+long · read / drafts,369,vj_ds41_fp4_row_fast_m,Compression & index,1704,18888.0112,6249.7604,1760.8,4488.9604
+long · read / drafts,133,vj_ds41_idx_score_mx4_m,Compression & index,15156,4582246.1921,1503736.093,15668.7514,1488067.3416
+long · read / drafts,370,vj_ds41_idx_select_fast_m,Compression & index,15156,410597.3274,136038.7256,15675.4108,120363.3148
+long · read / drafts,1031,vj_vm_gemm_q8_kernel,Other projections,186,474385.7433,157740.1196,192.2,157547.9196
+long · read / drafts,972,vj_router_sqrtsf_topp_r4k6,Router & grouping,948,13524.1219,4475.451,982.0803,3493.3707
+long · read / drafts,36,vj_ds41_csa_attn,Sparse attention,30840,1458241.3866,481392.4647,31868.0,449524.4647
+long · read / drafts,417,vj_verify_pmc_pre12,"State, norm & prepare",240,6073.4953,1982.388,248.0,1734.388
+long · read / drafts,749,vj_mla_olora_w4_v2,Attention output A,63,14682.8532,4995.3007,703.3637,4291.937
+long · read / drafts,885,vj_prefill_gemm_q8_32x64_kernel,Other projections,45,7756.7104,2564.3611,46.5,2517.8611
+long · read / drafts,209,vj_ds41_sol_dual_v2,Q-A + KV + HC,120,2329.3012,764.791,369.1762,395.6147
+long · read / drafts,202,vj_ds41_sol_chain,Q-B + ring,120,1758.4159,608.3314,544.3021,64.0292
+long · read / drafts,173,vj_ds41_raw_woa,Attention output A,120,1627.8548,576.1562,460.2417,115.9145
+long · read / drafts,185,vj_ds41_raw_wob_stage0_v2,Output B + exchange,120,4872.8444,1565.2271,544.3021,1020.9249
+long · read / drafts,71,vj_ds41_fitq_t3_gu_hdr,Routed gate/up,120,3359.8702,1099.9487,965.4799,134.4688
+long · read / drafts,62,vj_ds41_fitq_down_h128,Routed Down,120,1805.6165,595.3983,547.2209,48.1774
+long · read / drafts,90,vj_ds41_fitq_shared_mega_m1,Shared expert + combine,120,3128.8284,995.3796,439.2266,556.153
+long · read / drafts,214,vj_ds41_trunk_gemv_b,Other projections,30,692.0062,228.696,31.0,197.696
+long · read / drafts,48,vj_ds41_engram_gather,Engram,6,94.4008,30.7556,6.2,24.5556
+long · read / drafts,218,vj_ds41_trunk_gemv_sk,Other projections,45,383.8436,127.1235,46.5,80.6235
+long · read / drafts,190,vj_ds41_quant_aux,Compression & index,12,45.2804,14.9835,12.4,2.5835
+long · read / drafts,215,vj_ds41_trunk_gemv_b_ultra,Other projections,12,51.5204,17.1916,12.4,4.7916
+long · read / drafts,186,vj_ds41_rms_quant,"State, norm & prepare",12,47.5204,15.4567,12.4,3.0567
+long · read / drafts,117,vj_ds41_head,Output head,3,707.6864,232.9545,150.4976,82.4568
+long · read / drafts,503,vj_dspark_tile_w4a8_m3,Draft & seed,9,81.6008,26.9704,26.9704,0.0
+long · read / drafts,27,vj_ds41_rope_tail,Draft & seed,9,34.8804,12.3023,12.3023,0.0
+long · read / drafts,734,vj_ds41_ring_fuse,Draft & seed,9,41.1203,13.4063,13.4063,0.0
+long · drafts,565,kfd_step_inputs,Copies & inputs,81,770.247,427.0536,151.3032,275.7504
+long · drafts,520,vj_dspark_lookup_batch,Draft & seed,39,147.2014,75.6394,75.6394,0.0
+long · drafts,513,vj_ds41_hc_pre_fused_batch,Draft & seed,234,6681.1804,2227.3769,2227.3769,0.0
+long · drafts,508,vj_dspark_qkv_dense,Draft & seed,117,3455.8715,1153.6149,1153.6149,0.0
+long · drafts,507,vj_dspark_qkv_norm,Draft & seed,117,977.7688,326.8709,326.8709,0.0
+long · drafts,534,vj_dspark_qb_store_v3,Draft & seed,117,6296.8572,2102.6095,2102.6095,0.0
+long · drafts,536,vj_dspark_attention_v3_batch,Draft & seed,117,14123.1679,4686.5802,4686.5802,0.0
+long · drafts,524,vj_dspark_woa_prep_v2,Draft & seed,117,594.8853,197.8439,197.8439,0.0
+long · drafts,525,vj_dspark_woa_w4_v2,Draft & seed,117,9401.6855,3122.25,3122.25,0.0
+long · drafts,509,vj_dspark_tile_quant,Draft & seed,273,1022.8893,333.3171,333.3171,0.0
+long · drafts,535,vj_dspark_ob_hcpost_v3,Draft & seed,117,9689.528,3263.6952,3263.6952,0.0
+long · drafts,514,vj_dspark_f32_batch,Draft & seed,117,1024.0092,340.9983,340.9983,0.0
+long · drafts,516,vj_router_sqrtsf_topp_r1k3_batch,Draft & seed,117,809.6074,268.9351,268.9351,0.0
+long · drafts,547,vj_dspark_v5_gu,Draft & seed,117,7916.0719,2643.0493,2643.0493,0.0
+long · drafts,548,vj_dspark_v5_down,Draft & seed,117,4874.6042,1653.2819,1653.2819,0.0
+long · drafts,523,vj_ds41_hc_post_ar_fused_batch,Draft & seed,117,4717.6427,1639.7346,1639.7346,0.0
+long · drafts,522,vj_ds41_hc_pre_batch,Draft & seed,39,142.2412,47.8318,47.8318,0.0
+long · drafts,506,vj_dspark_tile_norm,Draft & seed,195,1567.374,524.611,524.611,0.0
+long · drafts,499,vj_dspark_tile_w4a8,Draft & seed,147,17859.2021,5968.8688,5968.8688,0.0
+long · drafts,491,vj_dspark_markov_conf,Draft & seed,195,14744.6138,4940.0665,4940.0665,0.0
+long · drafts,559,kfd_memcpy_u32,Copies & inputs,808,2813.9454,1335.7559,1176.8156,158.9403
+long · drafts,434,vj_ds41_verify_seed_bf16,Draft & seed,39,124.3211,41.5363,41.5363,0.0
+long · drafts,404,vj_ds41_verify_moe_prep_pre6,"State, norm & prepare",1440,28537.6985,9555.5819,1488.0,8067.5819
+long · drafts,317,vj_verify_dense_v5_m3_w4a8,Other projections,738,14687.3335,4903.7641,762.6,4141.1641
+long · drafts,397,vj_ds41_micro_rms,"State, norm & prepare",1584,9429.8452,3159.4864,1636.8,1522.6864
+long · drafts,462,vj_verify_macro_chain_ultra,Q-B + ring,840,13343.1618,4802.9173,3810.115,992.8024
+long · drafts,243,vj_ds41_verify_csa_splitkv_m,Sparse attention,1440,87923.0392,31094.0447,1488.0,29606.0447
+long · drafts,390,vj_verify_macro_reduce,Sparse attention,1440,8378.7965,2811.4127,1488.0,1323.4127
+long · drafts,471,vj_woa_w4_verify_v3,Attention output A,840,14813.5741,5377.0905,3221.692,2155.3986
+long · drafts,475,vj_ds41_verify_wob59r_m4,Output B + exchange,840,57459.24,18475.8184,3810.115,14665.7035
+long · drafts,93,vj_ds41_fitq_t3_gu_m,Routed gate/up,1440,106981.9306,35827.0156,15721.619,20105.3966
+long · drafts,94,vj_ds41_fitq_gu_bridge_m,Expert bridges,1560,7960.5519,2661.7989,1612.0,1049.7989
+long · drafts,63,vj_ds41_fitq_down_h128_m,Routed Down,1440,64928.5884,21785.933,8607.2905,13178.6425
+long · drafts,91,vj_ds41_fitq_shared_mega_m4,Shared expert + combine,840,30376.4358,10255.1064,3074.5862,7180.5201
+long · drafts,435,vj_ds41_verify_enraw,Engram,72,293.1226,97.1735,74.4,22.7735
+long · drafts,299,vj_verify_dense_v5_quant,Other projections,72,276.8025,93.1411,74.4,18.7411
+long · drafts,50,vj_ds41_engram_batch_gather,Engram,72,3634.1127,1207.7645,74.4,1133.3645
+long · drafts,49,vj_ds41_engram,Engram,78,1316.4918,440.6459,80.6,360.0459
+long · drafts,316,vj_verify_dense_v5_m3_q8,Other projections,360,9065.8421,3025.4868,372.0,2653.4868
+long · drafts,315,vj_verify_dense_v5_m3_w4a4,Other projections,144,1295.0521,430.7034,148.8,281.9034
+long · drafts,371,vj_ds41_pool_m12,Compression & index,144,2320.1813,778.1494,148.8,629.3494
+long · drafts,398,vj_ds41_micro_aux,Compression & index,144,546.5648,180.5659,148.8,31.7659
+long · drafts,134,vj_ds41_ikey_mx4_write_m12,Compression & index,144,555.6848,188.7282,148.8,39.9282
+long · drafts,373,vj_ds41_fp4_row_fast_m12,Compression & index,432,1870.8972,627.3487,446.4,180.9487
+long · drafts,135,vj_ds41_idx_score_mx4_m12,Compression & index,288,92083.0749,30795.012,297.6,30497.412
+long · drafts,396,vj_verify_macro_select,Compression & index,168,9486.646,3164.6242,173.6,2991.0242
+long · drafts,234,vj_ds41_verify_main_tap,"State, norm & prepare",108,431.6839,142.8168,111.6,31.2168
+long · drafts,500,vj_dspark_tile_q8_wave,Draft & seed,39,8421.5165,2832.0857,2832.0857,0.0
+long · drafts,242,vj_ds41_verify_rope_ring_long_m,Draft & seed,108,709.2864,239.8695,239.8695,0.0
+long · drafts,105,vj_ds41_hc_pre,"State, norm & prepare",48,202.4018,66.7711,49.6,17.1711
+long · drafts,119,vj_ds41_head_batch_prep,Output head,36,1544.8141,520.2461,37.2,483.0461
+long · drafts,120,vj_ds41_head_batch_m4,Output head,21,4150.7576,1388.8575,1053.4834,335.3742
+long · drafts,209,vj_ds41_sol_dual_v2,Q-A + KV + HC,120,2317.4611,762.592,369.1762,393.4157
+long · drafts,202,vj_ds41_sol_chain,Q-B + ring,120,1722.8958,601.2379,544.2947,56.9432
+long · drafts,36,vj_ds41_csa_attn,Sparse attention,120,6534.299,2153.4988,124.0,2029.4988
+long · drafts,173,vj_ds41_raw_woa,Attention output A,120,1617.7749,575.9026,460.2417,115.6609
+long · drafts,185,vj_ds41_raw_wob_stage0_v2,Output B + exchange,120,4893.0044,1586.3052,544.3021,1042.0031
+long · drafts,71,vj_ds41_fitq_t3_gu_hdr,Routed gate/up,120,3361.3103,1104.7765,965.4799,139.2966
+long · drafts,62,vj_ds41_fitq_down_h128,Routed Down,120,1804.8164,595.8541,547.2209,48.6332
+long · drafts,90,vj_ds41_fitq_shared_mega_m1,Shared expert + combine,120,3146.9085,1005.494,439.2266,566.2674
+long · drafts,214,vj_ds41_trunk_gemv_b,Other projections,30,688.4863,228.3342,31.0,197.3342
+long · drafts,48,vj_ds41_engram_gather,Engram,6,100.641,31.9858,6.2,25.7858
+long · drafts,218,vj_ds41_trunk_gemv_sk,Other projections,45,375.3634,123.6679,46.5,77.1679
+long · drafts,31,vj_ds41_pool,Compression & index,12,78.5607,25.652,12.4,13.252
+long · drafts,190,vj_ds41_quant_aux,Compression & index,12,45.2805,15.0428,12.4,2.6428
+long · drafts,215,vj_ds41_trunk_gemv_b_ultra,Other projections,12,52.6404,17.418,12.4,5.018
+long · drafts,186,vj_ds41_rms_quant,"State, norm & prepare",12,47.3604,15.6762,12.4,3.2762
+long · drafts,130,vj_ds41_ikey_mx4_write,Compression & index,12,47.2004,15.5178,12.4,3.1178
+long · drafts,34,vj_ds41_fp4_row_fast,Compression & index,36,141.6012,47.3453,37.2,10.1453
+long · drafts,131,vj_ds41_idx_score_mx4,Compression & index,24,1851.857,605.6716,24.8,580.8716
+long · drafts,35,vj_ds41_idx_select_fast,Compression & index,24,1362.0923,451.918,24.8,427.118
+long · drafts,117,vj_ds41_head,Output head,3,723.6865,239.1017,150.4976,88.6041
+long · drafts,503,vj_dspark_tile_w4a8_m3,Draft & seed,9,80.8008,26.4437,26.4437,0.0
+long · drafts,27,vj_ds41_rope_tail,Draft & seed,9,34.2403,11.7176,11.7176,0.0
+long · drafts,734,vj_ds41_ring_fuse,Draft & seed,9,41.1203,13.4594,13.4594,0.0
+long · drafts,314,vj_verify_dense_v5_m2_w4a8,Other projections,123,2169.1399,722.5712,127.1,595.4712
+long · drafts,313,vj_verify_dense_v5_m2_q8,Other projections,60,1282.4116,425.8747,62.0,363.8747
+long · drafts,312,vj_verify_dense_v5_m2_w4a4,Other projections,24,206.4018,68.089,24.8,43.289
+long · drafts,286,vj_verify_dense_v5_m6_w4a8,Other projections,615,17152.4757,5774.8162,635.5,5139.3162
+long · drafts,386,vj_verify_macro_chain,Q-B + ring,600,10320.4139,3786.4171,3374.4116,412.0055
+long · drafts,466,vj_woa_w4_verify_v3_q,Attention output A,600,21398.7544,7655.3511,2823.5293,4831.8218
+long · drafts,476,vj_ds41_verify_wob59r_m6,Output B + exchange,600,57761.3218,18047.576,3374.4116,14673.1644
+long · drafts,92,vj_ds41_fitq_shared_mega_m6,Shared expert + combine,600,33026.6999,11191.557,2685.8087,8505.7483
+long · drafts,285,vj_verify_dense_v5_m6_q8,Other projections,300,9194.3232,3107.9223,310.0,2797.9223
+long · drafts,284,vj_verify_dense_v5_m6_w4a4,Other projections,120,1364.6523,461.9048,124.0,337.9048
+long · drafts,374,vj_ds41_idx_select_fast_m12,Compression & index,120,6813.8217,2317.0851,124.0,2193.0851
+long · drafts,121,vj_ds41_head_batch_m6,Output head,15,6013.1745,1989.7216,981.4568,1008.2647

@@ -1,0 +1,7 @@
+# Prefill v5 — CPU qualification, no deployment
+
+The existing v5 hypothesis in TRIALS.md concerns T=1. The v3 synthetic 32-row probe did 512 assignments (16 per row). For IQ4_XS, 512 × 2 × 512 × 6 × 136 B = 427,819,008 B. One whole block at a time instead of refetching lines would take 940 us at an assumed 455 GB/s of useful weights. The gate checks the arithmetic, **not** that assumption. Reject above 940 us on identical inputs, or for any accuracy/address violation. Per token 12 × (2489.3 − 940) / 32 = 580.9875 us only if all assignments are singletons; do not credit this to a normal batch or to decode. No speed claim for the other changes. At batch 64 and context 1024, `iron-rule step` estimates 714.5 tok/s, 44.1% of its FP32 ceiling 1619.9 tok/s. 1500 would require 92.6%.
+
+Actual mix (DERIVED from the first 32 rows of the local exact `en`/`de` expert traces): 931/787 T1 tasks across the 12 IQ4_XS gate+up layers out of 6144 assignments. Scaling the singleton hypothesis linearly gives only 88.0/74.4 us per token, not 581.0. This ignores occupancy and dispatch costs; real timing is required.
+
+CPU tests execute the kernel source over exactly sized buffers under ASan. Whole lists compare to double and sequential FP32. Cache rows must be inside FP16(double ± 1e-6 × row RMS), with at most 8/1024 mismatches. Compare downstream attention using the stored rows. Atomics, fences, hardware denorm modes and actual timings are not certified by emulation.

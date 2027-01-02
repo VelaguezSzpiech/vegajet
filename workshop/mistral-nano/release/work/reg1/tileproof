@@ -1,0 +1,10 @@
+exec(open('opcpu').read())
+for n in (128,256,512,768,1024,1280,1536,3072):
+ for R in [4,5]:
+  for m in range(12,31):
+   nn=[i+j*min(64,(n-i)//4)+l for i in range(0,n,256) for l in range(min(64,(n-i)//4)) for j in range(4)]
+   assert sorted(nn)==list(range(n))
+   mm=[y*4*R+w*R+r for y in range((m+4*R-1)//(4*R))for w in range(4)for r in range(R) if y*4*R+w*R+r<m]
+   assert mm==list(range(m))
+print('tile coverage pass')
+exec(open('pairproof').read().replace('reshape(width,3,32).sum(1)','reshape(width,96).cumsum(axis=1)[:,-1:]'))

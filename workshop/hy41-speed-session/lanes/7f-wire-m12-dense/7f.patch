@@ -1,0 +1,1187 @@
+diff --git a/core/hy41_synth_guard.hpp b/core/hy41_synth_guard.hpp
+index 51edbf6..f7c07d1 100644
+--- a/core/hy41_synth_guard.hpp
++++ b/core/hy41_synth_guard.hpp
+@@ -24,6 +24,7 @@ namespace vegajet::hy41 {
+ class SynthGuard {
+     struct Allocation { uint64_t bytes; bool inbox; bool packed=false; };
+     std::map<uint64_t,Allocation> local[kCards];
++    bool dense_layout=false;
+     std::deque<Launch> prefolded[kCards];
+     AttnBinding attention[kCards];
+     bool active[kCards]{};
+@@ -39,6 +40,8 @@ class SynthGuard {
+         need(it->second.inbox && p-it->first<it->second.bytes); return it->first;
+     }
+ public:
++    SynthGuard()=default;
++    explicit SynthGuard(bool dense):dense_layout(dense) {}
+     void add(unsigned c,uint64_t va,uint64_t n,bool inbox=false) {
+         need(c<kCards && va && n && n<=UINT64_MAX-va && (!inbox || n>=kInboxBytes+4));
+         auto& m=local[c]; auto it=m.lower_bound(va);
+@@ -131,7 +134,26 @@ public:
+     // Native M12 packets need both the scalar producer's format and
+     // the expected layer/row count, not just the packet's own ABI fields.
+     void dispatch(unsigned c,const Launch& x,uint32_t rows) {
+-        need(c<kCards && x.kernel && x.layer && x.layer<kLayers);
++        need(c<kCards && x.kernel && x.layer<kLayers);
++        if (wide::dense_native(x.kernel)) {
++            need(dense_layout);
++            const auto local_span=[&](uint64_t va,uint64_t n){span(c,va,n);return true;};
++            const auto peer=[&](unsigned p,uint64_t va,uint64_t n){
++                const auto base=box(p,va);
++                need(p!=c && va==base+split_r_box(x.layer,c));
++                span(p,base,kSplitM12InboxBytes); span(p,va,n); return true;
++            };
++            need(wide::spans(x,rows,local_span,c,peer));
++            if (!std::strcmp(x.kernel,"vj_hy41_split_pick2_m12")) {
++                SplitPickM12KA z; need(rows_get(x,z));
++                const auto base=box(c,z.a.status);
++                need(z.a.status==base+kInboxBytes); span(c,base,kSplitM12InboxBytes);
++                // Only a fully validated pick establishes the MoE layout.
++                experts[c]={z.a.slots,gate_fmt(x.layer),up_fmt(x.layer),down_fmt(x.layer)};
++            }
++            return;
++        }
++        need(x.layer!=0);
+         const auto& e=experts[c];
+         need(e.slots && e.gf==gate_fmt(x.layer) && e.uf==up_fmt(x.layer) && e.df==down_fmt(x.layer));
+         need(wide::spans(x,rows,[&](uint64_t va,uint64_t n){span(c,va,n);return true;}));
+@@ -517,9 +539,10 @@ public:
+                 constexpr uint64_t half=uint64_t(kRows)*kCells*sizeof(Cell);
+                 for (unsigned p=0;p<kCards;++p) if (p!=c) {
+                     const auto peer=box(p,scalar.tx[p]);
+-                    span(p,peer,wide::kRelayAt+kRelayBytes); mem(own,wide::kRelayAt+kRelayBytes);
+-                    need(scalar.tx[p]==peer+wide::kRelayAt+relay_box(c,p,a.pad) &&
+-                         scalar.rx[p]==own+wide::kRelayAt+relay_box(p,c,a.pad));
++                    const auto at=wide::relay_at(dense_layout);
++                    span(p,peer,at+kRelayBytes); mem(own,at+kRelayBytes);
++                    need(scalar.tx[p]==peer+at+relay_box(c,p,a.pad) &&
++                         scalar.rx[p]==own+at+relay_box(p,c,a.pad));
+                     // Reconstruct the legacy half only for the scalar guard.
+                     scalar.tx[p]=peer+(2*c+(scalar.tag&1))*half;
+                     scalar.rx[p]=own+(2*p+(scalar.tag&1))*half;
+diff --git a/core/hy41_wide_dense.hpp b/core/hy41_wide_dense.hpp
+new file mode 100644
+index 0000000..3354ccc
+--- /dev/null
++++ b/core/hy41_wide_dense.hpp
+@@ -0,0 +1,294 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Host-only native projections for the slot-major far decode path.
++#pragma once
++#include "core/hy41_rows_step.hpp"
++#include "core/hy41_lin_step.hpp"
++#include "ops/kernels/vj_hy41_dense_m12_abi.hpp"
++#include "ops/kernels/vj_hy41_split_rmi_m12_abi.hpp"
++#include <string_view>
++
++namespace vegajet::hy41::wide {
++inline bool dense_enabled(bool wide_spec) {
++    const auto* value=std::getenv("VJ_HY41_WIDE_DENSE");
++    return wide_spec && value && !std::strcmp(value,"1");
++}
++inline constexpr const char* dense_kernels[]={
++    "vj_hy41_rmi_in4_m12", "vj_hy41_rmq_m12", "vj_hy41_rmi_val_m12",
++    "vj_hy41_rows_q8s16_m12", "vj_hy41_rows_q8s8_m12", "vj_hy41_rows_lane8_m12",
++    "vj_hy41_split_first2_walk4_m12", "vj_hy41_split_pick2_m12"
++};
++inline bool dense_native(std::string_view name) {
++    for (auto k:dense_kernels) if (name==k) return true;
++    return false;
++}
++inline bool dense_site(const Launch& x) {
++    const std::string_view n=x.kernel;
++    // The Engram product also sends HC lines. Keep it with its receiver.
++    return n=="vj_hy41_lin_in4" || n=="vj_hy41_lin_qk" || n=="vj_hy41_q8s_val" ||
++           n=="vj_hy41_split_first2" || n=="vj_hy41_split_pick2" ||
++           (n=="vj_hy41_q8_row1_nb8" && !std::strcmp(x.what,"ffn out")) ||
++           ((n=="vj_hy41_q8s_one_l16" || n=="vj_hy41_q8s_one_l8") && std::strcmp(x.what,"engram kv"));
++}
++
++// At least one tile has two rows (M > C). Use its checked strides, even
++// when the first tile is a singleton. Prove the inverse against *all* the
++// original scalar arguments, including the transitions between KV homes.
++template<class Work>
++bool dense_packet(const Work& work,size_t i,Launch& out) {
++    const auto& root=(*work.tiles[0].rows[0])[i];
++    const std::string_view n=root.kernel;
++    if (!i && n=="vj_hy41_split_pick2") return false;
++    const auto& last=work.tiles[work.used-1];
++    const uint32_t rows=last.base+last.n;
++    unsigned sample=0;
++    while (sample<work.used && work.tiles[sample].n<2) ++sample;
++    if (sample==work.used || rows>kDenseRowsM12) return false;
++    const auto& tile=work.tiles[sample].rows;
++    const auto all=[&](auto check) {
++        for (unsigned d=0;d<work.used;++d) {
++            const auto& t=work.tiles[d];
++            // Legacy split alternates after every tile; native split after
++            // every layer. Translate only the parity, never the sender.
++            const auto bank=split_r_box(root.layer*work.used+d,0)-split_r_box(root.layer,0);
++            for (unsigned j=0;j<t.n;++j) {
++                const auto& x=(*t.rows[j])[i];
++                if (n!=x.kernel || x.layer!=root.layer || x.gx!=root.gx || x.gy!=1 || x.block!=root.block ||
++                    !check(x,t.base+j,bank)) return false;
++                if (n=="vj_hy41_split_pick2") {
++                    const auto& prev=(*t.rows[j])[i-1];
++                    SplitFirstKA f; SplitPickKA p;
++                    if (prev.layer!=x.layer || std::strcmp(prev.kernel,"vj_hy41_split_first2") ||
++                        !rows_get(prev,f) || !rows_get(x,p) || f.tag!=p.tag || p.card>=kCards ||
++                        f.s[0].y!=p.logits+4ull*split_router(p.card).begin ||
++                        f.s[1].y!=p.u+4ull*split_u(p.card).begin) return false;
++                }
++            }
++        }
++        return true;
++    };
++    const auto same=[](const Launch& x,const auto& a){return x.bytes==sizeof a && !std::memcmp(x.ka,&a,sizeof a);};
++    const auto put=[&](const char* name,uint32_t gx,uint32_t block,const auto& args) {
++        out=rows_put(root,name,root.what,gx,block,args); return true;
++    };
++    Launch r;
++    if (n=="vj_hy41_lin_in4" || n=="vj_hy41_q8s_val" || n=="vj_hy41_lin_qk") {
++        if (!rows_attn(tile,i,0,r)) return false;
++        if (n=="vj_hy41_lin_in4") {
++            RmInKA k;
++            return rows_get(r,k) && rows_get(root,k.a) &&
++                all([&](const Launch& x,unsigned m,uint64_t){return same(x,rm_row(k,m));}) &&
++                put("vj_hy41_rmi_in4_m12",root.gx,256,RmiInM12KA{k,rows,0});
++        }
++        if (n=="vj_hy41_q8s_val") {
++            RmValKA k;
++            return rows_get(r,k) && rows_get(root,k.a) &&
++                all([&](const Launch& x,unsigned m,uint64_t){return same(x,rm_row(k,m));}) &&
++                put("vj_hy41_rmi_val_m12",root.gx,1024,RmiValM12KA{k,rows,0});
++        }
++        RmQkKA k; LinQkKA a;
++        if (!rows_get(r,k) || !rows_get(root,a)) return false;
++        RmqM12KA q{a.q_b,a.k_b,a.qd,a.rope,a.part,a.kv,a.kv_norm,a.qa,a.qa_norm,a.qr,{}, {},
++                   k.qd,k.rope,k.part,k.kv,k.qa,k.qr,rows,uint16_t(a.nh),uint16_t(a.sparse)};
++        return all([&](const Launch& x,unsigned m,uint64_t){
++            LinQkKA z; if (!rows_get(x,z)) return false;
++            q.pos[m]=z.pos; q.cache[m]=z.cache;
++            return same(x,rmq_m12_row(q,m));
++        }) && put("vj_hy41_rmq_m12",rmq_m12_groups(q),kDenseM12Block,q);
++    }
++    if (n=="vj_hy41_split_first2") {
++        SplitFirstRowsKA k; SplitFirstKA a;
++        if (!rows_split(tile,i,r) || !rows_get(r,k) || !rows_get(root,a)) return false;
++        SplitFirstM12KA z{};
++        z.rows=rows; z.x_step=k.x_step; z.tx_step=k.tx_step; z.abi=k.abi; z.nseg=k.nseg;
++        for (unsigned j=0;j<3;++j) z.y_step[j]=k.y_step[j];
++        const auto shift=split_r_box(root.layer,0)-split_r_box(root.layer*work.used,0);
++        for (unsigned j=0;j<2;++j) z.tx[j]=a.tx[j]+shift;
++        if (!all([&](const Launch& x,unsigned m,uint64_t bank){
++            SplitFirstKA b; if (!rows_get(x,b) || !b.tag || b.tag>65535) return false;
++            z.tag[m]=b.tag;
++            auto want=a; want.tag=b.tag;
++            for (unsigned j=0;j<3;++j) {
++                want.s[j].x+=uint64_t(m)*z.x_step; want.s[j].y+=uint64_t(m)*z.y_step[j];
++            }
++            for (unsigned j=0;j<2;++j) want.tx[j]=z.tx[j]+bank;
++            return same(x,want);
++        })) return false;
++        // Reuse the walk planner for its exact 8/16-wide tail partition.
++        if (!split_first_walk(r,work.walk) || !rows_get(r,k)) return false;
++        for (unsigned j=0;j<3;++j) {
++            z.s[j]=k.s[j]; z.s[j].x=a.s[j].x; z.s[j].y=a.s[j].y;
++        }
++        return put("vj_hy41_split_first2_walk4_m12",kSplitWalkGroups,192,z);
++    }
++    if (n=="vj_hy41_split_pick2") {
++        SplitPickRowsKA k; SplitPickKA a;
++        if (!rows_split(tile,i,r) || !rows_get(r,k) || !rows_get(root,a)) return false;
++        SplitPickM12KA z{a,rows,k.logits_step,k.u_step,k.rx_step,k.status_step,k.ids_step,k.w_step,k.slots_step,{}};
++        z.a.tag=0; // unused: only tag[m] is live
++        for (auto& rx:z.a.rx) rx+=split_r_box(root.layer,0)-split_r_box(root.layer*work.used,0);
++        if (!all([&](const Launch& x,unsigned m,uint64_t bank){
++            SplitPickKA b;
++            if (!rows_get(x,b) || !b.tag || b.tag>65535) return false;
++            z.tag[m]=b.tag;
++            auto want=z.a; want.tag=b.tag;
++            want.logits+=uint64_t(m)*z.logits_step; want.u+=uint64_t(m)*z.u_step;
++            want.ids+=uint64_t(m)*z.ids_step; want.w+=uint64_t(m)*z.w_step;
++            want.slots+=uint64_t(m)*z.slots_step; want.status+=uint64_t(m)*z.status_step;
++            for (auto& rx:want.rx) rx+=bank;
++            return same(x,want);
++        })) return false;
++        return put("vj_hy41_split_pick2_m12",1,kSplitPickThreads,z);
++    }
++    if (!rows_dense(tile,i,r)) return false;
++    if (n=="vj_hy41_q8_row1_nb8") {
++        RowsLaneKA k; Q8Args a;
++        if (!rows_get(r,k) || !rows_get(root,a) || a.nseg!=1 || a.s[0].rows!=kDim ||
++            a.s[0].w!=k.w[0] || a.s[0].shape!=(8u | 1u<<8 | uint32_t(kQ8Store)<<16 | uint32_t(kFmtQ8)<<24)) return false;
++        k.x=a.s[0].x; k.y[0]=a.s[0].y;
++        return all([&](const Launch& x,unsigned m,uint64_t){
++            auto b=a; b.s[0].x+=4ull*m*k.x_step; b.s[0].y+=4ull*m*k.y_step[0];
++            return same(x,b);
++        }) && put("vj_hy41_rows_lane8_m12",r.gx,kDenseM12Block,RowsLaneM12KA{k,rows,0});
++    }
++    RowsQ8sKA k; Q8sOneKA a;
++    if (!rows_get(r,k) || !rows_get(root,a)) return false;
++    k.x=a.x; k.y[0]=a.y;
++    return all([&](const Launch& x,unsigned m,uint64_t){
++        return same(x,Q8sOneKA{k.w[0],k.x+4ull*m*k.x_step,k.y[0]+4ull*m*k.y_step[0],0,
++                               r.gx*64,k.recs*64,kQ8sStore,0});
++    }) && put(n=="vj_hy41_q8s_one_l16" ? "vj_hy41_rows_q8s16_m12" : "vj_hy41_rows_q8s8_m12",
++              r.gx,kDenseM12Block,RowsQ8sM12KA{k,rows,0});
++}
++
++// A flat address visitor can cover all VAs. SynthGuard instead supplies
++// the exact rank and a separate peer visitor for BAR0 writes.
++template<class Need,class Peer>
++bool dense_spans(const Launch& x,unsigned m,Need need,unsigned card,Peer peer) {
++    const std::string_view n=x.kernel;
++    if (m<=4 || m>kDenseRowsM12 || card>kCards || x.layer>=kLayers || x.gy!=1) return false;
++    const bool sparse=is_sparse(x.layer);
++    const auto heads_ok=[&](unsigned nh) {
++        return card<kCards ? nh==head_range(x.layer,card).count :
++               nh==head_range(x.layer,0).count || nh==head_range(x.layer,2).count;
++    };
++    const auto span=[&](uint64_t p,uint64_t bytes){
++        return p && !(p%4) && bytes && p<=UINT64_MAX-bytes && need(p,bytes);
++    };
++    const auto vectors=[&](uint64_t p,uint64_t step,uint64_t bytes){
++        return step>=bytes && !(step%4) && span(p,(m-1)*step+bytes);
++    };
++    if (n=="vj_hy41_rmi_in4_m12") {
++        RmiInM12KA z;
++        if (!rows_get(x,z) || z.rows!=m || x.block!=256 || z.pad) return false;
++        const auto& k=z.k; const auto& a=k.a.in;
++        if (a.nseg!=2u+sparse || k.x!=kDim/16 || x.gx!=a.wg_end[a.nseg-1] ||
++            !vectors(a.x,64ull*k.x,kDim*4) || !vectors(k.a.qd,64ull*k.qd,kLinQd*4) || !span(k.a.d,kQRank*4)) return false;
++        const unsigned cols[]={kQRank,kKvRow,kIdxDim};
++        for (unsigned j=0,end=0;j<a.nseg;++j) {
++            end+=cols[j]/64;
++            if (a.wg_end[j]!=end || !span(a.w[j],uint64_t(cols[j])*q8_stride(kDim)) ||
++                !vectors(a.y[j],64ull*k.y[j],cols[j]*4)) return false;
++        }
++        return a.wg_end[2]>=x.gx;
++    }
++    if (n=="vj_hy41_rmi_val_m12") {
++        RmiValM12KA z;
++        if (!rows_get(x,z) || z.rows!=m || x.block!=1024 || z.pad) return false;
++        const auto& k=z.k; const auto& a=k.a;
++        return heads_ok(a.nh) && x.gx==4*a.nh && k.lat==kRmLatRow/16 &&
++            span(a.v_b,uint64_t(a.nh)*kHeadDim*q8_stride(kKvRank)) &&
++            vectors(a.lat,64ull*k.lat,a.nh*kKvRank*4) && vectors(a.gate,64ull*k.gate,a.nh*kHeadDim*4) &&
++            vectors(a.o,64ull*k.o,a.nh*kHeadDim*4);
++    }
++    if (n=="vj_hy41_rmq_m12") {
++        RmqM12KA a;
++        if (!rows_get(x,a) || a.rows!=m || !heads_ok(a.nh) || a.sparse!=sparse ||
++            x.block!=kDenseM12Block || x.gx!=rmq_m12_groups(a) || a.qd_step>UINT32_MAX/16 ||
++            !vectors(a.qd,64ull*a.qd_step,kLinQd*4) || !vectors(a.part,64ull*a.part_step,a.nh*kLinRow*4) ||
++            !vectors(a.rope,64ull*a.rope_step,kRot*4) || !vectors(a.kv,64ull*a.kv_step,kKvRow*4) ||
++            !span(a.kv_norm,kKvRank*4) || (a.qr && (!vectors(a.qa,64ull*a.qa_step,kQRank*4) ||
++            !vectors(a.qr,64ull*a.qr_step,kQRank*4)))) return false;
++        const auto bytes=uint64_t(sparse ? far::kStageTiles*kPool : kWindowRing)*kCacheRowBytes;
++        for (unsigned j=0;j<m;++j) {
++            const auto q=rmq_m12_row(a,j);
++            if (q.pos>=(sparse ? far::kStageTiles*kPool : kMaxContext) ||
++                !lin_qk_spans(q,4*q.nh+1,bytes,[&](uint64_t p,uint64_t b,const char*){return span(p,b);})) return false;
++            if (!q.cache) continue;
++            // Replay may touch any row in the same ring/stage allocation.
++            if (!span(q.cache,bytes)) return false;
++            for (unsigned h=0;h<j;++h) if (a.cache[h]) {
++                if (q.cache==a.cache[h]) {
++                    if (q.pos%kWindowRing==a.pos[h]%kWindowRing) return false;
++                } else if (std::max(q.cache,a.cache[h])-std::min(q.cache,a.cache[h])<bytes) return false;
++            }
++        }
++        return true;
++    }
++    if (n=="vj_hy41_rows_q8s16_m12" || n=="vj_hy41_rows_q8s8_m12") {
++        RowsQ8sM12KA z;
++        if (!rows_get(x,z) || z.rows!=m || x.block!=kDenseM12Block || z.pad) return false;
++        const auto& a=z.base;
++        const unsigned waves=n=="vj_hy41_rows_q8s16_m12" ? 16 : 8;
++        const bool down=!x.layer && a.recs==kDenseShare/64;
++        return a.nseg==1 && a.x_step==kMaxValueCols && x.gx==kDim/64 && a.wg_end[0]==x.gx &&
++            waves==(sparse ? 8u : 16u) && (down || (a.recs%4==0 && heads_ok(a.recs/4))) &&
++            a.q==a.recs/waves && a.rem==a.recs%waves &&
++            span(a.w[0],uint64_t(x.gx)*a.recs*kQ8sRec) && vectors(a.x,4ull*a.x_step,a.recs*256) &&
++            a.y_step[0]<=UINT32_MAX/m && vectors(a.y[0],4ull*a.y_step[0],kDim*4);
++    }
++    if (n=="vj_hy41_rows_lane8_m12") {
++        RowsLaneM12KA z;
++        if (!rows_get(x,z) || z.rows!=m || x.block!=kDenseM12Block || z.pad || !x.layer) return false;
++        const auto& a=z.base;
++        return a.nseg==1 && a.x_step==2048 && x.gx==kDim/64 && a.wg_end[0]==x.gx &&
++            a.fmt[0]==kFmtQ8 && a.mode[0]==kQ8Store && span(a.w[0],uint64_t(kDim)*dense_unit_bytes(8,kFmtQ8)) &&
++            span(a.x,4ull*m*a.x_step) && a.y_step[0]<=UINT32_MAX/m && vectors(a.y[0],4ull*a.y_step[0],kDim*4);
++    }
++    if (!x.layer) return false;
++    if (n=="vj_hy41_split_first2_walk4_m12") {
++        SplitFirstM12KA a;
++        if (!rows_get(x,a) || a.rows!=m || x.gx!=kSplitWalkGroups || x.block!=192 || a.abi!=kQ8Abi ||
++            a.nseg!=3 || !split_walk_rows_ok(a.s[0].q) || a.tx_step!=kSplitM12Step ||
++            !vectors(a.s[0].x,a.x_step,kDim*4)) return false;
++        if (card==kCards) card=a.s[0].rows==split_router(2).count ? 2 : 0;
++        const unsigned sizes[]={split_router(card).count,split_u(card).count,kInterShare};
++        unsigned end=0;
++        for (unsigned j=0;j<3;++j) {
++            const auto& s=a.s[j];
++            const unsigned fmt=j ? kFmtQ8 : kFmtBf16, mode=j==2 ? kQ8SwiGlu : kQ8Store;
++            const unsigned groups=j==2 ? x.gx-end : (sizes[j]+a.s[0].q-1)/a.s[0].q;
++            end+=groups;
++            if (s.rows!=sizes[j] || s.x!=a.s[0].x || s.wg_end!=end ||
++                s.shape!=(kDim/256 | 1u<<8 | mode<<16 | fmt<<24) ||
++                s.q!=(j==2 ? s.rows/groups : a.s[0].q) || s.rem!=(j==2 ? s.rows%groups : 0) ||
++                !span(s.w,uint64_t(s.rows)*(j==2 ? 2 : 1)*dense_unit_bytes(kDim/256,fmt)) ||
++                !vectors(s.y,a.y_step[j],4*s.rows)) return false;
++        }
++        for (unsigned j=0;j<m;++j) if (!a.tag[j]) return false;
++        for (unsigned j=0;j<2;++j) {
++            const auto bytes=(m-1)*kSplitM12Step+split_r_cells(card)*sizeof(Cell);
++            if (!a.tx[j] || a.tx[j]%16 || a.tx[j]>UINT64_MAX-bytes || !peer(j+(j>=card),a.tx[j],bytes)) return false;
++        }
++        return true;
++    }
++    if (n!="vj_hy41_split_pick2_m12") return false;
++    SplitPickM12KA z;
++    if (!rows_get(x,z) || z.rows!=m || x.gx!=1 || x.block!=kSplitPickThreads || z.status_step ||
++        z.rx_step!=kSplitM12Step || z.a.card>=kCards || (card<kCards && z.a.card!=card)) return false;
++    const auto& a=z.a;
++    const auto gf=gate_fmt(x.layer),uf=up_fmt(x.layer),df=down_fmt(x.layer);
++    if (a.gate_stride!=gu_stride(gf,uf) || a.up_stride!=(packed_expert(gf)?0:expert_gate_stride(uf)) ||
++        a.down_stride!=expert_down_stride(df) || !span(a.gate,uint64_t(kExperts)*a.gate_stride) ||
++        !span(a.down,uint64_t(kExperts)*a.down_stride) || (a.up_stride ? !span(a.up,uint64_t(kExperts)*a.up_stride) : a.up!=0) ||
++        !span(a.status,4) || !span(a.bias,kExperts*4) || !vectors(a.logits,z.logits_step,kExperts*4) ||
++        !vectors(a.u,z.u_step,kLatent*4) || !vectors(a.ids,z.ids_step,kTopK*4) || !vectors(a.w,z.w_step,kTopK*4) ||
++        !vectors(a.slots,z.slots_step,kTopK*sizeof(ExpertSlot))) return false;
++    for (unsigned j=0;j<m;++j) if (!z.tag[j]) return false;
++    for (unsigned j=0;j<2;++j) {
++        const unsigned p=j+(j>=a.card);
++        if (a.rx[j]!=a.status-kInboxBytes+split_r_box(x.layer,p) ||
++            !span(a.rx[j],(m-1)*kSplitM12Step+split_r_cells(p)*sizeof(Cell))) return false;
++    }
++    return true;
++}
++} // namespace vegajet::hy41::wide
+diff --git a/core/hy41_wide_step.hpp b/core/hy41_wide_step.hpp
+index 28efb07..37cd16c 100644
+--- a/core/hy41_wide_step.hpp
++++ b/core/hy41_wide_step.hpp
+@@ -3,6 +3,7 @@
+ // expert products and optional dedicated relay banks span the whole pass.
+ #pragma once
+ #include "core/hy41_rows_patch.hpp"
++#include "core/hy41_wide_dense.hpp"
+ #include "ops/kernels/vj_hy41_gu_s64_m12_abi.hpp"
+ #include "ops/kernels/vj_hy41_down_rt_m12_abi.hpp"
+ #include <array>
+@@ -20,8 +21,14 @@ inline bool direct_tile(uint32_t start,uint32_t count) {
+            (count>1 || far::direct_width());
+ }
+ constexpr uint64_t align(uint64_t n,uint64_t a=256) { return (n+a-1)&~(a-1); }
+-// Append to the public BO without moving the split, status or far boxes.
+-constexpr uint64_t kRelayAt=align(kRowsInboxBytes,4096)+far::kInboxBytes;
++// Split row zero and status never move. Round once before the far region;
++// the dedicated relay banks immediately follow it in either layout.
++constexpr uint64_t far_at(bool dense) { return align(dense ? kSplitM12InboxBytes : kRowsInboxBytes,4096); }
++constexpr uint64_t relay_at(bool dense) { return far_at(dense)+far::kInboxBytes; }
++constexpr uint64_t kRelayAt=relay_at(false);
++constexpr uint64_t kDenseBytes=far_at(true)-far_at(false);
++static_assert(kSplitM12InboxBytes-kRowsInboxBytes==465920 && kDenseBytes==466944);
++static_assert(kDenseBytes+kRelayBytes==1253376 && kDenseRowsM12==kDr12MaxRows);
+ static_assert(kRelayRows==kDr12MaxRows && !(kRelayAt%4096));
+ struct Scratch {
+     uint64_t list,x,boost,part,done,gu_part,gu_sync;
+@@ -64,10 +71,12 @@ inline uint64_t delta(uint32_t m,uint32_t card,const Switches& on) {
+ 
+ inline bool native(const Launch& x) {
+     const std::string_view k=x.kernel;
+-    return k=="vj_hy41_rows_list_m12" || k.starts_with("vj_hy41_gu_s64_m12_") || k.starts_with("vj_hy41_down_rt_m12_");
++    return dense_native(k) || k=="vj_hy41_rows_list_m12" || k.starts_with("vj_hy41_gu_s64_m12_") || k.starts_with("vj_hy41_down_rt_m12_");
+ }
+-template<class Need> bool spans(const Launch& x,uint32_t m,Need need) {
+-    if (!x.layer || x.layer>=kLayers || x.gy!=1 || m<=4 || m>kDr12MaxRows) return false;
++template<class Need,class Peer> bool spans(const Launch& x,uint32_t m,Need need,unsigned card,Peer peer) {
++    if (!x.kernel || x.layer>=kLayers || x.gy!=1 || m<=4 || m>kDr12MaxRows || card>kCards) return false;
++    if (dense_native(x.kernel)) return dense_spans(x,m,need,card,peer);
++    if (!x.layer) return false;
+     const uint32_t gf=gate_fmt(x.layer),uf=up_fmt(x.layer),df=down_fmt(x.layer);
+     const std::string_view name=x.kernel;
+     if (name=="vj_hy41_rows_list_m12") {
+@@ -85,6 +94,10 @@ template<class Need> bool spans(const Launch& x,uint32_t m,Need need) {
+     return down && name==down && rows_get(x,a) && a.rows==m && down_rt_m12_spans(a,df,kExperts,x.gx,x.block,need);
+ }
+ 
++template<class Need> bool spans(const Launch& x,uint32_t m,Need need) {
++    return spans(x,m,need,kCards,[&](unsigned,uint64_t p,uint64_t n){return need(p,n);});
++}
++
+ using Lists=std::vector<const std::vector<Launch>*>;
+ // Extract from the validated scalar gu64+downsl packets, checking the
+ // producer, weight order and exact per-row address arithmetic before fusion.
+@@ -124,8 +137,13 @@ inline bool experts(const Lists& ls,size_t i,const RowsExperts& e,Launch (&out)[
+ 
+ // Phase stamps take one additional slot per launch and one at the start.
+ // A doorbell does not retire slots. Leave room for the final status copy.
+-constexpr size_t window(bool sampled) { return sampled ? 900 : 1400; }
+-static_assert(2*window(true)+2 < 2048 && window(false)+1 < 2048);
++// The relay-off, unfused-query dense path can exceed the old 1400
++// threshold. Keep even the largest normal pass in one window, leaving
++// the runtime's 64-slot reserve and the closing status copy untouched.
++constexpr size_t window(bool sampled,bool dense=false) {
++    return dense ? (sampled ? 960 : 1920) : (sampled ? 900 : 1400);
++}
++static_assert(2*window(true,true)+2 < 2048-64 && window(false,true)+1 < 2048-64);
+ 
+ // A tile's scalar list has 84 exchanges (even!), so concatenating its tag
+ // range with the next would alias the tail HC boxes. Number in actual issue
+@@ -133,14 +151,13 @@ static_assert(2*window(true)+2 < 2048 && window(false)+1 < 2048);
+ // then one head per tile. The local site-sync counter remains per tile.
+ struct Schedule {
+     std::array<ExchangeOrder,kPool> tags{};
+-    void build(uint32_t first,uint32_t tiles,bool relay=false) {
++    void build(uint32_t first,uint32_t tiles,bool site_major=false) {
+         static_assert(kExchangesPerLayer==2 && kPool==4);
+         if (!tiles || tiles>kPool || !first || first>65535) throw std::invalid_argument("wide schedule");
+         for (unsigned i=0;i<2*kLayers;) {
+-            // Wide relays cut every tile at the same HC site. Reserve all
+-            // scalar tags (split and far still need one per tile), in site
+-            // order so adjacent unfused Engram exchanges alternate banks.
+-            const unsigned end=relay ? i+1 : i ? std::min(i+2,2*kLayers) : 3;
++            // Wide relays OR dense projections cut every tile at the same
++            // HC site. Keep a distinct split/far tag for every tile.
++            const unsigned end=site_major ? i+1 : i ? std::min(i+2,2*kLayers) : 3;
+             for (unsigned d=0;d<tiles;++d) for (unsigned j=i;j<end;++j) {
+                 tags[d][j]=first;
+                 first=tag_after(first,1);
+@@ -156,7 +173,8 @@ struct Workspace {
+     std::array<Tile,kPool> tiles;
+     std::vector<RowLaunch> engram;
+     unsigned used=0;
+-    bool relay=false;
++    bool relay=false,dense=false;
++    unsigned walk=0;
+ };
+ 
+ // Walk the cold packets in final issue order. Retain the tile lists until
+@@ -169,12 +187,16 @@ inline bool assemble(const Lists& ls,const RowsExperts& e,const Workspace& work,
+     unsigned layer=1,relays=0;
+     for (size_t i=0;i<=sites;++i) {
+         const bool tail=i==sites;
+-        if (work.relay && !tail && !std::strcmp((*ls[0])[i].kernel,"vj_hy41_site4_send")) {
+-            // Flush through the last producer on EVERY tile before the
+-            // common exchange. Do not separate Engram sends from receives.
+-            Launch x=(*ls[0])[i];
+-            if (!site_relay_plan(x,ls.size(),relays++&1,kRelayAt)) return fail("wide relay arguments");
+-            SiteKA root; if (!rows_get(x,root)) return false;
++        const bool dense=work.dense && !tail && dense_site((*ls[0])[i]);
++        if (dense || (work.relay && !tail && !std::strcmp((*ls[0])[i].kernel,"vj_hy41_site4_send"))) {
++            // Drain every tile through its last producer, keeping far and
++            // Engram exchanges intact. The common dispatch and each tile's
++            // first subsequent consumer have queue barriers, not host waits.
++            Launch x=(*ls[0])[i]; SiteKA root{};
++            if (dense) {
++                if (!dense_packet(work,i,x)) return fail("wide dense arguments");
++            } else if (!site_relay_plan(x,ls.size(),relays++&1,relay_at(work.dense)) || !rows_get(x,root))
++                return fail("wide relay arguments");
+             for (unsigned tile=0;tile<work.used;++tile) {
+                 const auto& t=work.tiles[tile];
+                 auto& j=at[tile];
+@@ -185,11 +207,13 @@ inline bool assemble(const Lists& ls,const RowsExperts& e,const Workspace& work,
+                     if (!emit(q)) return false;
+                     ++j;
+                 }
+-                if (j==t.q.size()) return fail("missing wide relay");
++                if (j==t.q.size()) return fail("missing wide site");
+                 const auto& q=t.q[j++];
++                if (q.site!=i || q.row!=t.base || q.rows!=t.n || q.x.layer!=x.layer || !q.barrier)
++                    return fail("wide tile boundary");
++                if (dense) continue;
+                 SiteKA a;
+-                if (q.site!=i || q.row!=t.base || q.rows!=t.n || !q.barrier ||
+-                    std::strcmp(q.x.kernel,"vj_hy41_site4_rows64_relay") || !rows_get(q.x,a) ||
++                if (std::strcmp(q.x.kernel,"vj_hy41_site4_rows64_relay") || !rows_get(q.x,a) ||
+                     a.s.M!=t.n || a.s.ex.card!=root.s.ex.card || a.s.ex.status!=root.s.ex.status)
+                     return fail("wide relay tile");
+                 // rows_merge has verified every row inside this tile. Only
+@@ -208,10 +232,16 @@ inline bool assemble(const Lists& ls,const RowsExperts& e,const Workspace& work,
+             auto& next=at[tile];
+             const auto from=next;
+             while (next<t.q.size() && t.q[next].site<i) ++next;
+-            if (from==next) return fail("empty wide segment");
+-            auto first=t.q[from]; first.barrier=true;
+-            if (!emit(first)) return false;
+-            for (auto j=from+1;j<next;++j) if (!emit(t.q[j])) return false;
++            // Dense pick was just emitted once; its tile packets have
++            // already been consumed. Still verify the adjacent MoE sources.
++            if (work.dense && !tail) {
++                if (!next || from!=next) return fail("wide pick boundary");
++            } else {
++                if (from==next) return fail("empty wide segment");
++                auto first=t.q[from]; first.barrier=true;
++                if (!emit(first)) return false;
++                for (auto j=from+1;j<next;++j) if (!emit(t.q[j])) return false;
++            }
+             if (tail) continue;
+             const auto& pick=t.q[next-1];
+             SplitPickRowsKA p;
+@@ -240,13 +270,15 @@ inline bool assemble(const Lists& ls,const RowsExperts& e,const Workspace& work,
+ // requires all peers to have entered it, hence retired E before E+2 writes.
+ inline bool merge(const Lists& ls,const std::vector<uint8_t>& bar,RowsOpts opts,
+                   const std::array<uint32_t,4>& counts,std::vector<RowLaunch>& out,
+-                  Workspace& work,std::string& why,bool relay=false) {
++                  Workspace& work,std::string& why,bool relay=false,bool dense=false) {
+     const auto fail=[&](const char* msg){why=msg;return false;};
+     const uint32_t k=ls.size();
+     if (k<=4 || k>kDr12MaxRows || !opts.independent || opts.striped_raw || !opts.experts || !opts.split)
+         return fail("wide mode");
+     for (auto v:ls) if (!v || v->size()!=bar.size()) return fail("wide scalar list");
+-    work.relay=relay;
++    work.relay=relay; work.dense=dense; work.walk=opts.walk ? opts.walk : 16;
++    if (dense && (!opts.attn || !opts.dense || opts.kgate || !split_walk_rows_ok(work.walk)))
++        return fail("wide dense mode");
+     if (relay) {
+         if (!opts.lines || !opts.relay) return fail("wide relay mode");
+         opts.relay_one=true; // singleton tiles participate in the common relay too
+@@ -300,14 +332,17 @@ class Plan {
+     // scalar lists. Compile the already verified copies to offsets into
+     // this small table. Unsupported scalar forms retain ordinary patch().
+     struct Values {
+-        struct Row { uint32_t pos,stage,near,own,first,n; attn::ScanPart part; } row[kDr12MaxRows];
++        struct Row { uint32_t pos,stage,near,own,first,n,near_n; attn::ScanPart part; } row[kDr12MaxRows];
+         struct Slot { ExchangeKA ex; uint32_t site; } slot[kPool][2*kLayers+1];
++        uint32_t pos[kDr12MaxRows],stage[kDr12MaxRows];
++        uint16_t split[kLayers][kDr12MaxRows];
+     };
+     static_assert(sizeof(Values)<UINT16_MAX);
+     struct Write { uint16_t to,src; uint8_t dst,bytes; };
+     std::vector<Write> writes_;
+     ExchangeKA halves_[2]{};
+-    uint8_t local_[kDr12MaxRows]{},tiles_=0,sites_per_tile_=0;
++    uint8_t local_[kDr12MaxRows]{},tile_[kDr12MaxRows]{},tiles_=0,sites_per_tile_=0;
++    bool dense_=false;
+     bool compile(const Lists& ls,const std::vector<PatchEnt>& schema,const Workspace& work) {
+         struct Field { unsigned ex=0,site=0,kind=UINT32_MAX,off=0; };
+         std::vector<Field> fields(ls[0]->size());
+@@ -336,22 +371,55 @@ class Plan {
+                        e.kind!=kPatchSplitTag) return false; // e.g. attention epochs
+         }
+         if (ex!=2*kLayers || !site || site>2*kLayers+1) return false;
+-        unsigned tile[kDr12MaxRows]{};
++        dense_=work.dense;
+         for (unsigned t=0;t<work.used;++t) {
+             const auto& q=work.tiles[t];
+-            if (q.n<2) return false; // unmerged grids use scalar patch()
+-            for (unsigned j=0;j<q.n;++j) { tile[q.base+j]=t; local_[q.base+j]=j; }
++            if (q.n<2 && !work.dense) return false; // legacy unmerged grids use scalar patch()
++            for (unsigned j=0;j<q.n;++j) { tile_[q.base+j]=t; local_[q.base+j]=j; }
+         }
+         using R=Values::Row; using S=Values::Slot;
+         writes_.reserve(moves_.size());
+         for (auto m:moves_) {
+             const auto f=fields[m.from];
+             const auto row=offsetof(Values,row)+m.row*sizeof(R);
+-            const auto base=offsetof(Values,slot)+tile[m.row]*sizeof(Values::slot[0]);
++            const auto base=offsetof(Values,slot)+tile_[m.row]*sizeof(Values::slot[0]);
+             const auto box=base+f.ex*sizeof(S)+offsetof(S,ex), tag=box+offsetof(ExchangeKA,tag);
+             auto put=[&](size_t src,unsigned dst,unsigned n){writes_.push_back({m.to,uint16_t(src),uint8_t(dst),uint8_t(n)});};
++            // build() checked every scalar move. Coalesce the native
++            // contiguous vectors so hot replay writes each packet once.
++            if (dense_ && f.kind==kPatchSplitTag) {
++                const auto l=(*ls[0])[m.from].layer;
++                if (!l || l>=kLayers || f.ex!=2u*l+1 || m.bytes!=2 || m.src!=f.off) return false;
++                if (!m.row) put(offsetof(Values,split)+l*sizeof(Values::split[0]),m.dst,2*ls.size());
++                continue;
++            }
++            if (dense_ && (f.kind==kPatchPos || f.kind==kPatchFarStage) &&
++                !std::strcmp((*ls[0])[m.from].kernel,"vj_hy41_lin_qk")) {
++                if (m.bytes!=4 || m.src!=offsetof(LinQkKA,pos)) return false;
++                if (!m.row) put(f.kind==kPatchPos ? offsetof(Values,pos) : offsetof(Values,stage),m.dst,4*ls.size());
++                continue;
++            }
+             using Scan=attn::IndexScanKA;
+             if (!m.bytes) {
++                // A singleton's scalar core still has a fixed grid in the
++                // far region. Only n (2045..2048) or first, and pos move.
++                if (work.dense && f.kind!=kPatchFarScan) {
++                    const std::string_view name=(*ls[m.row])[m.from].kernel;
++                    if (name=="vj_hy41_lin_beside" && (f.kind==kPatchFarCore || f.kind==kPatchBeside)) {
++                        const bool sparse=f.kind==kPatchFarCore;
++                        put(row+(sparse ? offsetof(R,near) : offsetof(R,pos)),offsetof(BesideKA,pos),4);
++                        if (sparse) put(row+offsetof(R,near_n),offsetof(BesideKA,n),4);
++                        else put(row+offsetof(R,first),offsetof(BesideKA,first),4);
++                    } else if (name=="vj_hy41_far_merge" && f.kind==kPatchFarMerge) {
++                        put(row+offsetof(R,own),offsetof(attn::IndexMergeKA,own),4);
++                        put(tag,offsetof(attn::IndexMergeKA,tag),4);
++                    } else if (name=="vj_hy41_hc_site" && f.kind==kPatchExchange) put(box,0,sizeof(ExchangeKA));
++                    else if (name=="vj_hy41_site" && f.site && f.kind==UINT32_MAX)
++                        put(base+(f.site-1)*sizeof(S)+offsetof(S,site),offsetof(SiteKA,tag),4);
++                    else if (f.kind==kPatchPos) put(row+offsetof(R,pos),f.off,4);
++                    else return false;
++                    continue;
++                }
+                 // Unfused stripe query: far::move changes exactly six words.
+                 if (f.kind!=kPatchFarScan || (*ls[m.row])[m.from].bytes!=sizeof(Scan)) return false;
+                 static_assert(offsetof(Scan,t1)==offsetof(Scan,t0)+8 && offsetof(attn::ScanPart,t1)==8);
+@@ -396,8 +464,13 @@ public:
+         Values values;
+         for (unsigned m=0;m<rows_;++m) {
+             const auto p=positions[m];
+-            values.row[m]={p,far::stage_pos(p,local_[m]),far::near_pos(p),p/kPool,p+1-kWindow,kWindow,
++            values.row[m]={p,far::stage_pos(p,local_[m]),far::near_pos(p),p/kPool,p+1-kWindow,kWindow,far::near_pos(p)+1,
+                            attn::scan_part(p/kPool,halves_[0].card)};
++            if (dense_) {
++                values.pos[m]=p; values.stage[m]=values.row[m].stage;
++                const auto& tags=schedule.tags[tile_[m]];
++                for (unsigned l=1;l<kLayers;++l) values.split[l][m]=uint16_t(tags[2*l+1]);
++            }
+         }
+         for (unsigned t=0;t<tiles_;++t) for (unsigned i=0;i<=2*kLayers;++i) {
+             auto& s=values.slot[t][i]; const auto tag=schedule.tags[t][i];
+@@ -484,6 +557,13 @@ public:
+                 for (unsigned p=0,j=0;p<kCards;++p) if (p!=e.card)
+                     copy(offsetof(RowsQ8sSendKA,tx)+8*j++,offsetof(ExchangeKA,tx)+8*p,8,0,2);
+                 copy(offsetof(RowsQ8sSendKA,tag),offsetof(ExchangeKA,tag),4,0,2);
++            } else if (name=="vj_hy41_rmq_m12") {
++                positions(offsetof(RmqM12KA,pos),offsetof(LinQkKA,pos));
++            } else if (name=="vj_hy41_split_first2_walk4_m12" || name=="vj_hy41_split_pick2_m12") {
++                const bool pick=name=="vj_hy41_split_pick2_m12";
++                const auto dst=pick ? offsetof(SplitPickM12KA,tag) : offsetof(SplitFirstM12KA,tag);
++                const auto src=pick ? offsetof(SplitPickKA,tag) : offsetof(SplitFirstKA,tag);
++                for (unsigned r=0;r<q.rows;++r) copy(dst+2*r,src,2,r);
+             } else if (name=="vj_hy41_split_pick2_rows") {
+                 copy(offsetof(SplitPickKA,tag),offsetof(SplitPickKA,tag),4);
+                 for (unsigned r=0;r<q.rows;++r) copy(offsetof(SplitPickRowsKA,tag)+2*r,offsetof(SplitPickKA,tag),2,r);
+diff --git a/tests/test_hy41_wide_step.cpp b/tests/test_hy41_wide_step.cpp
+index f05946d..4edf18a 100644
+--- a/tests/test_hy41_wide_step.cpp
++++ b/tests/test_hy41_wide_step.cpp
+@@ -197,9 +197,9 @@ static void draft_test() {
+ // Independent oracle: count actual exchanges in issue order, not layer
+ // order. Check every tx/rx against the sending rank's exact row and bank.
+ static void mailboxes(const std::vector<RowLaunch>& out,unsigned c,const uint64_t* peer,
+-                      unsigned depths,unsigned first,const std::array<unsigned,12>& bases,bool relay) {
++                      unsigned depths,unsigned first,const std::array<unsigned,12>& bases,bool relay,bool dense) {
+     constexpr uint64_t cell_row=kCells*sizeof(Cell),half=kRows*cell_row;
+-    constexpr auto far_at=wide::align(kRowsInboxBytes,4096);
++    const auto far_at=wide::align(dense ? kSplitM12InboxBytes : kRowsInboxBytes,4096);
+     unsigned sites=0,splits=0,scans=0,send=0,split=0,scan=0;
+     auto other=[&](unsigned j){return j+(j>=c);};
+     // Record HC tags in actual issue order by tile. Far and split use
+@@ -257,6 +257,26 @@ static void mailboxes(const std::vector<RowLaunch>& out,unsigned c,const uint64_
+             const bool lines=n.starts_with("vj_hy41_site4_rows64") || n=="vj_hy41_site_engram_rows_x";
+             assert((lines ? kSiteRowsLineAt : 0)+q.rows*cell_row<=half);
+             first=tag_after(first,1); ++sites;
++        } else if (n=="vj_hy41_split_first2_walk4_m12") {
++            SplitFirstM12KA a;
++            assert(dense && !split && q.barrier && !q.row && rows_get(x,a) && a.rows==q.rows);
++            assert(x.layer==splits+1 && a.tx_step==kSplitRowArea);
++            for (unsigned r=0;r<q.rows;++r) {
++                assert(a.tag[r]==issue[bases[r]].at(2*x.layer+1));
++                for (unsigned j=0;j<2;++j)
++                    assert(a.tx[j]+r*a.tx_step==peer[other(j)]+split_r_box(splits+1,c)+r*kSplitRowArea);
++            }
++            split=x.layer;
++        } else if (n=="vj_hy41_split_pick2_m12") {
++            SplitPickM12KA a;
++            assert(dense && split==x.layer && q.barrier && !q.row && rows_get(x,a) && a.rows==q.rows);
++            assert(a.rx_step==kSplitRowArea);
++            for (unsigned r=0;r<q.rows;++r) {
++                assert(a.tag[r]==issue[bases[r]].at(2*x.layer+1));
++                for (unsigned j=0;j<2;++j)
++                    assert(a.a.rx[j]+r*a.rx_step==peer[c]+split_r_box(splits+1,other(j))+r*kSplitRowArea);
++            }
++            ++splits; split=0;
+         } else if (n.starts_with("vj_hy41_split_first2")) {
+             assert(!split && q.barrier);
+             for (unsigned r=0;r<q.rows;++r) {
+@@ -302,7 +322,7 @@ static void mailboxes(const std::vector<RowLaunch>& out,unsigned c,const uint64_
+         }
+     }
+     assert(relays==(relay?79u:0u));
+-    assert(!scan && !split && !send && sites==depths*84 && splits==depths*41 && scans==depths*kSparseLayers);
++    assert(!scan && !split && !send && sites==depths*84 && splits==(dense?1:depths)*41 && scans==depths*kSparseLayers);
+ }
+ 
+ // Same row/site boundary on all ranks, even if grid sizes differ. A cut
+@@ -315,13 +335,13 @@ struct Alternation {
+     std::array<uint64_t,5> keys{};
+ };
+ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned direct_mask=0,bool fused=true,
+-                           bool relay=false,Alternation* alt=nullptr) {
++                           bool relay=false,Alternation* alt=nullptr,bool dense=false) {
+     const uint32_t k=counts[0]+counts[1]+counts[2]+counts[3], cap=k<=8 ? 8 : 12;
+     constexpr uint32_t context=298112;
+     Switches on{};
+     assert(parse_switches("ffn+dense+slice+site4+early+screen+q8attn+engram+grids+q8s+units+iq2+beside+lin+split_r2+gu64+downsl+engram3",on));
+     assert(wide::delta(cap,c,on)==(cap==8 ? 29902080+1711616 : 59804160+4206336));
+-    SynthGuard guard;
++    SynthGuard guard(dense);
+     uint64_t cursor=1ull<<35;
+     const auto get=[&](const char*,uint64_t bytes){
+         const auto v=cursor; cursor+=wide::align(bytes)+256; guard.add(c,v,bytes); return v;
+@@ -332,7 +352,8 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         catch (...) {std::cerr<<"guard failed: "<<x.kernel<<" layer "<<x.layer<<" rank "<<c<<'\n';throw;}
+     };
+     uint64_t peers[kCards];
+-    constexpr auto far_at=wide::align(kRowsInboxBytes,4096);
++    const auto far_at=wide::align(dense ? kSplitM12InboxBytes : kRowsInboxBytes,4096);
++    assert(far_at==(dense ? 4378624u : 3911680u));
+     for (unsigned p=0;p<kCards;++p) {
+         peers[p]=uint64_t(p+1)<<30; guard.add(p,peers[p],far_at+far::kInboxBytes+(relay?kRelayBytes:0),true);
+     }
+@@ -376,6 +397,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+     opts.e=wide::scratch(cap).allocate(get,b0.status); opts.engram3=&en;
+     opts.independent=opts.dense=opts.experts=opts.split=opts.attn=opts.share=opts.few=opts.onelist=true;
+     opts.relay=opts.rmc=opts.pair=opts.once=opts.rmq=opts.trips=opts.in16=true; opts.walk=16;
++    if (dense && direct_mask==5) opts.walk=8;
+     opts.closed=get("closed",64);
+     opts.touch=opts.relay_one=direct_mask==5; // mixed short/long slots and aged singleton relay
+     NativeState layout(context,far::kFar5);
+@@ -389,7 +411,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+     std::array<unsigned,12> active{},bases{},positions{},depth{};
+     std::array<std::vector<PatchEnt>,12> patches;
+     uint32_t tag=65490,site=65500;
+-    wide::Schedule schedule; schedule.build(tag,depths,relay);
++    wide::Schedule schedule; schedule.build(tag,depths,relay || dense);
+     for (unsigned d=0;d<4;++d) {
+         uint32_t end=tag,next=site;
+         for (unsigned j=0;j<counts[d];++j) {
+@@ -412,7 +434,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+             assert(split_r_step_patch(v,b,peers,c,kLayers,1,0,true,false,0,k>4?d:0,k>4?depths:1));
+             for (auto& p:v) if (!std::strcmp(p.x.kernel,"vj_hy41_site4")) assert(site_send_plan(p.x,false));
+             assert(card_inputs_patch(v,b.inputs,loc.inputs,offsetof(StepInputs,engram)));
+-            assert(far::patch(v,w,b,f,c,pos,k>4?j:0,kLayers,fused,k>4?d:0,k>4?depths:1,relay).empty());
++            assert(far::patch(v,w,b,f,c,pos,k>4?j:0,kLayers,fused,k>4?d:0,k>4?depths:1,relay || dense).empty());
+             auto& list=lists[m]; ls.push_back(&list);
+             for (const auto& p:v) {if (!m) bar.push_back(p.barrier); list.push_back(p.x);}
+             assert(rows_own_thresholds(list,thr+m*thr_bytes)==2);
+@@ -440,13 +462,16 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         std::cout<<"PASS rank="<<c<<" k=4 legacy 2+1+1 fallback\n";
+         return {};
+     }
+-    if (!wide::merge(ls,bar,opts,counts,out,work,why,relay)) throw std::runtime_error(why);
++    if (!wide::merge(ls,bar,opts,counts,out,work,why,relay,dense)) throw std::runtime_error(why);
+     const auto singles=std::count(counts.begin(),counts.end(),1u);
+     // One 507-packet non-expert body per tile; singletons keep the four
+     // unfused Engram sites. Unfused index W + query cost 2*n instead of 1.
+     const auto expected=123+507*depths+8*singles-(relay ? 79*(depths-1) : 0)+(fused ? 0 : kSparseLayers*(2*k-depths));
+-    assert(out.size()==size_t(expected) && out.size()<4096 && tag==tag_after(65490,84*depths));
+-    mailboxes(out,c,peers,depths,65490,bases,relay);
++    const auto saved_packets=dense ? (4*kLayers+1+3*(kLayers-1))*(depths-1) : 0;
++    assert(out.size()==size_t(expected-saved_packets) && out.size()<4096 && tag==tag_after(65490,84*depths));
++    if (dense && relay) assert(out.size()<=wide::window(false));
++    if (dense) assert(out.size()<=wide::window(false,true));
++    mailboxes(out,c,peers,depths,65490,bases,relay,dense);
+     if (relay) {
+         const auto& x=std::find_if(out.begin(),out.end(),[](auto& q){
+             return !std::strcmp(q.x.kernel,"vj_hy41_site4_rows64_relay_m12");
+@@ -468,9 +493,10 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         unsigned fences=0,slots=sample;
+         for (size_t i=0;i<out.size();++i) {
+             slots+=1+sample; assert(slots+1<2048);
+-            if (i+1<out.size() && (i+1)%wide::window(sample)==0) { slots=0; ++fences; }
++            if (i+1<out.size() && (i+1)%wide::window(sample,dense)==0) { slots=0; ++fences; }
+         }
+-        assert(fences<=2 && (sample || fences==(out.size()-1)/wide::window(false)));
++        assert(fences<=2 && (sample || fences==(out.size()-1)/wide::window(false,dense)));
++        if (dense && !sample) assert(!fences);
+     }
+     SlotListCache cache(true);
+     const auto layout_key=[&] {
+@@ -486,19 +512,25 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+     // Multi-row sparse sites must retire the writers before consuming a
+     // just-closed pool. Track actual issue order, not scalar site numbers.
+     unsigned phase=0;
++    std::array<unsigned,8> dense_counts{};
++    std::array<unsigned,kLayers> cores{};
+     for (auto& q:out) {
+         const auto& x=q.x;
+         if (!q.row && !std::strcmp(x.what,"engram rows")) ++engram;
+-        if (split_first_is_walk(x) || !std::strcmp(x.kernel,"vj_hy41_split_first2_rows") || !std::strcmp(x.kernel,"vj_hy41_split_pick2_rows"))
++        if (!dense && (split_first_is_walk(x) || !std::strcmp(x.kernel,"vj_hy41_split_first2_rows") || !std::strcmp(x.kernel,"vj_hy41_split_pick2_rows")))
+             assert(rows_split_spans(x,c,need,[&](unsigned j,uint64_t va,uint64_t n){guard.span(j+(j>=c),va,n);return true;}));
+         if (!std::strcmp(x.kernel,"vj_hy41_split_pick2_rows")) {
+             SplitPickRowsKA p; assert(rows_get(x,p)); assert(tags.insert(p.tag[0]).second); picks+=p.rows;
+         }
+         const std::string_view name=x.kernel;
+         const auto start=positions[q.row];
++        if (dense && (name.starts_with("vj_hy41_rmc_win_k") || name.starts_with("vj_hy41_rmpi_sp_k") || is_lin_core(x.kernel))) {
++            assert(q.barrier && dense_counts[1]==x.layer+1u && dense_counts[2]==x.layer);
++            cores.at(x.layer)+=q.rows;
++        }
+         if (counts[depth[q.row]]>1 && x.layer<kLayers && is_sparse(x.layer)) {
+             if (name.starts_with("vj_hy41_rmq_k")) { assert(!phase); phase=1; }
+-            if (name=="vj_hy41_far_store") { assert(phase==1); phase=2; }
++            if (name=="vj_hy41_far_store") { assert(phase==(dense ? 0u : 1u)); phase=2; }
+             if (name=="vj_hy41_far_pack") { assert(phase==2 && q.barrier); phase=3; }
+             if (name=="vj_hy41_far_query" || name=="vj_hy41_stripe_query") { assert(phase==3 || phase==4); phase=4; }
+             if (name=="vj_hy41_far_direct" || name=="vj_hy41_stripe_scan_indep") { assert(phase==4 && q.barrier); phase=5; }
+@@ -566,11 +598,62 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+             else assert(a.a.pos==start);
+         }
+         if (wide::native(x)) {
+-            guard.dispatch(c,x,k);
+-            assert(q.barrier && q.rows==k && wide::spans(x,k,need));
++            try {guard.dispatch(c,x,k);} catch (...) {
++                std::cerr<<"native guard failed: "<<name<<" layer "<<x.layer<<" rank "<<c<<'\n'; throw;
++            }
++            assert(q.barrier && q.rows==k && wide::spans(x,k,need,c,[&](unsigned p,uint64_t va,uint64_t bytes){
++                assert(p!=c);guard.span(p,va,bytes);return true;
++            }));
+             Launch bad=x; ++bad.gx; assert(!wide::spans(bad,k,need));
+             bad=x; --bad.bytes; assert(!wide::spans(bad,k,need));
+             assert(!wide::spans(x,k-1,need));
++            if (wide::dense_native(name)) {
++                assert(dense && !q.row);
++                auto it=std::find(std::begin(wide::dense_kernels),std::end(wide::dense_kernels),name);
++                const bool first=++dense_counts.at(it-std::begin(wide::dense_kernels))==1;
++                if (name=="vj_hy41_rmq_m12") {
++                    RmqM12KA a; assert(rows_get(x,a) && dense_counts[0]==x.layer+1u);
++                    for (unsigned j=0;j<k;++j) {
++                        auto one=rmq_m12_row(a,j);
++                        assert(!std::memcmp(&one,lists[j][q.site].ka,sizeof one));
++                        assert(a.pos[j]==(is_sparse(x.layer) ? far::stage_pos(positions[j],j-bases[j]) : positions[j]));
++                    }
++                }
++                if (name=="vj_hy41_rmi_val_m12") assert(cores.at(x.layer)==k);
++                if (name=="vj_hy41_split_first2_walk4_m12") {
++                    SplitFirstM12KA a; assert(rows_get(x,a) && a.s[0].q==opts.walk);
++                }
++                if (name=="vj_hy41_split_pick2_m12") {
++                    SplitPickM12KA a; assert(rows_get(x,a));
++                    for (unsigned j=0;j<k;++j) if (bases[j]==j) assert(tags.insert(a.tag[j]).second);
++                    picks+=k;
++                }
++                if (name=="vj_hy41_rows_lane8_m12") assert(moe==3u*x.layer);
++                if (!first) continue;
++                const auto reject=[&](const auto& args) {
++                    auto invalid=x;
++                    std::memcpy(invalid.ka,&args,sizeof args);
++                    try {guard.dispatch(c,invalid,k); assert(false);} catch (const std::runtime_error&) {}
++                };
++                if (name=="vj_hy41_rmq_m12") {
++                    RmqM12KA a; assert(rows_get(x,a));
++                    a.cache[k-1]=a.cache[0]; a.pos[k-1]=a.pos[0]; reject(a);
++                } else if (name=="vj_hy41_split_first2_walk4_m12") {
++                    SplitFirstM12KA a; assert(rows_get(x,a));
++                    a.tx[1]-=kCards*kSplitRBox; reject(a); // valid VA, wrong bank
++                } else if (name=="vj_hy41_split_pick2_m12") {
++                    SplitPickM12KA a; assert(rows_get(x,a));
++                    a.tag[k-1]=0; reject(a);
++                }
++                bad=x;
++                size_t at=0;
++                if (name=="vj_hy41_rmq_m12") at=offsetof(RmqM12KA,cache)+8*(k-1);
++                if (name=="vj_hy41_split_first2_walk4_m12") at=offsetof(SplitFirstM12KA,tx)+8;
++                if (name=="vj_hy41_split_pick2_m12") at=offsetof(SplitPickKA,rx)+8;
++                std::memset(bad.ka+at,0xff,8);
++                try {guard.dispatch(c,bad,k); assert(false);} catch (const std::runtime_error&) {}
++                continue;
++            }
+             if (moe%3==0) {
+                 RowsList12KA a; assert(rows_get(x,a) && a.ids==b0.ids && picks==k); picks=0;
+             } else if (moe%3==1) {
+@@ -596,7 +679,8 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         else assert(rows_spans(x,need));
+     }
+     assert(!phase && moe==123 && engram==4 && stores==kSparseLayers*k && packs==stores && queries==stores);
+-    assert(qks==(depths-singles)*kLayers && sparse==(depths-singles)*kSparseLayers && windows==(depths-singles)*kWindowLayers);
++    if (dense) assert((dense_counts==std::array<unsigned,8>{42,42,42,30,13,41,41,41}));
++    assert(qks==(dense ? 0 : (depths-singles)*kLayers) && sparse==(depths-singles)*kSparseLayers && windows==(depths-singles)*kWindowLayers);
+     };
+     using Clock=std::chrono::steady_clock;
+     try {
+@@ -633,7 +717,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+     const auto initial=positions;
+     const auto replay=[&](unsigned it,unsigned absolute=0) {
+         const unsigned begin=it%2 ? 65535 : 2;
+-        schedule.build(begin,depths,relay);
++        schedule.build(begin,depths,relay || dense);
+         uint32_t next=65530,base=next;
+         for (unsigned m=0;m<k;++m) {
+             if (m && depth[m]!=depth[m-1]) base=next;
+@@ -647,7 +731,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         if (key!=next_key) {
+             assert(!plan.patch(next_key,ls,out) && !cache.wide_seen(c,1,next_key));
+             key=next_key;
+-            assert(wide::merge(ls,bar,opts,counts,out,work,why,relay));
++            assert(wide::merge(ls,bar,opts,counts,out,work,why,relay,dense));
+             wide::check_layout(cache,c,1,key,false,validate);
+             assert(plan.build(key,ls,patches[0],out,opts.e,work));
+         }
+@@ -658,7 +742,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         auto hot=out;
+         const auto old_key=key;
+         replay(it,absolute);
+-        if (!singles && old_key==key) {
++        if ((dense || !singles) && old_key==key) {
+             uint32_t next=65530;
+             assert(plan.replay(key,positions,schedule,next,hot));
+             uint32_t expected_end=65530;
+@@ -667,9 +751,9 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+             assert(next==expected_end);
+             for (size_t j=0;j<hot.size();++j) assert(RowsPlan::same(hot[j],out[j]));
+         }
+-        assert(wide::merge(ls,bar,opts,counts,rebuilt,work,why,relay) && out.size()==rebuilt.size());
++        assert(wide::merge(ls,bar,opts,counts,rebuilt,work,why,relay,dense) && out.size()==rebuilt.size());
+         for (size_t i=0;i<out.size();++i) assert(RowsPlan::same(out[i],rebuilt[i]));
+-        mailboxes(out,c,peers,depths,it%2 ? 65535 : 2,bases,relay);
++        mailboxes(out,c,peers,depths,it%2 ? 65535 : 2,bases,relay,dense);
+         validate();
+     };
+     if (alt) {
+@@ -700,7 +784,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         std::sort(times.begin(),times.end());
+         std::cout<<"CPU patch rank="<<c<<" k="<<k<<" tiles="<<depths<<" mask="<<direct<<" fused="<<fused<<" median_us="<<times[50]<<" p95_us="<<times[95]<<'\n';
+     }
+-    std::cout<<"PASS rank="<<c<<" k="<<k<<" shape="<<counts[0]<<counts[1]<<counts[2]<<counts[3]<<" mask="<<direct<<" fused="<<fused<<" packets="<<out.size()<<" fences="<<(out.size()-1)/wide::window(false)<<" sampled="<<(out.size()-1)/wide::window(true)<<" M12=123\n";
++    std::cout<<"PASS rank="<<c<<" k="<<k<<" shape="<<counts[0]<<counts[1]<<counts[2]<<counts[3]<<" mask="<<direct<<" fused="<<fused<<" relay="<<relay<<" dense="<<dense<<" before="<<expected<<" packets="<<out.size()<<" fences="<<(out.size()-1)/wide::window(false,dense)<<" sampled="<<(out.size()-1)/wide::window(true,dense)<<" M12="<<(dense?415:123)<<'\n';
+     if (direct_mask==15 && !singles && counts[0]==counts[1]) {
+         for (unsigned p=36864;p<=36872;++p) {
+             if (p+counts[0]-1>=36868) direct=0;
+@@ -726,11 +810,24 @@ int main() {
+     }
+     const auto mixed=test_card(0,{2,3,1,3},5);
+     for (unsigned c=1;c<kCards;++c) assert(mixed==test_card(c,{2,3,1,3},5));
+-    for (bool relay:{false,true}) {
++    unsetenv("VJ_HY41_WIDE_DENSE"); assert(!wide::dense_enabled(true));
++    setenv("VJ_HY41_WIDE_DENSE","0",1); assert(!wide::dense_enabled(true));
++    setenv("VJ_HY41_WIDE_DENSE","1",1); setenv("VJ_HY41_WIDE_RELAY","1",1);
++    assert(wide::dense_enabled(true) && !wide::dense_enabled(false));
++    const std::array<std::array<unsigned,4>,5> shapes{{{4,4},{4,3},{4,4,4},{4,3,4},{3,3,3,3}}};
++    for (auto shape:shapes) for (bool dense:{false,true}) {
++        const auto order=test_card(0,shape,15,true,true,nullptr,dense);
++        for (unsigned c=1;c<kCards;++c) assert(order==test_card(c,shape,15,true,true,nullptr,dense));
++    }
++    for (bool relay:{false,true}) for (bool dense:{false,true}) {
++        if (dense) for (auto shape:std::array<std::array<unsigned,4>,5>{{{1,4},{4,4,4},{2,3,1,3},{2,1,1,1},{3,3,3,3}}}) {
++            const auto order=test_card(0,shape,5,false,relay,nullptr,true);
++            for (unsigned c=1;c<kCards;++c) assert(order==test_card(c,shape,5,false,relay,nullptr,true));
++        }
+         std::array<Alternation,kCards> ranks;
+         for (unsigned round=0;round<2;++round) {
+-            for (auto shape:std::array<std::array<unsigned,4>,5>{{{4,4},{4,3},{3,4},{4,4,4},{4,4,3}}})
+-                for (unsigned c=0;c<kCards;++c) test_card(c,shape,15,true,relay,&ranks[c]);
++            for (auto shape:shapes)
++                for (unsigned c=0;c<kCards;++c) test_card(c,shape,15,true,relay,&ranks[c],dense);
+             for (auto& a:ranks) { a.cache.park(a.packets); a.packets.clear(); }
+         }
+         for (auto& a:ranks) assert(a.hits==5 && a.misses==5);
+@@ -739,7 +836,7 @@ int main() {
+         for (unsigned m=0;m<pos.size();++m) pos[m]=4096+m;
+         for (unsigned i=0;i<times.size();++i) {
+             const auto start=std::chrono::steady_clock::now();
+-            wide::Schedule sch; sch.build(i+1,i%5<3 ? 2 : 3,relay);
++            wide::Schedule sch; sch.build(i+1,2+(i%5)/2,relay || dense);
+             for (auto& a:ranks) {
+                 const auto key=a.keys[i%5];
+                 uint32_t site=42+i;
+@@ -748,10 +845,10 @@ int main() {
+             times[i]=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
+         }
+         std::sort(times.begin(),times.end());
+-        std::cout<<"PASS alternating relay="<<relay<<" 1515/1515 warm hits; 3-rank schedule+select+replay median_us="<<times[252]<<" p95_us="<<times[479]<<'\n';
++        std::cout<<"PASS alternating relay="<<relay<<" dense="<<dense<<" 1515/1515 warm hits; 3-rank schedule+select+replay median_us="<<times[252]<<" p95_us="<<times[479]<<'\n';
+         for (auto& a:ranks) {
+             const auto key=a.keys[0];
+-            wide::Schedule sch; sch.build(65535,2,relay); uint32_t site=0;
++            wide::Schedule sch; sch.build(65535,2,relay || dense); uint32_t site=0;
+             assert(!a.cache.select(2,key,a.packets).replay(key,pos,sch,site,a.packets));
+             assert(a.cache.select(1,key,a.packets).replay(key,pos,sch,site,a.packets));
+             for (unsigned j=1;j<=16;++j) a.cache.select(1,j,a.packets);
+diff --git a/tools/hy41_engine.cpp b/tools/hy41_engine.cpp
+index 12c72c1..c05265f 100644
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -339,6 +339,14 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     const bool plain_multi = slot_owner && !stripe_store;
+     const char* relay_env=std::getenv("VJ_HY41_WIDE_RELAY");
+     const bool wide_relay=wide_spec && relay_env && !std::strcmp(relay_env,"1");
++    const bool wide_dense=wide::dense_enabled(wide_spec);
++    const uint64_t dense_bytes=wide_dense ? wide::kDenseBytes : 0;
++    // The calibrated decode total includes a scalar trace / @mri dump.
++    // Private slots forbid both. Reclaim it only for dense mode, where
++    // rounding down the local slab otherwise costs a full 2 MiB. PH1 uses
++    // its own stamps, and committed traces read the slot buffers directly.
++    constexpr uint64_t kDumpBytes=32ull<<20;
++    const uint64_t dump_bytes=wide_dense ? 0 : kDumpBytes;
+     const uint64_t relay_bytes=wide_relay ? kRelayBytes : 0;
+     const bool plain4 = plain_multi;  // instrumentation in native_serve.inc
+     const bool no_draft = plain_multi && (raw_width == 4 || cli_no_draft);
+@@ -370,6 +378,8 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     const char* fq = std::getenv("VJ_HY41_FAR_QUERY");
+     const bool fused_query = fq && !std::strcmp(fq, "1");
+     const bool far_ctx = context > kTopPositions && fused && on.lin && on.beside && on.q8s;      // positions from 2048 on: packed cache on every card (core/hy41_far.hpp)
++    if (wide_dense && (!far_ctx || !arms[0].many || !arms[0].attn || arms[0].early_win || arms[0].early_spr))
++        die("wide dense requires private far slots with @many and @attn, without early gate tiles");
+     if (wide_relay && (!plain_multi || !far_ctx || !arms[0].relay || !arms[0].lines))
+         die("wide relay requires private far slots with @lines and @relay");
+     if (far_ctx && std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return !a.k || !a.on.lin || !a.on.beside || !a.on.q8s; })) die("a context over 2048 needs @k, lin, beside and q8s in every arm");
+@@ -492,9 +502,10 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+             prompt_weight_bytes[c] = bytes[c];
+             room.add(c, "weights", bytes[c]);
+             room.add(c, no_draft ? "target only" : "decode engine and draft model",
+-                     kRoomDecode[set][c] - (no_draft ? omitted[c] : 0));
++                     kRoomDecode[set][c] - (no_draft ? omitted[c] : 0) - (kDumpBytes-dump_bytes));
+             if (wide_rows) room.add(c,"wide transient rows and experts",wide::delta(row_sets,c,on));
+             if (wide_relay) room.add(c,"wide relay inbox",relay_bytes);
++            if (wide_dense) room.add(c,"wide split inbox",dense_bytes);
+         }
+         if (far_ctx) {      // what a longer context takes behind the weights, beyond the counted 2048: the same allocations against a counter
+             uint64_t n = 0; const Alloc count = [&](const char*, uint64_t bytes) { n += (bytes + 255u) & ~255ull; return uint64_t(1) << 40; };
+@@ -510,7 +521,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     // Same 2 MiB alignment as Device::prepare_compute. Reject the complete
+     // loader, decode, prefill and private KV plan before KFD setup.
+     uint64_t raw_capacity = 0;
+-    const uint64_t public_bytes = stripe_store ? Stripes::peer_bytes : relay_bytes;
++    const uint64_t public_bytes = stripe_store ? Stripes::peer_bytes : relay_bytes+dense_bytes;
+     const auto raw_taken = [&](uint32_t c) {
+         return prompt_room->sum(c) + 526080ull;
+     };
+@@ -538,6 +549,9 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+                     (unsigned long long)raw_capacity, (unsigned long long)kRoomReserve, (unsigned long long)headroom);
+         std::fflush(stdout);
+     }
++    // Match the rounded preflight capacity: the public inbox is a separate
++    // allocation, not part of prepare_compute's 2 MiB-aligned local slab.
++    if (wide_dense) arena=double(raw_capacity-public_bytes)/double(kGiB);
+     kfd::Device dev;
+     std::string err;
+     std::vector<kfd::DeviceInfo> stripe_devices;
+@@ -605,6 +619,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+             require("vj_hy41_split_pick2_rows");
+             require("vj_hy41_rows_list_m12");
+             if (wide_relay) require("vj_hy41_site4_rows64_relay_m12");
++            if (wide_dense) for (auto name:wide::dense_kernels) require(name);
+             for (uint32_t l=1;l<kLayers;++l) {
+                 require(gu_s64_m12_kernel(gate_fmt(l),up_fmt(l)));
+                 require(down_rt_m12_kernel(down_fmt(l)));
+@@ -623,7 +638,9 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     struct Result { float v; uint32_t id, status; };
+     const auto result = [&](uint32_t c) { return reinterpret_cast<volatile Result*>(static_cast<uint8_t*>(result_host.host_ptr) + c * 64u); };
+     const uint64_t inbox_base = striped_ctx ? stripe::kBytes : kInboxBytes;
+-    const uint64_t near_inbox = row_sets > 1u ? kRowsInboxBytes : any_split ? kSplitAllBytes : inbox_base + 4096u, far_inbox = far_ctx ? (near_inbox + 4095u) & ~4095ull : near_inbox;
++    const uint64_t split_inbox = wide_dense ? kSplitM12InboxBytes : row_sets > 1u ? kRowsInboxBytes : kSplitAllBytes;
++    const uint64_t near_inbox = row_sets > 1u || any_split ? split_inbox : inbox_base + 4096u;
++    const uint64_t far_inbox = far_ctx ? wide::align(near_inbox,4096) : near_inbox;
+     for (uint32_t c = 0; c < kCards; ++c)
+         if (!dev.alloc_vram(c, far_inbox + (far_ctx ? far::kInboxBytes : 0u) + relay_bytes, KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT | KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED, inbox[c], true)) die("inbox");
+     std::vector<kfd::KfdBuffer> draft_box(kCards);
+@@ -713,7 +730,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     UploadGuard copies(kCards);
+ #endif
+                                                                 // every copy between host and card against the buffer it is meant for (lane core, after acc1)
+-    SynthGuard guard;                                           // every address of every launch of a fused list against the allocations of its card, before the launch
++    SynthGuard guard(wide_dense);                               // every address of every launch of a fused list against the allocations of its card, before the launch
+     const auto known = [&](uint32_t c, uint64_t va, uint64_t n, const char* what, bool weight, bool box = false) { copies.add(c, va, n, what, weight); bounds[c].add(va, n, what, weight); guard.add(c, va, n, box);
+ #ifdef HY41_WITH_PROMPT
+         if (weight) prompt_weights[c].push_back({va, n});
+@@ -841,7 +858,6 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     uint64_t rows_closed[kCards]{};
+     std::vector<RowSet> row_set[kCards];                         // [card][row]
+     std::vector<uint64_t> dump_va(kCards), stamps(kCards), split_log(kCards), split_r_log(kCards);
+-    constexpr uint64_t kDumpBytes = 32u << 20;
+     uint64_t peers[kCards];
+     for (uint32_t c = 0; c < kCards; ++c) {
+         known(c, input_host.va, input_host.size, "inputs", false);
+@@ -874,7 +890,8 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+         if (any_card) card_inputs[c] = get("inputs on the card", sizeof(StepInputs));
+         if (any_sitelog) site_log[c] = get("site times", kSiteLogBytes);
+         if (any_join) site_counters[c] = get("site counters", kOutSiteCounterBytes);
+-        dump_va[c] = get_one("dump", kDumpBytes), stamps[c] = get_one("stamps", 4096 * 8);
++        if (dump_bytes) dump_va[c] = get_one("dump", dump_bytes);
++        stamps[c] = get_one("stamps", 4096 * 8);
+         if (any_log) split_log[c] = get("split times", kSplitLogBytes), split_r_log[c] = get("split_r times", kSplitRLogBytes);
+         if (striped_ctx) copies.add(c, inbox[c].va, inbox[c].size, "inbox", false), bounds[c].add(inbox[c].va, inbox[c].size, "inbox", false); else known(c, inbox[c].va, inbox[c].size, "inbox", false, true);
+         peers[c] = b[c].inbox = inbox[c].va, b[c].status = inbox[c].va + inbox_base;
+@@ -1219,7 +1236,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     } else if (order_held != full) { order_held = full; if (full) weight_order.loaded(Order::decode); }      // an arm with experts in another order: this engine reads them again itself and cannot switch
+ #endif
+     if (A.on.split_q || A.on.split_r) for (uint32_t c = 0; c < kCards; ++c) {     // tags come round after about 780 steps: no cell of an earlier entry may be left
+-        const CopyKA k{inbox[c].va + kSplitAt, 0, uint32_t(((row_sets > 1u ? kRowsInboxBytes : kSplitAllBytes) - kSplitAt) / 4u)};
++        const CopyKA k{inbox[c].va + kSplitAt, 0, uint32_t((split_inbox - kSplitAt) / 4u)};
+         guard.dispatch(c, "vj_hy41_copy", uint32_t((k.words + 255u) / 256u), 1, 256, &k, sizeof k);
+         fill0(c, k.dst, k.words * 4u);
+         finish(c);
+@@ -1378,7 +1395,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+             const bool independent = raw_batch && depths == 1;
+             if (independent) slots::separate_inbox(fb, m - tile_base);
+             const uint32_t local = independent ? 0u : m - tile_base;
+-            if (const std::string e = far::patch(plist, w[c], bs, fb, c, true_pos, local, layers, fused_query, depth, depths, wide_relay && depths>1); !e.empty()) die("position " + std::to_string(true_pos) + ", card " + std::to_string(c) + ": " + e);
++            if (const std::string e = far::patch(plist, w[c], bs, fb, c, true_pos, local, layers, fused_query, depth, depths, (wide_relay || wide_dense) && depths>1); !e.empty()) die("position " + std::to_string(true_pos) + ", card " + std::to_string(c) + ": " + e);
+         }
+     };
+     const auto check_list = [&](uint32_t c, uint32_t pos, const std::vector<Launch>& list, const std::vector<uint8_t>& barrier) {
+@@ -1589,7 +1606,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+             uint32_t ns = 0;
+             const auto keep = [&](const char* name, int layer, uint64_t src, uint64_t words, uint32_t dtype = 0) {
+                 if (c && std::string(name) != "logits") return;     // the cards hold the same values (checked by the head site below)
+-                if (used + words * 4u > kDumpBytes) die("dump buffer too small");
++                if (used + words * 4u > dump_bytes) die("dump buffer too small");
+                 const CopyKA k{dump_va[c] + used, src, words};
+                 if (!striped_ctx) guard.dispatch(c, "vj_hy41_copy", uint32_t((words + 255u) / 256u), 1, 256, &k, sizeof k);
+                 launch(c, "vj_hy41_copy", uint32_t((words + 255u) / 256u), 1, 256, &k, sizeof k);
+diff --git a/tools/hy41_engine_rows.inc b/tools/hy41_engine_rows.inc
+index 3b91c2e..33d0b4b 100644
+--- a/tools/hy41_engine_rows.inc
++++ b/tools/hy41_engine_rows.inc
+@@ -60,7 +60,7 @@
+         if (wide_rows ? (!passes || passes%128) :
+             std::max(one_age, *std::max_element(row_age, row_age + kSiteRowsMax)) < 700u) return;
+         for (uint32_t c = 0; c < kCards; ++c) {
+-            const CopyKA k{inbox[c].va, 0, uint32_t((row_sets > 1u ? kRowsInboxBytes : kSplitAllBytes) / 4u)};
++            const CopyKA k{inbox[c].va, 0, uint32_t(split_inbox / 4u)};
+             guard.dispatch(c, "vj_hy41_copy", uint32_t((k.words + 255u) / 256u), 1, 256, &k, sizeof k);
+             fill0(c, k.dst, k.words * 4u);
+             if (wide_rows) {
+@@ -179,7 +179,7 @@
+                 ++tiles;
+             }
+             if (m!=k || tiles!=slot_owner->width()) die("wide tile count");
+-            schedule.build(tag,tiles,wide_relay);
++            schedule.build(tag,tiles,wide_relay || wide_dense);
+             wide_key=SlotListCache::wide_key({active.data(),k},{tile_base.data(),k},direct,A.relay && one_age>=500u,true);
+         }
+         std::array<uint32_t,4> end_tags{};
+@@ -249,7 +249,7 @@
+                 end_tags=end;
+                 if (fresh_list || !selected || !selected->patch(wide_key,ls,out_k[c])) {
+                     const auto& first_row=row_list(0);
+-                    if (!wide::merge(ls,first_row.barrier,merge_opts(c),slot_owner->tile_counts(),out_k[c],wide_work,why,wide_relay))
++                    if (!wide::merge(ls,first_row.barrier,merge_opts(c),slot_owner->tile_counts(),out_k[c],wide_work,why,wide_relay,wide_dense))
+                         die("wide rows, card "+std::to_string(c)+": "+why);
+                     // A fixed index window must not leave one rank waiting
+                     // for a peer exchange in the following window.
+@@ -265,6 +265,16 @@
+             const auto validate=[&] {
+             for (const RowLaunch& q : out_k[c]) if (Launch one; unified || q.rows != 1u || !std::strncmp(q.x.kernel, "vj_hy41_site4_rows", 18) || !std::strcmp(q.x.kernel, "vj_hy41_site4_send64_mix")) {
+                 try {
++                    if (unified && wide::native(q.x)) {
++                        guard.dispatch(c,q.x,k);
++                        if (A.walk && !std::strcmp(q.x.kernel,"vj_hy41_split_first2_walk4_m12")) {
++                            SplitFirstM12KA a;
++                            if (!rows_get(q.x,a) || a.s[0].q!=A.walk) throw std::runtime_error("wide walk rows");
++                            ++walk_checked[A.walk==8];
++                        }
++                        ++checked;
++                        continue;
++                    }
+                     if (split_first_is_walk(q.x)) { if (split_first_walk_rows(q.x) != A.walk) throw std::runtime_error("rows of a sending group are not those of the arm"); ++walk_checked[A.walk == 8u]; }
+                     if (unified && (split_first_is_walk(q.x) || !std::strcmp(q.x.kernel,"vj_hy41_split_first2_rows") || !std::strcmp(q.x.kernel,"vj_hy41_split_pick2_rows")) &&
+                         !rows_split_spans(q.x,c,[&](uint64_t va,uint64_t n){guard.span(c,va,n);return true;},
+@@ -272,7 +282,6 @@
+                         throw std::runtime_error("wide split row spans");
+                     if (!std::strcmp(q.x.kernel, "vj_hy41_site4_send64_mix")) { if (!A.oneplain || !first || !site_one_undo(q.x, one)) throw std::runtime_error("one-row site"); guard.dispatch(c, one.kernel, one.gx, one.gy, one.block, one.ka, one.bytes); ++one_checked; }
+                     else if (!std::strncmp(q.x.kernel, "vj_hy41_site4_rows", 18) || is_rows_engram3(q.x.kernel) || far::is_far_kernel(q.x.kernel)) guard.dispatch(c, q.x.kernel, q.x.gx, q.x.gy, q.x.block, q.x.ka, q.x.bytes);
+-                    else if (unified && wide::native(q.x)) guard.dispatch(c,q.x,k);
+                     else if (!rows_more_spans(q.x, [&](uint64_t va, uint64_t bytes) { guard.span(c, va, bytes); return true; })) throw std::runtime_error("arguments of the expert list");
+                     else if (rows_has_one(q.x)) for (uint32_t m = 0; m < q.rows; ++m) {
+                         Launch y; uint64_t closed = 0;
+@@ -448,7 +457,7 @@
+         uint32_t part = 0;
+         // Private arms forbid @apart, @mri and profile. PH1 sampling adds
+         // exactly one stamp per packet; never stack a second window on it.
+-        const size_t window=ph.sample || k>kSiteRowsMax ? wide::window(ph.sample) : n;
++        const size_t window=ph.sample || k>kSiteRowsMax ? wide::window(ph.sample,wide_dense && k>kSiteRowsMax) : n;
+         for (size_t i = 0, held = 0, limit = window; i < n; ++i) {
+             if (stripe_store && stripe_fences[i]) {
+                 const auto fence_at=Clock::now();

@@ -53,12 +53,14 @@ void certified(const std::string& kdir, bool turbo, char** argv) {
 }
 
 // Everything besides the model that decides what the numbers of a parked chat are.
-uint64_t build_key(const std::string& kdir, bool turbo) {
+uint64_t build_key(const std::string& kdir, bool turbo, const std::string& mode, const std::string& gguf) {
     std::vector<std::string> files{"/proc/self/exe"};
     for (const auto& f : std::filesystem::directory_iterator(kdir))
         if (f.path().extension() == ".co") files.push_back(f.path().string());
     std::sort(files.begin() + 1, files.end());
     uint64_t key = turbo ? 2 : 1;
+    key = ParkStore::mix(key, mode.data(), mode.size());
+    key = ParkStore::mix(key, gguf.data(), gguf.size());
     std::vector<char> b;
     for (const std::string& f : files) {
         std::ifstream in(f, std::ios::binary);
@@ -353,9 +355,9 @@ void on_signal(int) { if (running) running->request_stop(); }
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string kdir = std::filesystem::path(argv[0]).parent_path().string(), gguf, ple, effort = "high";
+    std::string kdir = std::filesystem::path(argv[0]).parent_path().string(), gguf, ple, effort = "high", mode = "ablit";
     std::vector<uint32_t> devs{0, 1, 2};
-    uint32_t max_seq = 122880, max_chats = 30, every = 2048;
+    uint32_t max_seq = 262144, max_chats = 16, every = 2048;
     double cache_gb = 3;
     int drafts = 3, lookup = 7, port = 8090;
     bool turbo = std::getenv("VJ_Q4_TURBO") && std::string(std::getenv("VJ_Q4_TURBO")) == "1";
@@ -383,10 +385,11 @@ int main(int argc, char** argv) {
         else if (a == "--park-idle-sec") park.idle_sec = std::stod(next());
         else if (a == "--park-min") park.min_tokens = uint32_t(std::stoul(next()));
         else if (a == "--turbo") turbo = true;
+        else if (a == "--mode") mode = next();
         else vjhsa::die("unknown arg: " + a);
     }
     if (gguf.empty()) vjhsa::die("--gguf is missing");
-    if (max_seq < 64 || max_seq > 122880u) vjhsa::die("--max-ctx must be 64..122880");
+    if (max_seq < 64 || max_seq > kQsaMaxBlocks * kIdxPool) vjhsa::die("--max-ctx must be 64..262144");
     if (drafts < 0 || drafts > int(kQ4MaxCheck) - 1 || lookup < 0 || lookup > int(kQ4MaxCheck) - 1) vjhsa::die("--drafts and --lookup must be 0..7");
     if (max_chats < 1 || max_chats > 30) vjhsa::die("--max-chats must be 1..30");
     if (cache_gb < 0 || port < 0 || port > 65535) vjhsa::die("--cache-gb or --port is out of range");
@@ -410,7 +413,7 @@ int main(int argc, char** argv) {
     if (!table_to_ram(ple, eng.host.ple_mmap_ptr)) std::printf("warning: the word table is not in memory, first requests are slower\n");
     if (const int fd = ::open(gguf.c_str(), O_RDONLY | O_CLOEXEC); fd >= 0) posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED), ::close(fd);
     eng.plan_ahead = true;
-    ChatEngine engine(eng, tok, chat, size_t(cache_gb * 1e9), every, drafts, lookup, park, {gguf, ple}, build_key(kdir, turbo));
+    ChatEngine engine(eng, tok, chat, size_t(cache_gb * 1e9), every, drafts, lookup, park, {gguf, ple}, build_key(kdir, turbo, mode, gguf));
     for (uint32_t c = 0; c < eng.ranks; ++c) {
         uint64_t free = 0;
         hsa_agent_get_info(sys.gpus[c], hsa_agent_info_t(HSA_AMD_AGENT_INFO_MEMORY_AVAIL), &free);
@@ -431,7 +434,7 @@ int main(int argc, char** argv) {
     running = &server;
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
-    std::printf("ready on http://127.0.0.1:%u, %u chats, context %u each, thinking %s, %s\n", server.port(), max_chats, max_seq, effort.c_str(),
+    std::printf("ready on http://127.0.0.1:%u, mode %s, %u chats, context %u each, thinking %s, %s\n", server.port(), mode.c_str(), max_chats, max_seq, effort.c_str(),
                 turbo ? "turbo (other words than exact)" : "exact");
     std::fflush(stdout);
     server.wait();

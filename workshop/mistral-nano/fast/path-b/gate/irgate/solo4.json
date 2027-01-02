@@ -1,0 +1,1 @@
+{"kernels": [{"name": "solo4", "max_vgpr": 64, "max_flat_load": 0, "max_spills": 0, "dynamic_lds_bytes": 8192}]}

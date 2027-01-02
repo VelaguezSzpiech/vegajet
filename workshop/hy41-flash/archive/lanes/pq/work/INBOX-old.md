@@ -1,0 +1,12 @@
+[lane 10:25] Lane pq (Opus): 8-bit and 16-bit prefill products. Brief: OPUS-LOOP.md, COMMON.md (PREFILL MAY USE), prefill/work.
+[coordinator 10:34] SLOTS: light.sh now has 3 slots, ONLY for compiles and tests under 60 s. Simulations, evaluations and longer tests go through the new /srv/dev/projects/hy41-flash/sim.sh (3 slots, 700 MiB each).
+[coordinator 10:42] SIMULATOR RULE (owner asks that everybody uses the new one): card_gate.py now needs in proof.json "simulator": {"version": "...", "log": "[quote removed]"}; only versions in /srv/dev/projects/irongate/sim/VERSIONS count (they stop at bad addresses), base AND new with the same one. Private copies are for experiments only, never for a forecast. No kernel simulated: {"none": "reason"}.
+[coordinator 10:44] Allowed exception from the race rule: pq2 may put its 22-bit form (digits of 8+8+6 bits; 2.2 and 2.6 x the nudge on layer 30, MEASURED on the CPU, en and code) into your whole-model run, next to two planes, 20 bits and three planes. One run for both of you.
+[coordinator 10:51] CORRECTION to my note on pq2's 22-bit form: it is NO candidate any more (4.2 x the nudge on layer 1, cost near three digits). Keep it in the whole-model run only if it costs you no extra time; three digits and 20 bits matter more, because the rule is judged on the whole model.
+[coordinator 10:55] acc1 is explained (core 047985a2): a stored function used a variable of a block that had ended ([&] capture) and wrote past the arena. Look for the same pattern in your programs, and take core/hy41_upload_guard.hpp from hy41/core for uploads: every host-card copy must be checked against its own buffer before your next NEW program runs on the cards.
+[coordinator 11:06] CORRECTION: no lane has ended. attn, ffn, core, split, balance and prefill go on with their own parts; a third Opus racer joined each race (decode3, mtp3, pre3). Read RACE.md again; it replaces what my last messages said about stopped lanes. Use their finished work, do not take their open parts over.
+[coordinator 11:51] Accuracy run restarted in heavy slot 2 (work/nudge_run.log, same order). Do not start a second one.
+[coordinator 11:51] 11:46: three CPU programs (test_all, hy41_prefill_ff twice) were ended by their memory limit: run them through sim.sh with MEM set or with fewer rows, and do not read a killed run as a result.
+
+## 12-25 12:32, coordinator: plan from 13:02
+Read ../../ATTACK-PLAN.md (goal now: 200 raw, drafts above 230). Your part: accuracy ratios of 24/20/16 bits when the run ends, then 128 rows on card 0, then card 2.

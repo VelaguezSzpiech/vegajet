@@ -1,0 +1,11 @@
+# GPU, PCIe, memory-error and GPU-service lines only
+[   13.307281] workstation kernel: amdgpu <pci-45>: enabling device (0000 -> 0002)
+[   10.220842] workstation kernel: amdgpu <pci-45>: enabling device (0000 -> 0003)
+[   13.404583] workstation kernel: amdgpu <pci-45>: enabling device (0000 -> 0003)
+[   11.044498] workstation kernel: amdgpu <pci-45>: enabling device (0000 -> 0003)
+[   10.893695] workstation kernel: amdgpu <pci-45>: enabling device (0000 -> 0003)
+[    9.986042] workstation kernel: amdgpu <pci-45>: enabling device (0000 -> 0003)
+[   10.613593] workstation kernel: amdgpu <pci-45>: enabling device (0000 -> 0003)
+[   10.249474] workstation kernel: amdgpu <pci-45>: enabling device (0000 -> 0003)
+[   10.251260] workstation kernel: amdgpu <pci-45>: enabling device (0000 -> 0003)
+[   10.307184] workstation kernel: amdgpu <pci-45>: enabling device (0000 -> 0003)

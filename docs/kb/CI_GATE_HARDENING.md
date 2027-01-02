@@ -20,3 +20,14 @@ Base: `0114a275b559f37c546d11670994c1a9346c5ffc`. No production inference change
 - Vulkan SDK/lavapipe were unavailable in the offline environment. The newly blocking Vulkan runner and no-ICD checks require hosted workflow verification. Full CPU/sanitizer suite and live GPU qualification were not run.
 
 Next: review hosted CI results, resolve any pre-existing blockers separately, and complete human review/DCO before merge.
+
+## Requalification on the published workshop (main `a0442d54`)
+
+The actual documented command, `python3 tools/irongate/selftest.py`, originally replayed the 59 whole kernels successfully but failed both numerical suites on a CPU-only host: disassembly required a fixed ROCm installation path. Its CI compilation step only listed kernel metadata. In this draft the simulator supports an explicit AMDGPU `IRONGATE_OBJDUMP` or the installed LLVM executable; CI installs the Python metadata decoder and LLVM, runs the fixture assertions, and recompiles/runs both kernel fixtures against their numerical oracles. Checkout mtimes do not silently select a different compiler. A missing measurement, a zero-test subprocess, an incomplete case table or an unfinished oracle is not a pass.
+
+- **Bundled suite:** 44 instruction-value checks + 2 early-barrier checks; 59 whole-kernel forecasts, mean absolute error **6.6%**, worst **27.9%**. The five individual instruction timing cases are reported separately by that suite. This validates the simulator against the historical MI50 samples, not any inference throughput improvement.
+- **Fresh builds:** both numerical suites also passed when run on fresh LLVM 21.1.8 code objects with the workgroup-ID correction being tested separately in #25. The uncorrected project shim caused `meet` to write out of bounds; the gate correctly refused it. Do not equate this local upstream-shim result with hosted hipcc.
+- **Negative controls:** 26 `unittest` cases across the IronGate, regression and tools-CI suites. The new tests exercise zero/partial output, subprocess failure, a missing trace, incomplete release metadata and nonfinite measurement values.
+- **Published full release:** archive digest verified against GitHub release `workshop-data-20270102`. Its 322-row case table references 78 absent `ops2/` instruction traces (no whole-kernel row is missing). The old loader would silently drop all 78; `IRONGATE_DATA=/path/to/release python3 tools/irongate/selftest.py --all` now refuses certification until the exporter restores them. Do not reduce the corpus floor to hide the failure.
+
+No private run log or physical GPU was used. Hosted Vulkan/no-ICD and full baseline CI are distinct gates; nothing here changes the privacy review window or waives checks.

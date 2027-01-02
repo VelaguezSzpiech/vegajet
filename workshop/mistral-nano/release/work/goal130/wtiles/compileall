@@ -1,0 +1,8 @@
+set -eu
+export TMPDIR="$PWD"
+for s in 1 2;do echo "oracle $s";bash compile q$s -DM5N_INLINE_SCALES -DGENERIC=0 -DROWS=4 -DSPLIT_K=$s -DLOCK=2 -x hip "$S/ops/kernels/m5n/vj_m5n_strip.hip" >q$s.log 2>&1 || { tail -n 8 q$s.log;exit 1; };done
+for r in 3 4 5 6;do for s in 1 2 4 8;do
+ n=w$r$s
+ bash compile "$n" -DM5N_INLINE_SCALES -DGENERIC=0 -DROWS="$r" -DSPLIT_K="$s" -DLOCK=2 -x hip "$W/k/wp.hip" >"$n.log" 2>&1 || { tail -n 5 "$n.log";tail -2 "$n.gate";exit 1; }
+done;done
+grep '^tile2d ' *.gate

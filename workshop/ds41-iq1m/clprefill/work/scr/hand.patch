@@ -1,0 +1,177 @@
+diff --git a/core/ds41_iq1m_prefill_engine.hpp b/core/ds41_iq1m_prefill_engine.hpp
+index 87b47311..4c751ba5 100644
+--- a/core/ds41_iq1m_prefill_engine.hpp
++++ b/core/ds41_iq1m_prefill_engine.hpp
+@@ -32,6 +32,7 @@ struct PrefillEngine {
+     }
+     struct Times {
+         double prepare=0,index=0,attention=0,router=0,ffn=0,post=0,head=0;
++        double start=0,engram=0,keys20=0,handover=0; // parts of prepare: before layer 0, layers 1 and 14, compressor of the shortcut, its streams to the new owners
+     };
+     struct VerifyCheckpoints {
+         static constexpr unsigned max_rows=6;
+diff --git a/core/ds41_iq1m_tile.hpp b/core/ds41_iq1m_tile.hpp
+index 9b3b42b7..c9552636 100644
+--- a/core/ds41_iq1m_tile.hpp
++++ b/core/ds41_iq1m_tile.hpp
+@@ -420,6 +420,26 @@ struct PrefillKfd::Tile {
+         side_to=false; return ok;
+     }
+     template<class B> bool landed_side(B& b,unsigned r) { side_to=true; const bool ok=landed(b,r); side_to=false; return ok; }
++    // Shortcut, layer 20: the streams of rows skip.. go from their old owners (was[]) to the new ones (first[], counted from skip), card to card.
++    // Data and proof of arrival take the same way into the same memory: each card writes into the mailbox of the new owner and then reads the last bytes of
++    // every such write back from there. That read cannot overtake the writes, and only behind it the card reports its end to the host. The new owner
++    // starts after all three reports. The part a card keeps goes through its own mailbox too, so no copy overlaps itself.
++    template<class B> bool handover(B& b,const unsigned (&was)[4],unsigned skip) {
++        constexpr uint64_t S=81936; const auto room=at.mail_parts.empty()?0:at.mail_parts[0][1];
++        for (unsigned r=0;r<3;r++) if (own(r)*S>room || own(r)>at.own) { why="handover: no room"; return false; }
++        for (unsigned s=0;s<3;s++) {
++            bool wait=true; uint64_t tail[3]{};
++            for (unsigned k=1;k<=3;k++) { // the other cards first, the own part last
++                const unsigned r=(s+k)%3,lo=std::max(skip+first[r],was[s]),hi=std::min(skip+first[r+1],was[s+1]); if (lo>=hi) continue;
++                const uint64_t to=mail[r].va+at.mpy+(lo-skip-first[r])*S,n=(hi-lo)*S;
++                if (!copy(b,s,to,m(s,at.hc)+(lo-was[s])*S,n,wait)) return false; wait=false; if (r!=s) tail[r]=to+n-16;
++            }
++            wait=true; for (unsigned r=0;r<3;r++) if (tail[r]) { if (!copy(b,s,m(s,at.junk)+16*r,tail[r],16,wait)) return false; wait=false; }
++        }
++        if (!go(b)) return false;
++        for (unsigned r=0;r<3;r++) if (!copy(b,r,m(r,at.hc),mail[r].va+at.mpy,own(r)*S)) return false;
++        return go(b);
++    }
+     // Backend members the engine part needs.
+     template<class B> static uint64_t ring(B& b,unsigned r,unsigned l) { return b.rings_[r]+l*uint64_t(CsaFrame::ring_bytes); }
+     template<class B> static uint64_t plane(B& b,unsigned r,int i) { return b.kv_[r][i]; }
+@@ -454,6 +474,9 @@ struct PrefillEngine::TileStep {
+     // queue beside the products. Same products and sums, other order; both need pipe.
+     bool even=false,second=false,late_push=false,chains=false,index_ahead=false; uint64_t chained=0,indexed=0; // index_ahead: query products of attention run while the host builds the index
+     unsigned host_threads=4;
++    // direct: the streams of the shortcut go card to card at layer 20 instead of through the host. quick_start: host threads write the first streams while the
++    // cards fetch the part before, the angle tables are calculated once and not per card. Same values, both off by default.
++    bool direct=false,quick_start=false; uint64_t handed=0,quick=0;
+     std::FILE* timeline=nullptr; // packet trace, one window per layer, no extra waits (needs VJ_STEP_TIMELINE=1)
+     bool trace=false; // record window rows for a one-row reference that follows them (window_trace, key trace_key)
+     bool pipe=false;  // TilePipe: single-pass chunked scratch, overlapped router/shared, batched 2D select, 192-row engram
+@@ -547,22 +570,39 @@ struct PrefillEngine::TileStep {
+         const auto mark=[&](const char* what){ if (timeline) b.device().timeline_mark(what); };
+         constexpr auto Q8=uint32_t(GgmlType::Q8_0),BF=uint32_t(GgmlType::BF16),Q5=uint32_t(GgmlType::Q5_K);
+         const auto all=[&](auto f){ for (unsigned r=0;r<3;r++) if (!f(r)) return false; return true; };
+-        // Embeddings, carries, angles.
+-        for (unsigned k=0;k<at.own;k+=64) {
+-            for (unsigned r=0;r<3;r++) for (unsigned i=k;i<std::min(k+64,c.own(r));i++) {
+-                auto* h=reinterpret_cast<float*>(c.host(r)+(i-k)*81936ull); const int32_t id=tokens[c.first[r]+i];
+-                if (unsigned(id)>=mt.vocab_size || !GgufShardSet::decode_embedding_row(id,mt.vocab_size,H,e.embd_type_,e.cpu_embd_.data(),h,&err)) return fail("embedding");
+-                if (nudge) { uint32_t v; float* q=h+(nudge*641)%H; std::memcpy(&v,q,4); v^=1; std::memcpy(q,&v,4); }
+-                for (unsigned j=1;j<4;j++) std::copy_n(h,H,h+j*H); h[4*H]=1; h[4*H+1]=h[4*H+2]=h[4*H+3]=0;
++        // Embeddings, carries, angles. The time before layer 0 has its own window in the trace.
++        if (timeline && !b.device().timeline_begin()) return fail("timeline begin");
++        mark("start");
++        const auto whole=last; const auto part=[&](double Times::*f,Clock::time_point from){ if (times) times->*f+=std::chrono::duration<double,std::micro>(Clock::now()-from).count(); };
++        const auto stream=[&](unsigned r,unsigned i,float* h,std::string& e_) { // row i of card r: the word four times, then the carries
++            const int32_t id=tokens[c.first[r]+i]; if (unsigned(id)>=mt.vocab_size || !GgufShardSet::decode_embedding_row(id,mt.vocab_size,H,e.embd_type_,e.cpu_embd_.data(),h,&e_)) return false;
++            if (nudge) { uint32_t v; float* q=h+(nudge*641)%H; std::memcpy(&v,q,4); v^=1; std::memcpy(q,&v,4); }
++            for (unsigned j=1;j<4;j++) std::copy_n(h,H,h+j*H); h[4*H]=1; h[4*H+1]=h[4*H+2]=h[4*H+3]=0; return true; };
++        if (quick_start) {
++            constexpr unsigned C=32; static_assert(C*81936ull<=(3u<<20)-4096); const unsigned most=std::max({c.own(0),c.own(1),c.own(2)}),threads=std::max(1u,host_threads);
++            const auto fill=[&](unsigned k,uint64_t half) { bool good=true;
++                #pragma omp parallel for schedule(static) num_threads(threads) reduction(&&:good)
++                for (unsigned q=0;q<3*C;q++) { const unsigned r=q%3,i=k+q/3; if (i>=c.own(r)) continue; std::string e_; good=stream(r,i,reinterpret_cast<float*>(c.host(r)+half+(i-k)*81936ull),e_) && good; }
++                return good; };
++            if (!fill(0,0)) return fail("embedding");
++            for (unsigned k=0;k<most;k+=C) {
++                const uint64_t half=(k/C)%2?3ull<<20:0ull;
++                if (!all([&](unsigned r){ return k>=c.own(r) || c.copy(b,r,c.m(r,at.hc)+k*81936ull,c.gtt(r)+half,std::min(C,c.own(r)-k)*81936ull); }) || !c.submit_only(b)) return fail("streams");
++                const bool good=k+C>=most || fill(k+C,half?0:3ull<<20); if (!c.wait_only(b)) return fail("streams"); if (!good) return fail("embedding");
+             }
++            quick++;
++        } else for (unsigned k=0;k<at.own;k+=64) {
++            for (unsigned r=0;r<3;r++) for (unsigned i=k;i<std::min(k+64,c.own(r));i++) if (!stream(r,i,reinterpret_cast<float*>(c.host(r)+(i-k)*81936ull),err)) return fail("embedding");
+             if (!all([&](unsigned r){ return k>=c.own(r) || c.copy(b,r,c.m(r,at.hc)+k*81936ull,c.gtt(r),std::min(64u,c.own(r)-k)*81936ull); }) || !c.go(b)) return fail("streams");
+         }
+         const auto angles=[&]{ for (unsigned r=0;r<3;r++) {
+-            auto* z=reinterpret_cast<float*>(c.host(r)); for (unsigned k=0;k<2;k++) { const auto& f=k?e.compressed_inv_freq_:e.sliding_inv_freq_; if (f.size()<32) return false; for (unsigned t=0;t<n;t++) for (unsigned j=0;j<32;j++) { const float a=float(pos+t)*f[j]; *z++=std::cos(a); *z++=std::sin(a); } }
++            if (quick_start && r) std::memcpy(c.host(r),c.host(0),n*512ull); else {
++            auto* z=reinterpret_cast<float*>(c.host(r)); for (unsigned k=0;k<2;k++) { const auto& f=k?e.compressed_inv_freq_:e.sliding_inv_freq_; if (f.size()<32) return false; for (unsigned t=0;t<n;t++) for (unsigned j=0;j<32;j++) { const float a=float(pos+t)*f[j]; *z++=std::cos(a); *z++=std::sin(a); } } }
+             
+             if (!c.copy(b,r,c.m(r,at.cs),c.gtt(r),n*256ull) || !c.copy(b,r,c.m(r,at.cs)+at.cap*256ull,c.gtt(r)+n*256ull,n*256ull,false)) return false;
+         } return c.go(b); };
+-        if (!angles()) return fail("tables");
++        if (!angles()) return fail("tables"); part(&Times::start,whole);
++        if (timeline) { if (!b.device().timeline_dump(timeline,4000000+pos,n,&err) || std::ferror(timeline)) return fail("timeline dump: "+err); }
+         std::vector<float> scores(size_t(n)*384),feat; std::vector<RoutedRow> routes(n);
+         bool chosen=false; // picks on the cards instead of "all rows"
+         const unsigned k=std::min(n,128u),slot=(pos+n-k)%128,fits=std::min(k,128-slot); unsigned keep=trace?n:k,start=0; uint64_t src=128+n-k,from=128+n-keep; // window rows that stay; start: visible window rows of row 0 in a replay
+@@ -573,6 +613,7 @@ struct PrefillEngine::TileStep {
+             if (timeline && !b.device().timeline_begin()) return fail("timeline begin");
+             const bool cross=replay && l==replay_layer;
+             if (cross) {
++                mark("keys20"); const auto keys0=Clock::now();
+                 // Compressor and index keys of layer 20 for every row.
+                 constexpr unsigned HP=vegajet::ds41_iq1m_tile::kHiddenPad;
+                 if (!source || ratio!=1) return fail("layer shape");
+@@ -581,22 +622,25 @@ struct PrefillEngine::TileStep {
+                 if (!compress(e,b,l,pos,n,eps,err)) return fail(err);
+                 if (more) break;
+                 // The streams of the replay go to all three cards again.
+-                const unsigned rows=std::min(n,replay),skip=n-rows; constexpr uint64_t S=81936; moved.resize(rows*S);
+-                for (unsigned at0=0;at0<at.own;at0+=64) { // rows at0.. of every card, those of the replay
++                part(&Times::keys20,keys0); mark("handover"); const auto hand0=Clock::now();
++                const unsigned rows=std::min(n,replay),skip=n-rows; constexpr uint64_t S=81936; const unsigned was[4]={c.first[0],c.first[1],c.first[2],c.first[3]}; if (!direct) moved.resize(rows*S);
++                if (!direct) for (unsigned at0=0;at0<at.own;at0+=64) { // rows at0.. of every card, those of the replay
+                     const auto cutr=[&](unsigned r,unsigned& lo,unsigned& hi){ lo=std::max(skip,c.first[r]+at0); hi=std::min(c.first[r]+at0+64,c.first[r+1]); return lo<hi; };
+                     unsigned lo,hi; if (!all([&](unsigned r){ return !cutr(r,lo,hi) || c.copy(b,r,c.gtt(r),c.m(r,at.hc)+(lo-c.first[r])*S,(hi-lo)*S); }) || !c.go(b)) return fail("shortcut, streams");
+                     for (unsigned r=0;r<3;r++) if (cutr(r,lo,hi)) std::memcpy(moved.data()+(lo-skip)*S,c.host(r),(hi-lo)*S);
+                 }
+                 pos+=skip; n=rows; start=1; keep=trace?n:k; src=128+n-k; from=128+n-keep; replayed++;
+                 c.rows=n; T::split(n,c.first,even && pipe); for (unsigned r=0;r<3;r++) if (c.own(r)>at.own) return fail("split");
+-                for (unsigned at0=0;at0<at.own;at0+=64) {
++                if (direct) { if (!c.handover(b,was,skip)) return fail("shortcut, streams card to card"); handed++; }
++                else for (unsigned at0=0;at0<at.own;at0+=64) {
+                     for (unsigned r=0;r<3;r++) if (at0<c.own(r)) std::memcpy(c.host(r),moved.data()+(c.first[r]+at0)*S,std::min(64u,c.own(r)-at0)*S);
+                     if (!all([&](unsigned r){ return at0>=c.own(r) || c.copy(b,r,c.m(r,at.hc)+at0*S,c.gtt(r),std::min(64u,c.own(r)-at0)*S); }) || !c.go(b)) return fail("shortcut, streams");
+                 }
+-                if (!angles()) return fail("tables");
++                if (!angles()) return fail("tables"); part(&Times::handover,hand0); mark("prepare20");
+             }
+             // A
+             if (l && !cross && !all([&](unsigned r){ return c.post(b,r); })) return fail("post");
++            const auto engram0=Clock::now();
+             if (h.has_engram && engram_own && !std::getenv("VJ_IQ_SKIP_ENGRAM")) {
+                 // Parts of own rows: three products into the own memory, then the same sum. The host writes the next part into the other half of the stage while the cards work.
+                 constexpr unsigned C=T::engram_part; constexpr uint64_t X=8256,Y=102400; static_assert(3ull*C*X<=(3u<<20)-4096 && C%16==0); const unsigned i=l==14;
+@@ -651,6 +695,7 @@ struct PrefillEngine::TileStep {
+                     if (!all([&](unsigned r){ unsigned lo,hi; if (!cut(r,lo,hi)) return true; Op a{}; a.p[0]=c.m(r,at.hc)+(lo-c.first[r])*81936ull; for (unsigned s=0;s<3;s++) a.p[1+s]=c.partial(r,s,c.m(r,at.en)+(lo-k)*102400ull,102400,estep); a.p[4]=x.gate[r]; a.u[0]=hi-lo; a.eps=eps; return c.op(b,r,"engram",a,1,hi-lo,4); }) || !c.go(b)) return fail("engram");
+                 }
+             }
++            if (h.has_engram) part(&Times::engram,engram0);
+             const bool query=h.has_idx_q && (pos+n)/ratio>512;
+             const bool fuse_idx=pipe && !source && query;
+             const bool cut=last_only && l==39 && pipe && !all_logits && !c.profile && !(e.routes_ && e.routes_->recording()) && n>16;
+diff --git a/tools/iq_tile_prefill.cpp b/tools/iq_tile_prefill.cpp
+index c218e121..7385025c 100644
+--- a/tools/iq_tile_prefill.cpp
++++ b/tools/iq_tile_prefill.cpp
+@@ -108,7 +108,7 @@ int main(int argc,char** argv) {
+     struct CedArm { unsigned set,rows; bool first; unsigned dot8; }; std::vector<CedArm> ced; constexpr unsigned whole=~0u; const unsigned forced=std::getenv("VJ_IQ_FORCED")?unsigned(std::strtoul(std::getenv("VJ_IQ_FORCED"),nullptr,10)):64u; const bool ced_on=std::getenv("VJ_IQ_CED") && !std::strcmp(std::getenv("VJ_IQ_CED"),"1");
+     if (ced_on) {
+         const char* v=std::getenv("VJ_IQ_CED_ARMS"); bool good=true;
+-        for (auto q:list(v?v:"0:0,0:128")) { const bool first=!q.empty() && q.back()=='!'; if (first) q.pop_back(); unsigned dot8=0; char* e1=nullptr; if (const auto d=q.rfind(':'); d!=std::string::npos && d!=q.find(':')) { dot8=unsigned(std::strtoul(q.c_str()+d+1,&e1,16)); good=good && d+1<q.size() && !*e1 && dot8 && dot8<=0xfffffu && !(dot8&0xc000u) && !((dot8>>16) && (dot8&0xffffu)); q.resize(d); } const auto c=q.find(':'); if (c==std::string::npos || !c || c+1==q.size()) { good=false; break; } const unsigned set=unsigned(std::strtoul(q.substr(0,c).c_str(),&e1,16)); good=good && !*e1; unsigned rows=whole; if (q.substr(c+1)!="p") { rows=unsigned(std::strtoul(q.c_str()+c+1,&e1,10)); good=good && !*e1 && (!rows || (rows>=128 && rows<=tile)); } good=good && set<=0xbfff && !(set&0x4600) && (!(set&0x3900) || (set&0x80)); ced.push_back({set,rows,first,dot8}); }
++        for (auto q:list(v?v:"0:0,0:128")) { const bool first=!q.empty() && q.back()=='!'; if (first) q.pop_back(); unsigned dot8=0; char* e1=nullptr; if (const auto d=q.rfind(':'); d!=std::string::npos && d!=q.find(':')) { dot8=unsigned(std::strtoul(q.c_str()+d+1,&e1,16)); good=good && d+1<q.size() && !*e1 && dot8 && dot8<=0xfffffu && !(dot8&0xc000u) && !((dot8>>16) && (dot8&0xffffu)); q.resize(d); } const auto c=q.find(':'); if (c==std::string::npos || !c || c+1==q.size()) { good=false; break; } const unsigned set=unsigned(std::strtoul(q.substr(0,c).c_str(),&e1,16)); good=good && !*e1; unsigned rows=whole; if (q.substr(c+1)!="p") { rows=unsigned(std::strtoul(q.c_str()+c+1,&e1,10)); good=good && !*e1 && (!rows || (rows>=128 && rows<=tile)); } good=good && set<=0x3bfff && !(set&0x4600) && (!(set&0x3900) || (set&0x80)); ced.push_back({set,rows,first,dot8}); }
+         if (!good || forced<64 || forced>512 || ced.size()<2 || timed_arms>ced.size() || ced.size()>16 || ced[0].dot8 || ced[0].first || tile<1024 || tile>TileLayout::max_rows || refs || tail || keep || parts || cool || timeline_path || paired || pipe_ab || overlap_ab || ahead_ab || host_ab || early_ab || last_ab || reps>8) { std::fprintf(stderr,"VJ_IQ_CED needs 2 to 12 arms SET:ROWS[:DOT8], the first without 8-bit products, cap 1024 to 1280 and no other modes\n"); return 2; }
+         for (const auto& x:texts) for (unsigned n:ns) { const unsigned m=std::min<size_t>(n?n:x.ids.size(),x.ids.size()>forced?x.ids.size()-forced:0); if (m<PrefillEngine::TileStep::replay_from) { std::fprintf(stderr,"VJ_IQ_CED: %s is too short\n",x.name.c_str()); return 2; } }
+     }
+@@ -204,12 +204,12 @@ int main(int argc,char** argv) {
+                         const unsigned arm=round&1?many-1-j:j,set=ced[arm].set; const bool all=ced[arm].rows==whole; if ((all && n>tile) || (ced[arm].first && !late && &text!=&texts[0])) continue;
+                         const unsigned rows=all?n:ced[arm].rows,kind=all?0:rows;
+                         b.device().set_address_check(&text==&texts[0] && !round); if (!cooler.on) std::this_thread::sleep_for(std::chrono::seconds(rest)); else if (!cooler.rest(text.name.c_str(),arm) || cooler.used()+10>cooler.until) { std::fprintf(stderr,"MEASURED CED stopped inside %s before arm %u: %.0f s used. This text counts as not done.\n",text.name.c_str(),arm,cooler.used()); stop_texts=true; break; }
+-                        e.reset_sequence(); window_trace=WindowTrace{}; step.trace=false; step.pipe=true; step.host_threads=4; step.early=set&1; step.host_ahead=set&4; step.mix_gu=set&8; step.one_push=set&16; step.card.bf_eight=set&32; step.even=set&64; step.second=set&128; step.chains=set&0x100; step.card.push_few=set&0x800?60:240; step.late_push=set&0x1000; step.index_ahead=set&0x2000; step.engram_own=set&0x8000; step.engram_owned=0; step.card.ahead=0; step.replay=rows; step.replayed=0; step.last_only_used=0; step.chained=step.indexed=0; step.card.side_launches=0; const unsigned dot8=ced[arm].dot8; step.card.dot8=dot8&255u; step.card.dot16=dot8>>8&63u; step.nudge=dot8>>16; step.card.dot8_launches=0;
++                        e.reset_sequence(); window_trace=WindowTrace{}; step.trace=false; step.pipe=true; step.host_threads=4; step.early=set&1; step.host_ahead=set&4; step.mix_gu=set&8; step.one_push=set&16; step.card.bf_eight=set&32; step.even=set&64; step.second=set&128; step.chains=set&0x100; step.card.push_few=set&0x800?60:240; step.late_push=set&0x1000; step.index_ahead=set&0x2000; step.engram_own=set&0x8000; step.engram_owned=0; step.direct=set&0x10000; step.handed=0; step.quick_start=set&0x20000; step.quick=0; step.card.ahead=0; step.replay=rows; step.replayed=0; step.last_only_used=0; step.chained=step.indexed=0; step.card.side_launches=0; const unsigned dot8=ced[arm].dot8; step.card.dot8=dot8&255u; step.card.dot16=dot8>>8&63u; step.nudge=dot8>>16; step.card.dot8_launches=0;
+                         std::vector<float> out; const auto save=[&](unsigned p,const std::vector<float>& row){ if (p+1==n) out=row; return true; }; PrefillEngine::Times timing{}; unsigned tiles=0; const auto t0=Clock::now();
+                         for (unsigned pos=0;pos<n && ok;tiles++) { const unsigned m=PrefillEngine::TileStep::tiles(pos,n,tile,rows); step.more=rows && pos+m<n; step.last_only=(set&2) && pos+m==n; ok=step.step(e,b,session.image,ids.data()+pos,pos,m,false,save,err,&timing); pos+=m; }
+                         const double wall=std::chrono::duration<double,std::milli>(Clock::now()-t0).count(); step.last_only=step.more=false; step.replay=0; step.card.dot8=step.card.dot16=step.nudge=0; if (!ok) break;
+-                        if ((step.replayed!=0)!=(rows!=0) || (step.last_only_used!=0)!=((set&2)!=0) || (step.chained!=0)!=((set&0x100)!=0) || (step.indexed!=0)!=((set&0x2000)!=0) || (step.card.side_launches!=0)!=((set&0x80)!=0) || (step.engram_owned!=0)!=((set&0x8000)!=0) || (step.card.dot8_launches!=0)!=((dot8&0xffffu)!=0)) { err="a switch had no effect"; ok=false; break; }
+-                        std::fprintf(stderr,"MEASURED ced arm=%u set=%x replay=%u dot8=%x n=%u tiles=%u round=%u wall=%.2f ms = %.1f input tokens/s experts=%.2f attention=%.2f index=%.2f prepare=%.2f router=%.2f head=%.2f\n",arm,set,rows,dot8,n,tiles,round,wall,n*1000./wall,timing.ffn/1e3,timing.attention/1e3,timing.index/1e3,timing.prepare/1e3,timing.router/1e3,timing.head/1e3);
++                        if ((step.replayed!=0)!=(rows!=0) || (step.last_only_used!=0)!=((set&2)!=0) || (step.chained!=0)!=((set&0x100)!=0) || (step.indexed!=0)!=((set&0x2000)!=0) || (step.card.side_launches!=0)!=((set&0x80)!=0) || (step.engram_owned!=0)!=((set&0x8000)!=0) || (step.handed!=0)!=((set&0x10000) && rows) || (step.quick!=0)!=((set&0x20000)!=0) || (step.card.dot8_launches!=0)!=((dot8&0xffffu)!=0)) { err="a switch had no effect"; ok=false; break; }
++                        std::fprintf(stderr,"MEASURED ced arm=%u set=%x replay=%u dot8=%x n=%u tiles=%u round=%u wall=%.2f ms = %.1f input tokens/s experts=%.2f attention=%.2f index=%.2f prepare=%.2f router=%.2f head=%.2f | of prepare: start=%.2f engram=%.2f keys20=%.2f handover=%.2f\n",arm,set,rows,dot8,n,tiles,round,wall,n*1000./wall,timing.ffn/1e3,timing.attention/1e3,timing.index/1e3,timing.prepare/1e3,timing.router/1e3,timing.head/1e3,timing.start/1e3,timing.engram/1e3,timing.keys20/1e3,timing.handover/1e3);
+                         if (out.size()!=vocab || !std::all_of(out.begin(),out.end(),[](float v){return std::isfinite(v);})) { err="invalid last logits"; ok=false; break; }
+                         if (round) samples[arm].push_back(wall);
+                         else { std::vector<float> own; for (unsigned p=n;p<n+forced && ok;p++) { ok=e.forward_m1(ids[p],p,own,nullptr,&err) && own.size()>=vocab && std::isfinite(own[0]); if (ok) out.insert(out.end(),own.begin(),own.begin()+vocab); } if (!ok) break; }

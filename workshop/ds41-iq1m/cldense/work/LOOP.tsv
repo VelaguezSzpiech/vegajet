@@ -1,0 +1,12 @@
+12-25 10:49:05	1	MEASURE	clmega/work/traces/mega12-trace-p1200.tsv	one-row dense Q5_K: 1,915 us on all cards, 618 card 0, 291 routed; q_b 22.6, output_a 17.6, output_b 23.7, head 288 us
+12-25 10:49:05	1	RANK	dense_q5k_row1	2.8	2.26	kernels run at half of the memory speed; arithmetic, address unit and memory each need half of the time
+12-25 10:49:05	1	LOOKUP	split over cards +270 us (onelayer, refuted), O_A+O_B pair -93 us (dsmoe), joined router refuted, second queue no gain; no lane tried rows interleaved in card memory at one row; dsdense lane layout is for six rows
+12-25 10:49:05	1	PROVE	dense-r64	457
+12-25 10:49:06	1	CPU	dense-r64	457
+12-25 10:53:53	1	CARD	r64-p1200	rc=0
+12-25 13:02:31	1	LEARN	457	323	mega15e, 60 pairs, -323 [-415,-202] us, bit-equal, but against the O_A+O_B pair and not against separate launches as forecast; card launches 10 to 13 percent slower than simulated (O_A 14.5 -> 16.6). Second copy displaces about 564 experts: net 155 to 254 us without draft, a loss with draft
+12-25 13:04:16	2	MEASURE	clmega/work/traces/mega15e-trace.tsv	one row, arm 3: matrices -20/-35/-50 % are worth 1158/2016/2852 us per step; six rows -3777/-6514/-9205 (mega14 replay, GOAL-PATHS)
+12-25 13:04:16	2	RANK	dense_q5k_m6	9.9	5	q_b, O_A, O_B at six rows 56.8/51.0/55.0 us per layer on the card; floor of 6 multiply-adds per weight is 14 us for q_b; today 1.7 times that in unpacking, scales, waiting and uneven waves
+12-25 13:04:16	2	LOOKUP	dsdense lane layout -5 us per launch (old 32-lane tree, LDS limited), planar split-K not bit-equal, my r64 six-row with 6 unequal wave kinds: q_b 41.0, O_A 53.3, O_B 46.4 us simulated; clrace2 has 2 rows, same layout as today. New: layout of 8 equal parts
+12-25 13:50:17	2	PROVE	dense-p8	1596
+12-25 13:50:49	2	CPU	dense-p8	1596

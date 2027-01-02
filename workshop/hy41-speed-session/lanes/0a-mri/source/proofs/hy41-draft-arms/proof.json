@@ -1,0 +1,23 @@
+{
+ "claim": "Whole three-card DFly2.1 draft step with real weights at short (pos 1) and long (pos 2048) context: time plain, split attention, split + eight-wave products, and split + eight-wave + LDS-q/shared-value attention (score2/sum2); every arm must equal the CPU reference and the three cards must agree. No raw target credit.",
+ "baseline_us": 11000,
+ "forecast_us": 9839,
+ "inputs": [
+  {"value": 11000, "label": "ESTIMATE", "source": "draft/work/TRIALS.md T3/T8: about 11 ms per draft step per card before a whole-step trace"},
+  {"value": 337.4, "label": "MEASURED", "source": "draft/work/cards/mm3-attn1.log attention M=7 heads=11 positions=263 us"},
+  {"value": 105.1, "label": "MEASURED", "source": "draft/work/cards/mm4-attn2.log split attention M=7 heads=11 positions=263 us"},
+  {"value": 951.4, "label": "MEASURED", "source": "draft/work/cards/mm3-attn1.log attention M=7 heads=11 positions=2048 us"},
+  {"value": 357.4, "label": "MEASURED", "source": "draft/work/cards/mm4-attn2.log split attention M=7 heads=11 positions=2048 us"},
+  {"value": 3000, "label": "MEASURED", "source": "draft/work/cards/mm1.log mm7 products 878 MiB per card, us"},
+  {"value": 161.5, "label": "DERIVED", "source": "draft/work/TRIALS.md T4: sum kernel logical latent traffic MB at 2048 positions for 7 queries x 11 heads"},
+  {"value": 90, "label": "DERIVED", "source": "existing score kernel q rereads MB at 2048 positions (7 x 576 x 4 B x 514 pools x 11 heads)"}
+ ],
+ "iron_rule": [["inspect", "--hw", "3x_mi50_gfx906", "--model", "hy41_iq3s_tp3", "--workload", "all"]],
+ "refuted_if": "the best split-family arm is not under 9839 us at position 2048, or any arm's 7 picked tokens differ from the CPU reference, or hidden relL2 exceeds 2e-5, or confidence max difference exceeds 5e-5, or the three cards disagree",
+ "impact": {"rows": 7, "parts": [{"op": "draft_attention", "layers": 5, "delta_us": 232.3, "block": "draft attention q/score/score2/sum/sum2/value"}], "step_us_saved": 1161.5},
+ "checks": {
+  "correct": "draft/work/gpu-cpu.log: test_hy41_draft_ex_emu (sum/pick/embed/copy exact vs double), test_hy41_draft_emu (all draft kernels incl score2/sum2 vs double; split2 relL2 <=3.01e-7 at 263 and 2041 positions), block-real.log, checkblock.log; card job compares all arms to draft/work/cases/*.dfref",
+  "addresses": "tests/test_hy41_draft_addr.cpp: every argument address and pool index of both cases x 4 arms x 3 cards x stamped/plain lists against that card's allocations; work/addrcheck.log (11712 launches, 43104 addresses PASS; negatives rejected)"
+ },
+ "cpu_check": {"log": "draft/work/gpu-cpu.log"}
+}

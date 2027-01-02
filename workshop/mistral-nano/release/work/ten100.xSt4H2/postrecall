@@ -1,0 +1,3 @@
+set -eu
+sed -n '/^row probe/,/^ARM wall\|^LENGTH /p' "$1.log" >"r$1.log"
+python3 -B ../packed/one/score.py "r$1.log" |cut -c1-143

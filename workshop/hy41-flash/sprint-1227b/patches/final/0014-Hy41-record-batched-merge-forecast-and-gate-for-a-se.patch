@@ -1,0 +1,49 @@
+From bac302c60ea0a49c3b872ff21f4f5db8678251ff Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 15:35:36 +0100
+Subject: [PATCH 14/23] Hy41: record batched merge forecast and gate for a
+ separate device pair
+
+---
+ proofs/hy41-merges/p.json     |  8 ++++++++
+ proofs/hy41-merges/proof.json | 13 +++++++++++++
+ 2 files changed, 21 insertions(+)
+ create mode 100644 proofs/hy41-merges/p.json
+ create mode 100644 proofs/hy41-merges/proof.json
+
+diff --git a/proofs/hy41-merges/p.json b/proofs/hy41-merges/p.json
+new file mode 100644
+index 00000000..11d98f78
+--- /dev/null
++++ b/proofs/hy41-merges/p.json
+@@ -0,0 +1,8 @@
++{
++ "id":"hy41-merges", "context":8192,
++ "changes":[{"op":"index_scan","before_us":107.276,"after_us":75.146,
++ "before":{"label":"MEASURED","source":"Choice/merge substage only: 8K drafts M4 mri/1227/passes_all.csv card 0 index_merge sum 1287.32 us / 12 stamped layers (4 far_merge launches per group, launch_lists.csv)."},
++ "after":{"label":"DERIVED","source":"107.276 - (2 x 22.52 - 12.91) us = 75.146. Sim d6476e8ccf61 with ready cells. Credit just two of four native launch durations, retaining two for overlap/polling, plus full measured residual; no extra launch credit."},
++ "launches_saved":0}],
++ "refuted_if":"Any output mismatch, raw regression or 8K verify4 under 386 us better in a paired comparison; local cell simulation does not reproduce peer timing."
++}
+diff --git a/proofs/hy41-merges/proof.json b/proofs/hy41-merges/proof.json
+new file mode 100644
+index 00000000..6ea1e428
+--- /dev/null
++++ b/proofs/hy41-merges/proof.json
+@@ -0,0 +1,13 @@
++{
++ "claim":"Opt-in VJ_HY41_MERGE_ROWS=1: merge four sender-list triplets independently in four workgroups, compact by wave masks instead of two workgroup prefixes and one contended atomic per winner. ESTIMATE 8K verify4 only.",
++ "baseline_us":20454.2,"forecast_us":20068.64,
++ "inputs":[
++  {"label":"MEASURED","source":"mri/1227/steps.csv 8K drafts M4 plain, and passes_all.csv stamped index_merge card 0 for M1,2,3,4 in us", "value":[20454.2,386.124,684.376,989.644,1287.32]},
++  {"label":"DERIVED","source":"Fake HIP d6476e8ccf61 pos8191 4 ready list triplets; 4*22.52-12.91 us/layer gross, discount two full singles per layer for possible overlap and peer delays; no separate launch saving.","value":385.56}
++ ],
++ "impact":{"step_us_saved":385.56,"rows":4,"scope":"8K verify pass, full 4-way only, NOT additive with scan"},
++ "refuted_if":"Any ID or hash mismatch, slower raw, or less than 386 us paired verify4 improvement at 8K. No promotion without a hardware pair.",
++ "iron_rule":[["prove","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--proposal","p.json"]],
++ "cpu_check":{"log":"spa/work/merges-check.log"},
++ "simulator":{"version":"d6476e8ccf61","log":"spa/work/merges-sim.log"}
++}
+-- 
+2.43.0
+

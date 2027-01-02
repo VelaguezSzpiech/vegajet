@@ -1,0 +1,15 @@
+set -eu
+cd "$P"
+w=$B/spec5
+export VJ_ALLOW_GPU=0
+base=$B/bench-path-a
+dest=$w/$1
+shift
+mkdir -p "$dest"
+(cd "$base"; sha256sum --quiet -c SHA256SUMS)
+cp "$base"/*.co "$dest/"
+bash "$B/verified-build" 'Spec5 measurement host' bash "$B/host" "$dest" -DM5N_CONCISE -DM5N_INT8_ROWS=1 -DM5N_FAST_BENCH -DM5N_TAGS -DM5N_TURBO_MAX=100 "$@" >"$dest/build.log" 2>&1 || { tail -13 "$dest/build.log"; exit 1; }
+(cd "$dest"; sha256sum vj_m5n_engine long20_*.co >SHA256SUMS; sha256sum --quiet -c SHA256SUMS; diff -u <(grep '\.co$' "$base/SHA256SUMS") <(grep '\.co$' SHA256SUMS))
+python3 -B tests/m5n_fast_emu/poll_check.py "$dest/"*.co >"$dest/polls"
+tail -1 "$dest/polls"
+bash "$B/protect" "Spec5 host module identity"

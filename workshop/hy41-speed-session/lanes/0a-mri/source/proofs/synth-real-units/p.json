@@ -1,0 +1,62 @@
+{
+ "id": "synth-real-units",
+ "changes": [
+  {
+   "op": "down",
+   "format": "IQ3_XXS",
+   "before_us": 42.2,
+   "after_us": 15.7,
+   "before": {
+    "label": "MEASURED",
+    "source": "core/work/trace1.log via synth/work/blocks/trace1.tsv, slowest card per layer, stamp of 1.6 us included, layers 1-7"
+   },
+   "after": {
+    "label": "MEASURED",
+    "source": "dsexp probe down_unit_iq3xxs alone on one card; in-step value is what this run measures"
+   }
+  },
+  {
+   "op": "gate_up",
+   "format": "IQ3_XXS",
+   "before_us": 50.5,
+   "after_us": 27.7,
+   "before": {
+    "label": "MEASURED",
+    "source": "core/work/trace1.log via synth/work/blocks/trace1.tsv, slowest card per layer, stamp of 1.6 us included, layers 16-18"
+   },
+   "after": {
+    "label": "MEASURED",
+    "source": "dsexp probe gu_unit_iq3xxs alone on one card; in-step value is what this run measures"
+   }
+  },
+  {
+   "op": "gate_up",
+   "format": "IQ2_S",
+   "before_us": 33.2,
+   "after_us": 27.9,
+   "before": {
+    "label": "MEASURED",
+    "source": "core/work/trace1.log via synth/work/blocks/trace1.tsv, slowest card per layer, stamp of 1.6 us included, layers 6-14"
+   },
+   "after": {
+    "label": "MEASURED",
+    "source": "dsexp pack2 dictionary alone on one card; in-step value is what this run measures"
+   }
+  },
+  {
+   "op": "gate_up",
+   "format": "IQ2_XXS",
+   "before_us": 30.1,
+   "after_us": 27.1,
+   "before": {
+    "label": "MEASURED",
+    "source": "core/work/trace1.log via synth/work/blocks/trace1.tsv, slowest card per layer, stamp of 1.6 us included, layers 1-5"
+   },
+   "after": {
+    "label": "MEASURED",
+    "source": "dsexp pack3 alone on one card; in-step value is what this run measures"
+   }
+  }
+ ],
+ "refuted_if": "under 200 us saved per step on the real model"
+}

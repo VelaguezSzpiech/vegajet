@@ -1,0 +1,56 @@
+{
+  "ok": true,
+  "status": "PASS",
+  "kernel": "vj_ds41_raw_wob_mega",
+  "vgpr": 40,
+  "sgpr": 48,
+  "lds": 8440,
+  "text": 15576,
+  "x4_per_wait": 0.433,
+  "hazards": 0,
+  "errors": [],
+  "banned_asm": [],
+  "audit_flags": [
+    "low_x4_per_wait=0.43"
+  ],
+  "audit_status": "FLAG(low_x4_per_wait=0.43)",
+  "kernels": [
+    {
+      "name": "vj_ds41_raw_wob_mega",
+      "vgpr": 40,
+      "sgpr": 48,
+      "lds": 8440,
+      "scratch": 0,
+      "text": 15576,
+      "kernarg_segment_size": 624,
+      "wavefront": 64,
+      "x4_per_wait": 0.433,
+      "hazards": 0,
+      "audit_status": "FLAG(low_x4_per_wait=0.43)",
+      "audit_flags": [
+        "low_x4_per_wait=0.43"
+      ],
+      "load_use_hazards": 0,
+      "terminal_hazards": 0,
+      "barrier_hazards": 0,
+      "load_use_min": 2,
+      "load_use_avg": 12.29,
+      "ins": 3052,
+      "vmem_loads": 105,
+      "vmem_x4": 26,
+      "vmcnt0_waits": 60,
+      "mul_u32": 0,
+      "errors": [],
+      "status": "PASS"
+    }
+  ],
+  "compile_ms": 1100.54,
+  "gate_ms": 129.19,
+  "total_ms": 1229.73,
+  "pch_build_ms": 0.0,
+  "pch_used": true,
+  "fallback": null,
+  "hsaco": "/srv/dev-bulk/vj-ds41-swarm/w67_wob40_x4_bw/vj_ds41_raw_wob_mega.hsaco",
+  "src": "/srv/dev-bulk/vj-ds41-swarm/w67_wob40_x4_bw/vj_ds41_raw_wob_mega.hip",
+  "out": "/srv/dev-bulk/vj-ds41-swarm/w67_wob40_x4_bw/vj_ds41_raw_wob_mega.hsaco"
+}

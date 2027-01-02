@@ -1,0 +1,19 @@
+set -eu
+cd "$P"
+w=$B/swarm4
+export VJ_ALLOW_GPU=0 TMPDIR="$w/tmp"
+for k in q8 turbo turbo-max;do
+ dest="$w/fast-$k"
+ base="$B/path-a/$k"
+ mkdir "$dest"
+ (cd "$base";sha256sum --quiet -c SHA256SUMS)
+ cp "$base"/*.co "$dest/"
+ flags=()
+ if [[ $k != q8 ]];then flags+=(-DM5N_INT8_ROWS=1);fi
+ if [[ $k == turbo-max ]];then flags+=(-DM5N_TURBO_MAX=100);fi
+ taskset --cpu-list 23 nice -n 19 ionice -c 3 bash "$B/verified-build" "Fast $k capability check" bash "$B/host" "$dest" -DM5N_CONCISE "${flags[@]}" > "$w/fast-$k.log" 2>&1 || { tail -9 "$w/fast-$k.log";exit 1; }
+ (cd "$dest";sha256sum vj_m5n_engine long20_*.co >SHA256SUMS;sha256sum --quiet -c SHA256SUMS; diff -u <(grep '\.co$' "$base/SHA256SUMS") <(grep '\.co$' SHA256SUMS))
+ python3 -B tests/m5n_fast_emu/poll_check.py "$dest/"*.co >"$w/fast-$k-poll.log"
+ tail -1 "$w/fast-$k-poll.log"
+ bash "$B/protect" "Fast Track 4 $k modules"
+done
