@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""search.py WORDS... [--engine NAME] [--kind win|dead_end|failure_cause|hardware_cliff] [-n 15]
+"""search.py WORDS... [--engine NAME] [--kind win|dead_end|failure_cause|hardware_cliff|external_benchmark] [-n 15]
 Search what was already tried on VegaJet. Run it before starting an idea. Ranked with SQLite full-text search; needs only Python."""
 import argparse, json, os, re, sqlite3
 p = argparse.ArgumentParser(description=__doc__)
@@ -8,8 +8,16 @@ a = p.parse_args()
 db = sqlite3.connect(':memory:')
 db.execute('CREATE VIRTUAL TABLE e USING fts5(title, summary, impact, arch_tags, engine, kind, source_path)')
 K = ('title', 'summary', 'impact', 'arch_tags', 'engine', 'kind', 'source_path')
-for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'kb.jsonl'), encoding='utf-8'):
-    r = json.loads(l); db.execute('INSERT INTO e VALUES (?,?,?,?,?,?,?)', [str(r.get(k) or '') for k in K])
+kb_dir = os.path.dirname(os.path.abspath(__file__))
+# Keep dated outside evidence out of the generated local experiment ledger.
+for name in ('kb.jsonl', 'external_benchmarks.jsonl'):
+    path = os.path.join(kb_dir, name)
+    if name != 'kb.jsonl' and not os.path.exists(path):
+        continue  # Older standalone installations only copy the local ledger.
+    with open(path, encoding='utf-8') as rows:
+        for line in rows:
+            r = json.loads(line)
+            db.execute('INSERT INTO e VALUES (?,?,?,?,?,?,?)', [str(r.get(k) or '') for k in K])
 q = ' OR '.join(f'"{w}"' for w in re.findall(r'\w+', ' '.join(a.words)))
 n = 0
 for r in db.execute('SELECT title, summary, impact, engine, kind, source_path FROM e WHERE e MATCH ? ORDER BY rank', (q,)):

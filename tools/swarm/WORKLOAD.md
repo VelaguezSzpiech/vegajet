@@ -16,6 +16,9 @@ The count-only database lives under `$DEV_BULK/swarm-work/metrics-UID` with a us
 - The installed nano-loop defaults to Turbo. Use `--q8` for Q8. At up to four lanes it selects Fast when starting a server, and reuses a matching warm swarm. Checked map jobs with `--effort auto` start at medium and retry at max. Each completed single item frees a slot while its answer is being checked.
 - For independent non-sensitive items, opt into `nano-loop map ... --batch-size 5 --check 'checker {} {item}'`. The two placeholders are paths to the answer and original input. Use a meaningful checker. Grouping requires 50 first-pass verified single answers, exact agreement on all 50 grouped answers, a second checker pass and lower elapsed time. Each subsequent answer must pass its own check. Malformed groups or failures trigger singleton fallback within the retry budget. No cross-session merging occurs. Leave grouping off for unrelated or confidential inputs.
 
+For evidence on choosing Nano for checked terminal and coding work, see the
+[OpenEvals v0.3 quality comparison](../../docs/models/MISTRAL5_NANO.md#external-agentic-quality-openevals-v03). It is not a native throughput ranking. Include the relevant excerpt in the loop’s task context when workers need it; do not change pinned model choices on its basis.
+
 ## Interpreting the numbers
 
 Queue time measures admission only. Service time includes the HTTP call and any waiting inside the backend. Active rates use native counters when present. Nano generates its first token during prefill. Missing timing fields are null. Streaming metrics need events containing usage or timings. Window output counts completed calls, including reasoning if counted by the backend.
