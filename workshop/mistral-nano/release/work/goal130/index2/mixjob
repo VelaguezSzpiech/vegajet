@@ -1,7 +1,0 @@
-#!/bin/bash
-set -euo pipefail
-input=$(realpath "${1:?need capture blocks.bin}")
-cd "$(dirname "$0")"
-umask 077
-gpuq verify
-python3 -IB mixwatch.py "$input"

@@ -1,8 +1,0 @@
-set -eu
-cd "$(dirname "$(realpath "$0")")"
-test ! -e combined.log
-test "$(stat -c%s whole/scores.bin)" = 25559184
-grep -q 'FINISH paused 0.0' whole.log
-gpuq explain --cards 0
-gpuq run --cards 0 --power-cap 175 --max-sec 140 --wait 90 --stop-on-disconnect --purpose nano-screen --desc "Verify exact sharded top-k on real rank-zero scores plus transposed Q8 and selective W4 dense projections on card 0." -- bash "$PWD/combinedjob" >combined.log 2>&1
-tail -n6 combined.log

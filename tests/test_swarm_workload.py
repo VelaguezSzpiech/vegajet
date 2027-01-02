@@ -77,13 +77,20 @@ class Tests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        # Exercise the published workshop skill on CI without the operator's
-        # home, installed commands, real GPU, model, or live backend.
+        # The workshop is a separate repository. No network or installed
+        # operator commands are accessed by these tests. An explicitly
+        # supplied workshop checkout opts into the three integration cases.
         home = Path(self.tmp.name)/"home"
         self.bin = home/".local/bin"
         self.bin.mkdir(parents=True)
         self.loop = self.bin/"nano-loop"
-        self.loop.symlink_to(ROOT/"workshop/skills/nano-loop/scripts/nano_loop.py")
+        workshop = os.environ.get("VEGAJET_WORKSHOP_DIR")
+        self.have_workshop = workshop is not None
+        if self.have_workshop:
+            scripts = Path(workshop).expanduser().resolve()/"skills/nano-loop/scripts"
+            self.assertTrue((scripts/"nano_loop.py").is_file() and (scripts/"flow.py").is_file(),
+                            "VEGAJET_WORKSHOP_DIR must contain skills/nano-loop/scripts")
+            self.loop.symlink_to(scripts/"nano_loop.py")
         for model in ("swarm", "hy41", "qwen4", "ds41"):
             (self.bin/(model+"-delegate")).symlink_to(ROOT/"tools/swarm"/(model+"_delegate.py"))
         (self.bin/"nano-delegate").symlink_to(ROOT/"tools/m5n/nano_delegate.py")
@@ -203,7 +210,8 @@ class Tests(unittest.TestCase):
                 t.join()
 
     def test_installed_loop(self):
-        self.assertTrue(self.loop.is_file(), "include workshop/skills/nano-loop in this checkout")
+        if not self.have_workshop:
+            self.skipTest("set VEGAJET_WORKSHOP_DIR to a local vegajet-workshop checkout to run the published Nano skill")
         d=Path(self.tmp.name)
         (d/'task').write_text('Respond OK')
         (d/'items').write_text('a\nb\nrejectme\nc\n')
@@ -245,7 +253,8 @@ class Tests(unittest.TestCase):
             self.assertIsNone(w.grouped_answers(bad,[2]))
 
     def test_checked_groups(self):
-        self.assertTrue(self.loop.is_file(), "include workshop/skills/nano-loop in this checkout")
+        if not self.have_workshop:
+            self.skipTest("set VEGAJET_WORKSHOP_DIR to a local vegajet-workshop checkout to run the published Nano skill")
         d=Path(self.tmp.name)
         (d/'task').write_text('Copy each input')
         (d/'items').write_text(''.join(f'{i}\n' for i in range(55)))
@@ -270,7 +279,8 @@ class Tests(unittest.TestCase):
                 t.join()
 
     def test_worker_choice(self):
-        self.assertTrue(self.loop.is_file(), "include workshop/skills/nano-loop in this checkout")
+        if not self.have_workshop:
+            self.skipTest("set VEGAJET_WORKSHOP_DIR to a local vegajet-workshop checkout to run the published Nano skill")
         import runpy
         from types import SimpleNamespace
         ns=runpy.run_path(str(self.loop))

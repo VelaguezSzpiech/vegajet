@@ -4,7 +4,7 @@
 // Compute groups 0..cgroups-1: load x once into registers, stream-push 3-row stack cells directly from LDS
 // to both peers + local output (parallel 3-thread reduction), then compute gate rows with q8_row1-style
 // pipelined put(sum16(prev)) and single Phase-2 barrier (32-row LDS buffer). Bit-exact to q8_row1_nb12.
-#include "ops/kernels/vj_hy41_q8_role.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8_role.hiph"
 #ifdef HY41_EMU
 #define GP(T, v) reinterpret_cast<T*>(v)
 using U4 = uint4;
@@ -13,7 +13,7 @@ using U4 = uint4;
 #define GP(T, v) VJ_GLOBAL_PTR(T, v)
 typedef uint32_t U4 __attribute__((ext_vector_type(4)));
 #endif
-#include "ops/kernels/vj_hy41_gather_one.hiph"
+#include "ops/kernels/hy41/vj_hy41_gather_one.hiph"
 
 using namespace vegajet::hy41;
 

@@ -1,2 +1,0 @@
-cd /srv/dev/projects/hy41-flash/ffn/trips; OUT=/srv/dev-bulk/builds/hy41/ffn/trips/x ONLY=site4_send64_mix_poll1 timeout 110 ../../light.sh tools/hy41_ffn_build.sh kernels 2>&1 | tail -1 | cut -c1-200
-SIMT=1 ../../sim.sh timeout 100 python3 -B tools/hy41_site_mix_sim.py /srv/dev-bulk/builds/hy41/ffn/trips/mod/site4_send64_mix.hsaco /srv/dev-bulk/builds/hy41/ffn/trips/x/mod/site4_send64_mix_poll1.hsaco quick

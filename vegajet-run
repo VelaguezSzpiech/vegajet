@@ -22,9 +22,6 @@ import argparse, glob, hashlib, json, os, pathlib, shlex, shutil, signal, subpro
 
 REPO = pathlib.Path(__file__).resolve().parent
 HOME = pathlib.Path(os.environ.get("VEGAJET_HOME") or REPO).resolve()
-sys.path.insert(0, str(REPO / "tools/swarm"))
-from launch_profiles import QWEN4_PROFILES
-
 ENGINES = json.loads((REPO / "engines/engines.json").read_text())
 for f in (f for e in ENGINES.values() for f in e["files"] if "ext" in f):
     f["path"] += "." + f["ext"]
@@ -49,24 +46,6 @@ def build_dir(name):
 
 def mistral_build_dir(long_swarm=False, turbo=False):
     return build_dir("mistral-nano-turbo" if turbo else "mistral-nano-long" if long_swarm else "mistral-nano")
-
-
-def validate_assets(d, files, dirs=(), executable=()):
-    missing = [str(d / name) for name in files if not (d / name).is_file()]
-    missing += [str(d / name) for name in dirs if not (d / name).is_dir()]
-    missing += [str(d / name) for name in executable if not os.access(d / name, os.X_OK)]
-    if missing:
-        die("missing required artifacts: " + ", ".join(missing))
-
-
-def hy41_assets(b, d):
-    validate_assets(b, ("hy41_serve.py", "hy41_text.py", "chat_template.jinja", "tokenizer.json",
-                        "page.html", "arm.txt", "one-base.txt", "k-attn.txt", "k-en3.txt", "k-walk.txt",
-                        "k-en3-rt.txt", "k-exp.txt", "k-one.txt"),
-                    dirs=("mod", "pmod"), executable=("hy41_flash",))
-    validate_assets(d, ("Hy4.1-flash-IQ3_S-00001-of-00002.gguf",
-                        "Hy4.1-flash-IQ3_S-00002-of-00002.gguf", "engram/layer1-prefix.bin",
-                        "dfly2.1/model-00132-of-00132.safetensors", "dfly2.1/dfly2.1-q8_0.safetensors"))
 
 
 def mi50():
@@ -217,27 +196,56 @@ def build(a):
         run(["cmake", "-S", REPO, "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVEGAJET_CPU_ONLY=ON"], env=env)
         run(["bash", REPO / "engines/build_iq1m.sh", out], env=env)
         tested_kernels("iq1m", out)
-    if a.name == "hy41":
-        # The public staging script cannot build or ship the tuned binary/assets.
-        print(f"Staged Hy4.1 frontend in {out}; install the required runtime assets there before serving.")
-        return
     (out / "BUILT").write_text("ok\n")
     print(f"OK: {a.name} is built in {out}")
 
 
 # ---- serve ------------------------------------------------------------------------------------------------------------
+def hy41_decode_trial(a, folder, env):
+    """Expose the frozen decode experiments only on matching diagnostic packs."""
+    selector = getattr(a, "hy41_decode", None)
+    marker = folder / "decode-trial"
+    if not selector and not marker.exists():
+        return
+    builds = {
+        "D01": "35aa696625d59b00d8e09b809bb1faf2148c188fa8809f98f332d816c4d5b6cd",
+        "D02": "6bb18ae1435e380f0c266a13e26218a449bfda02c9728f73cad2a1f0d69a7472",
+        "D01_D02": "2fcb72f8af3ffce37c3905e1a55d997a70e076a686d9a5fd327f469353eff860",
+        "D01_D02_AUDIT": "0992f84f80bcd15bab5505ebd705150aab6f0691162220c2e19a903e4f6833be",
+    }
+    if (selector not in ("control", "D01", "D02", "D01_D02") or not marker.is_file() or
+            not a.stock or not a.reset_far_padding or a.trace_committed != 2 or a.prefix_ram or
+            a.session_mib is not None or a.session_slots is not None or a.ctx != 1048576):
+        die("decode trial requires a sealed trial pack, explicit control/arm, stock, 1M context, reset, detail 2 and no sessions")
+    tag = marker.read_text().strip()
+    if tag not in builds or digest(folder / "hy41_flash") != builds[tag]:
+        die("unrecognized HY41 decode host")
+    if selector != "control" and not set(selector.split("_")).issubset(tag.split("_")):
+        die("requested HY41 decode trial is missing from this host")
+    if "D02" in tag:
+        module = folder / "mod" / "d02" / "vj_hy41_d02.hsaco"
+        pin = "e2d41201f29f20fb53fb5cb765c428e232e6bcd47442523e3977e2f81cb49778"
+        if (not module.is_file() or digest(module) != pin or
+                (module.parent / "SHA256SUMS").read_text() != f"{pin} 26656 {module.name}\n"):
+            die("unrecognized HY41 screen module or inventory")
+    if "D01" in selector:
+        env["VJ_HY41_COPY_INDEX"] = "1"
+    if "D02" in selector:
+        env["VJ_HY41_SCREEN_ROWS"] = "1"
+
+
 def command(a):
     """The server's command line and environment. Switches of experiments never reach it."""
     if a.name not in SERVE_MODELS:
         die(f"no registered serve runner for {a.name}")
     spec = ENGINES[a.name]
-    if a.ctx is not None and not 1 <= a.ctx <= spec["max_ctx"]:
+    if a.name != "hy41" and a.ctx is not None and not 1 <= a.ctx <= spec["max_ctx"]:
         die(f"--ctx must be in [1, {spec['max_ctx']}] for {a.name}")
     if a.chats is None:
         a.chats = 4 if a.name in ("qwen4", "mistral-nano") else 1
-    if not 1 <= a.chats <= spec["max_chats"]:
+    if a.name != "hy41" and not 1 <= a.chats <= spec["max_chats"]:
         die(f"--chats must be in [1, {spec['max_chats']}] for {a.name}")
-    if a.turbo and (a.name != "mistral-nano" or a.chats < 5):
+    if a.name != "hy41" and a.turbo and (a.name != "mistral-nano" or a.chats < 5):
         die("--turbo requires the packed mistral-nano build (5–10 chats)")
     if a.name == "qwen4":
         ctx = a.ctx if a.ctx is not None else 122880
@@ -245,8 +253,6 @@ def command(a):
             die("qwen4: at least 64 tokens; up to 16 chats at 262144, or 30 at 122880")
         if not 0 < a.park_gb <= 12:
             die("--park-gb must be in (0, 12] GiB")
-    if a.name == "hy41" and a.chats != 1:
-        die("the public hy41 frontend serves one active chat; use router --swarm with an installed hy41-c2/c3/c4 profile")
     b, d = build_dir(a.name), model_dir(a)
     if a.name == "mistral-nano":
         # The packed binary always allocates ten lanes. Cap request admission, not
@@ -281,13 +287,38 @@ def command(a):
         return [str(b / "vegajet"), "serve", str(d), "--gpu", "0,1,2", "--tp", "3", "--slots", "1", "--ctx", ctx, "--hsaco-dir", str(b / "hsaco"),
                 "--host", "127.0.0.1", "--model-id", "ds41", "--max-body-mib", "64", "--enable-thinking", "--reasoning-format", "auto", "--port", port], env
     if a.name == "hy41":
-        ctx = str(a.ctx or 1048576)
-        hy41_assets(b, d)
-        if not a.stock and (d / "overlay").is_dir():
-            validate_assets(b, ("overlay.so",))
-        cmd = [sys.executable, "-B", str(b / "hy41_serve.py"), "--port", port, "--ctx", ctx, "--work-dir", str(d)]
+        ctx = str(1048576 if a.ctx is None else a.ctx)
+        if not 4096 <= int(ctx) <= 1048576 or int(ctx) % 128:
+            die("hy41 context must be a multiple of 128 within 4096..1048576")
+        if a.chats != 1 or a.turbo:
+            die("hy41 backend supports one active session and native precision only")
+        if not (b / "runtime.sha256").is_file():
+            die("invalid HY41 runtime manifest: missing runtime.sha256; build the pinned HY41 pack first")
+        if subprocess.call(["sha256sum", "-c", "--quiet", "runtime.sha256"], cwd=b):
+            die("invalid HY41 runtime manifest")
+        if subprocess.call([sys.executable, "-B", b / "resolve.py", d]):
+            die("invalid pinned HY41 assets")
+        hy41_decode_trial(a, b, env)
+        if a.trace_committed or a.reset_far_padding:
+            if (b / "diagnostic").read_text().strip() != "1":
+                die("trace and padding flags require the HY41 diagnostic build")
+            if a.trace_committed:
+                env["HY41_TRACE_COMMITTED"] = str(a.trace_committed)
+            if a.reset_far_padding:
+                env["HY41_RESET_FAR_PADDING"] = "1"
+        env["VJ_VA_SLIDE"] = "1"
+        cmd = [sys.executable, "-B", str(b / "guarded.py"), sys.executable, "-B",
+               str(b / "hy41_serve.py"), "--work-dir", str(d), "--port", port, "--ctx", ctx]
         if a.stock:
             cmd.append("--stock")
+        if a.prefix_ram:
+            cmd.append("--prefix-ram")
+        if a.session_mib is not None or a.session_slots is not None:
+            if (not a.reset_far_padding or a.prefix_ram or not a.stock or a.trace_committed != 2 or
+                a.session_mib != 768 or a.session_slots != 8 or not (b / "g-ram").is_file() or
+                (b / "g-ram").read_text().strip() != "1"):
+                die("G replay requires the G build, stock, committed detail 2, padding reset and 8 x 96 MiB of session RAM")
+            cmd.extend(["--session-mib", str(a.session_mib), "--session-slots", str(a.session_slots)])
         return cmd, env
     missing = [f["path"] for f in ENGINES[a.name]["files"] if not file_ok(d, f)]
     if missing:
@@ -314,6 +345,11 @@ def serve(a):
     if a.dry_run:
         print(shlex.join(cmd))
         return
+    if a.name == "hy41":
+        # Enter only from the project launcher, never queue a second lease.
+        if not os.environ.get("GPUQ_JOB_ID") or os.environ.get("GPUQ_CARDS") != "0,1,2":
+            die("HY41 needs the approved project card.sh TP3 job", 75)
+        os.execve(cmd[0], cmd, dict(env, VJ_ALLOW_GPU="1"))
     if shutil.which("gpuq") and not os.environ.get("GPUQ_JOB_ID"):
         sec = int(a.hours * 3600)
         os.execvp("gpuq", ["gpuq", "run", "--exclusive", "--wait", str(a.wait), "--max-sec", str(sec), "--stop-on-disconnect",
@@ -372,7 +408,7 @@ def show(a):
         built = (build_dir(n) / 'BUILT').exists()
         build_state = 'yes' if built else 'no'
         if n == 'hy41':
-            build_state = 'staged (external runtime required)' if (build_dir(n) / 'hy41_serve.py').is_file() else 'no'
+            build_state = 'native pack (manifest present; verify on serve)' if (build_dir(n) / 'runtime.sha256').is_file() else 'no'
         if n == 'mistral-nano':
             build_state += f"; packed: {'yes' if (mistral_build_dir(True) / 'BUILT').exists() else 'no'}"
             build_state += f"; turbo: {'yes' if (mistral_build_dir(True, True) / 'BUILT').exists() else 'no'}"
@@ -449,10 +485,17 @@ def main():
             q.add_argument("--ctx", type=int, help="context per chat: qwen4 up to 262144 at <=16 chats or 122880 at <=30; packed Nano up to 250880; hy41/deepseek up to 1048576")
             q.add_argument("--chats", type=int, help="concurrent chats, subject to the selected build and context")
             q.add_argument("--effort", choices=("xhigh", "high", "low", "off"), help="qwen4: thinking (default: xhigh)")
-            q.add_argument("--profile", help="named profile (including qwen4-250k and qwen4-118k); explicit flags override profile defaults")
+            q.add_argument("--profile", help="named profile (including qwen4-250k and qwen4-118k); HY41 named limits are fixed; other explicit flags override profile defaults")
             q.add_argument("--park-gb", type=float, help="qwen4: max parked KV cache GiB (capped <= 12)")
             q.add_argument("--turbo", action="store_true", help="mistral-nano: enable row-scaled INT8 BAR0 exchange")
+            q.add_argument("--trace-committed", type=int, choices=(1, 2), help="HY41 diagnostic committed IDs and bits, 2 adds tile checksums")
+            q.add_argument("--reset-far-padding", action="store_true", help="HY41 diagnostic far-tail clearing")
+            q.add_argument("--hy41-decode", choices=("control", "D01", "D02", "D01_D02"),
+                           help="explicit sealed HY41 decode parity trial")
             q.add_argument("--stock", action="store_true", help="hy41: disable Unbound overlay")
+            q.add_argument("--prefix-ram", action="store_true", help="hy41: explicitly allow local per-session prompt snapshots")
+            q.add_argument("--session-mib", type=int, help="hy41 G diagnostics: combined checkpoint budget in MiB")
+            q.add_argument("--session-slots", type=int, help="hy41 G diagnostics: held checkpoints, one active session")
             q.add_argument("--engram", help="deepseek: folder with checkpoint shards 47 and 48")
             q.add_argument("--dry-run", action="store_true", help="check the files and print the command, open no card")
             q.add_argument("--hours", type=float, default=0.5, help="only with a gpuq card queue: longest run")
@@ -463,12 +506,25 @@ def main():
         if not pf.is_file():
             die(f"profiles file missing: {pf}")
         doc = json.loads(pf.read_text())
-        profs = {**doc.get("profiles", doc), **QWEN4_PROFILES}
-        if a.profile in QWEN4_PROFILES and a.name != "qwen4":
-            die(f"{a.profile} is a Qwen4-only profile")
+        profs = doc.get("profiles", doc)
+        if a.profile.startswith("qwen4-"):
+            if a.name != "qwen4":
+                die(f"{a.profile} is a Qwen4-only profile")
+            # Pack-local HY41 wrappers do not have the full swarm helper tree.
+            # Import the shared shape table only for a named Qwen4 request.
+            sys.path.insert(0, str(REPO / "tools/swarm"))
+            from launch_profiles import QWEN4_PROFILES
+            profs = {**profs, **QWEN4_PROFILES}
         if a.profile not in profs:
             die(f"unknown profile {a.profile}; choose from: {', '.join(sorted(profs))}")
         pr = profs[a.profile]
+        if (a.profile.startswith("hy41-") and a.name != "hy41") or (pr.get("engine") and pr["engine"] != a.name):
+            die("profile is for a different engine")
+        if a.name == "hy41" and pr.get("ctx", 0) < 262144:
+            die("select an HY41 long profile")
+        if a.name == "hy41" and ((a.ctx is not None and a.ctx != pr.get("ctx")) or
+                                 (a.chats is not None and a.chats != pr.get("chats"))):
+            die("explicit HY41 limits conflict with the selected profile")
         if a.ctx is None and pr.get("ctx"):
             a.ctx = int(pr["ctx"])
         if a.chats is None and pr.get("chats"):
@@ -479,6 +535,11 @@ def main():
             a.turbo = True
         if a.park_gb is None and pr.get("park_gb"):
             a.park_gb = float(pr["park_gb"])
+    if a.what == "serve" and a.name != "hy41" and (a.trace_committed or a.reset_far_padding or a.prefix_ram or a.hy41_decode or
+                                                a.session_mib is not None or a.session_slots is not None):
+        die("diagnostic flags and prefix-ram require HY41")
+    if a.what == "serve" and a.chats is None:
+        a.chats = 1 if a.name == "hy41" else 4
     if a.what == "serve":
         a.effort = a.effort or "xhigh"
         a.park_gb = 12.0 if a.park_gb is None else a.park_gb

@@ -1,5 +1,0 @@
-# Coordinator decision
-
-See `REPORT.md` for the audit, parity matrix and projections. `dfly2_mtp_accept_fix.patch` contains CPU-tested host changes, no device code. The W71 unshortlisted M4 output matches the W74 239-byte M6 digest exactly; both candidate tables miss only 3/64 canonical IDs on that text. The 128 overlay really changes the bank, not the target. Neither a specific live divergence mechanism nor the requested speed/acceptance is proven offline.
-
-The missing datum is the first mismatching generated token on the same serialized input, and that window's per-row batch and same-plan scalar predictions. Capture with `VJ_DS41_VERIFY_SHADOW=1 VJ_DS41_VERIFY_TRACE=1 VJ_DS41_DSPARK_TRACE=1` in an unpruned diagnostic run. Compare raw, serial M6 plan and natural M6 before enabling either experimental switch. Keep `VJ_DS41_DSPARK_SHARD_ATTN` and `VJ_DS41_DSPARK_SPLICE` off for parity triage. The sharded M6 schedule adds three BAR0 reductions, so requires live approval and validation. No DS41-compatible DFly2 checkpoint found.

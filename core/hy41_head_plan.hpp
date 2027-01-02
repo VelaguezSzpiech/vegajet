@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "core/hy41_q8_plan.hpp"
-#include "ops/kernels/vj_hy41_head_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_head_abi.hpp"
 
 namespace vegajet::hy41 {
 // This selector is for a single token and the unmodified h1 logits only.

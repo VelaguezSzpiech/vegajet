@@ -12,7 +12,7 @@
 #include "ops/kernels/vj_global_ptr.hiph"
 #define GP(T, v) VJ_GLOBAL_PTR(T, v)
 #endif
-#include "ops/kernels/vj_hy41_rows_list_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_rows_list_abi.hpp"
 using namespace vegajet::hy41;
 #ifdef HY41_EMU
 #define LANES(r, c) { box[i] = (c) ? 1u : 0u; __syncthreads(); (r) = 0u; for (uint32_t q = 0; q < 64u; ++q) (r) |= uint64_t(box[q]) << q; __syncthreads(); }

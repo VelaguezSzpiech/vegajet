@@ -1,4 +1,0 @@
-xpair.cpp:10:11: warning: unused variable 'nm' [-Wunused-variable]
-   10 |  unsigned nm=0,tag=1;
-      |           ^~
-1 warning generated.

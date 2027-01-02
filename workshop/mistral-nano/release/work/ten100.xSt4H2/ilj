@@ -1,4 +1,0 @@
-set -eu
-gpuq verify
-source model
-exec ./ilin "${model[0]}"

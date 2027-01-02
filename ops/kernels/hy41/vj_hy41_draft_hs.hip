@@ -3,7 +3,7 @@
 //   hs_rows3  one group per tile of 64 rows, 8 waves of 6 records, three activation vectors in one pass over the int8 weights
 //   hs_bound  256 rows a group: correction c, upper bound of every row, largest lower bound of the group
 //   hs_pick   60 groups: rows at or above the threshold exactly, best of each group
-#include "ops/kernels/vj_hy41_rows_q8s.hiph"
+#include "ops/kernels/hy41/vj_hy41_rows_q8s.hiph"
 #include "core/hy41_draft.hpp"
 #include "core/hy41_draft_screen.hpp"
 

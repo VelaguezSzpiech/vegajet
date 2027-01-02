@@ -1,4 +1,7 @@
 {
+  "hy41-long-256k": {"ctx": 262144, "chats": 1, "reasoning_effort": "high", "temperature": 0.0},
+  "hy41-long-512k": {"ctx": 524288, "chats": 1, "reasoning_effort": "high", "temperature": 0.0},
+  "hy41-long-1m": {"ctx": 1048576, "chats": 1, "reasoning_effort": "high", "temperature": 0.0},
   "coding-single": {
     "ctx": 122880, "chats": 1, "reasoning_effort": "high",
     "max_thinking_tokens": 16384, "temperature": 0.2, "top_p": 0.95,

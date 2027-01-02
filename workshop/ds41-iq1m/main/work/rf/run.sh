@@ -1,2 +1,0 @@
-cd /srv/dev/projects/ds41-iq1m/main/work/rf
-for i in 1 2; do VJ_LANE=main /srv/dev/projects/ds41-iq1m/card.sh -c 0,1,2 -t 300 rf16-$i -- env VJ_IQ_VERIFY_FLOW=1 /srv/dev/projects/ds41-iq1m/main/work/rf/iqpd --verify-sweep /srv/ai/models/deepseek/deepseek-v4.1-flash-1214-iq1_s/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_S-00001-of-00005.gguf /srv/dev/projects/ds41-iq1m/iq1s/work/place/S302.place /srv/dev/projects/ds41-iq1m/main/work/rf/mod /srv/dev/projects/ds41-iq1m/main/work/t26/in26/fit-code.in 16; done

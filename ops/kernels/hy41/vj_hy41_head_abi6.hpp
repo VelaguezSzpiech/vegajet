@@ -23,7 +23,7 @@
 //   Followed by: uint16_t s64[24][64] (3072 B), float E_w[64] (256 B), float N_w[64] (256 B).
 //   Total on card 0 (40,320 rows, 630 tiles): 95,155,200 bytes = 95.155 MB (0.08862 GiB).
 #pragma once
-#include "ops/kernels/vj_hy41_head_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_head_abi.hpp"
 
 namespace vegajet::hy41 {
 constexpr uint32_t kHead6Abi = 0x48533632u;  // "HS62"

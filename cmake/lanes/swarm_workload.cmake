@@ -1,4 +1,4 @@
-# The checked-in Nano skill and fake loopback backends are sufficient on clean CPU CI.
+# CPU mock endpoints; set VEGAJET_WORKSHOP_DIR for the external skill integration.
 if(Python3_FOUND)
     add_test(NAME test_swarm_workload
              COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -s tests -p test_swarm_workload.py

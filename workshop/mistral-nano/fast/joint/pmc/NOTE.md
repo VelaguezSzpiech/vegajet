@@ -1,5 +1,0 @@
-# Gfx906 counter protocol
-
-Each dispatch uses a 64 MiB flush before each arm of the real-activation comparison. Profile iterations 3–5 after warmup. Medians use three dispatches of the same symbol. The two counter passes use the same probe and launch order. SQ_WAVES must agree. Counter times include profiler disturbance. Read bytes are derived from both TCC to EA read counters at 64 bytes per request with the 32-byte counters subtracted at 32 bytes per short request. GB/s is the median of bytes divided by dispatch nanoseconds in that pass. No assumption that every L2 miss is one external read.
-
-The separate effective rate counts N·3072·34/32 bytes once and divides by the matched uninstrumented full cold call time, including the stock reduction. It is not a DRAM counter. Captures contain actual Q8 inputs and 1024 rows of real weights replicated into the full five or four projection segments. Negative effective gains are retained. The integrated measurements are authoritative for deployment.

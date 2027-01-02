@@ -1,6 +1,0 @@
-t3-ram-b	results/btnlk-configs/t3-ram-4k.json	FAILED				
-t6-mmap	results/btnlk-configs/t6-mmap-4k.json	4096	20261109T1428Z-d476e7-t6-mmap	56.0	10.4		done
-t6-norowcache	results/btnlk-configs/t6-norowcache-4k.json	4096	20261109T1429Z-d476e7-t6-norowcache	54.3	18.4		done
-t7-spec0	results/btnlk-configs/t7-spec0-4k.json	FAILED				
-t7-spec1	results/btnlk-configs/t7-spec1-4k.json	FAILED				
-t7-spec3	results/btnlk-configs/t7-spec3-4k.json	4096	20261109T1431Z-d476e7-t7-spec3	55.1	54.2		done

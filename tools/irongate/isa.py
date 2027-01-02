@@ -1,7 +1,10 @@
 """Runs a gfx906 kernel (wave64) from its code object, instruction by instruction, for chosen work groups. Integer and FP32 results are real,
 memory that nobody defined reads as zero. Output: per wave the list of issued instructions with their memory lines, for timing.py.
 Unknown instructions stop with an error: nothing is guessed."""
+import glob
+import os
 import re
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -10,7 +13,19 @@ import warnings
 import numpy as np
 
 warnings.filterwarnings('ignore')
-OBJDUMP = '/opt/rocm/llvm/bin/llvm-objdump'
+
+
+def find_objdump():
+    """LLVM disassembler: IRONGATE_OBJDUMP, ROCm, then any LLVM of the system."""
+    rocm = os.environ.get('ROCM_PATH', '/opt/rocm')
+    for p in (os.environ.get('IRONGATE_OBJDUMP'), f'{rocm}/llvm/bin/llvm-objdump', shutil.which('llvm-objdump'),
+              *sorted(glob.glob('/usr/lib/llvm-*/bin/llvm-objdump'), key=lambda q: -int(re.search(r'llvm-(\d+)', q)[1]))):
+        if p and os.access(p, os.X_OK):
+            return p
+    raise SystemExit('irongate: llvm-objdump not found. Install it (Ubuntu: sudo apt-get install llvm) or set IRONGATE_OBJDUMP.')
+
+
+OBJDUMP = find_objdump()
 U, I, F = np.uint32, np.int32, np.float32
 LANES = np.arange(64)
 M32 = 0xffffffff

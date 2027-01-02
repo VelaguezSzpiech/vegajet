@@ -8,9 +8,9 @@
 //             vj_hy41_q8_v_fast_{16,32}             stationary-lat 32-lane dwordx4 values*sigmoid, <=1e-6 vs double
 //   Stage D2: vj_hy41_q8_out_{w8,w12,w16,s8,s16}    even-row fixed-tile attn_output, bit-exact vs nb24/nb12
 // Compile with -ffp-contract=off. Zero repacking, zero extra VRAM.
-#include "ops/kernels/vj_hy41_simd.hiph"
-#include "ops/kernels/vj_hy41_q8_abi.hpp"
-#include "ops/kernels/vj_hy41_q8_qk.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8_qk.hiph"
 #include "core/hy41_step_abi.hpp"
 
 namespace {

@@ -2,7 +2,7 @@
 // Compact POD kernel arguments (all <= 96 bytes, fit inside Launch::ka[256]) for the
 // zero-extra-VRAM q8s attention-matrix, Engram, layer-0 dense, and GPU repack kernels.
 #pragma once
-#include "ops/kernels/vj_hy41_q8s_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_abi.hpp"
 #include "core/hy41_step_abi.hpp"
 
 namespace vegajet::hy41 {

@@ -1,5 +1,0 @@
-#!/bin/bash
-set -euo pipefail
-export B=/srv/dev-bulk/builds/m5n/fast
-cd "$B/swarm4"
-exec $HOME/.local/bin/vj warm-arms --engine nano --nano-plan "$PWD/live.plan" --arms 'base;q8;turbo0;turbo;max' --cards 0,1,2 --max-sec 1800 --wait 60 --purpose nano-swarm-stage --desc 'Ten-slot staged Nano, golden control and guarded upgrades with full-vocabulary and private 250K/8K replay, one resident load.' "$@" --cmd $HOME/.local/bin/vj heat-guard -- bash "$PWD/job"

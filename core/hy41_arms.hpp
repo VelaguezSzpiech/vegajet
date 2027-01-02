@@ -7,7 +7,7 @@
 //   gate   only with attn: the rows of attn_gate as extra groups of the window and sparse launches; q_a and kv_a in one launch with dense
 //   attn   from "query norm" to "out" of every layer as the launches of core/hy41_attn_fuse.hpp (weights as they are, cache of the plain step plus V)
 #pragma once
-#include "ops/kernels/vj_hy41_join_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_join_abi.hpp"
 #include "core/hy41_gu_s64_step.hpp"
 #include "core/hy41_attn_fuse.hpp"
 #include "core/hy41_forward.hpp"

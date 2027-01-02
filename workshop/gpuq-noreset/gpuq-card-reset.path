@@ -1,8 +1,0 @@
-[Unit]
-Description=Start the single-card reset when the card fault guard notes a hang
-
-[Path]
-PathChanged=/var/lib/gpuq-faults/hang.json
-
-[Install]
-WantedBy=multi-user.target

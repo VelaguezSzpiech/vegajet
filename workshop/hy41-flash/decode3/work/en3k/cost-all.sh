@@ -1,1 +1,0 @@
-cd /srv/dev/projects/hy41-flash/decode3/work/en3k; B=/srv/dev-bulk/builds/hy41/split9; for k in 2 3 4; do timeout 1500 /srv/dev/projects/hy41-flash/sim.sh python3 cost.py $B/krow/e$k.txt $B/engg/mod 11 2>&1 | tail -3; done >> cost-today.log

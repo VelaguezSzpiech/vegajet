@@ -1,4 +1,0 @@
-Hydrogen. Offline Turbo KL CPU full-model module. Write attn.hpp namespace cpumass with these inline functions, AVX2 if useful. See P/ops/kernels/m5n/vj_m5n_attn_body.hiph, M5N_PACKED conventions, K8V4, 256 dimensions. No index selection needed.
-void store(uint8_t* kv400,const float* k256,const float* v256);
-void attend(const uint8_t* kv400xN,const uint32_t* positions2048,const float* q16x256,float* out16x256);
-Use exact same chunk/merge, Q-quantization as actual vj_m5n_engine.cpp low M decode, 16 heads split 6/5/5, inputs and outputs concatenated. Caller supplies already normalized projections, array contiguous. Caller parallelizes rows via OpenMP. No nested OMP. CPU test against independent oracle, g++ -std=c++20 -march=native -ffp-contract=off. Keep simple, no general services. Stop on success.

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DFly2.1 draft tail: SwiGLU of two halves, int8 screen for three rows, upper values with the logit correction, exact rows. See core/hy41_draft_tail.hpp.
-#include "ops/kernels/vj_hy41_draft_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_draft_common.hiph"
 #include "core/hy41_draft.hpp"
 #include "core/hy41_draft_tail.hpp"
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
-#include "ops/kernels/vj_hy41_head_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_head_abi.hpp"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::draft;
 namespace tail {

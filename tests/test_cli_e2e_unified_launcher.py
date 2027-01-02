@@ -4,6 +4,8 @@ import contextlib
 import concurrent.futures
 import http.client
 import http.server
+import hashlib
+import shutil
 import io
 import json
 import os
@@ -38,7 +40,8 @@ class UnifiedLauncher(unittest.TestCase):
              patch.object(Path, "is_file", return_value=True), \
              patch.object(Path, "is_dir", return_value=True), \
              patch("os.access", return_value=True), \
-             patch.dict(self.launch, file_ok=lambda *a: True), \
+             patch.dict(self.launch, file_ok=lambda *a: True, hy41_decode_trial=lambda *a: None), \
+             patch("subprocess.call", return_value=0), \
              patch("subprocess.Popen", side_effect=AssertionError("GPU process spawned")), \
              contextlib.redirect_stdout(stdout):
             self.launch["main"]()
@@ -228,14 +231,80 @@ class UnifiedLauncher(unittest.TestCase):
         model = ROOT / "synthetic-weights"
         cmd = self.dry("hy41", "--model", str(model))
         self.assertEqual(cmd[cmd.index("--work-dir")+1], str(model))
+        self.assertEqual(Path(cmd[2]).name, "guarded.py")
+        self.rejects("hy41", "--profile", "hy41-long-256k", "--ctx", "524288")
+        self.rejects("hy41", "--ctx", "4100")
+        self.rejects("hy41", "--ctx", "1048704")
+        self.rejects("hy41", "--chats", "4")
+        self.rejects("qwen4", "--trace-committed", "2")
+        self.rejects("hy41", "--session-slots", "8")
         stderr = io.StringIO()
         with patch.object(sys, "argv", ["vegajet-run", "serve", "hy41", "--dry-run"]), \
              patch.object(Path, "is_file", return_value=False), contextlib.redirect_stderr(stderr), \
              self.assertRaises(SystemExit):
             self.launch["main"]()
-        self.assertIn("tokenizer.json", stderr.getvalue())
+        self.assertIn("runtime.sha256", stderr.getvalue())
+
+    def test_hy41_sealed_runtime_and_pack_local_entrypoint(self):
+        # Actual resolver, hash verification, and isolated front-end invocation;
+        # the 7 tiny asset fixtures stand in for the installed pinned models.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            b = root/"build/engines/hy41"
+            b.mkdir(parents=True)
+            model = root/"weights/view"
+            names = ("shard-1.gguf", "shard-2.gguf", "prefix.bin", "draft.safetensors",
+                     "draft-q8.safetensors", "overlay.bin", "overlay.idx")
+            records = []
+            for name, folder in zip(names, ("","","engram","dfly2.1","dfly2.1","overlay","overlay")):
+                src = root/name
+                src.write_bytes(b"fixture")
+                dst = model/folder/name
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.symlink_to(src)
+                records.append(f"{src.stat().st_size} {src}")
+            (b/"models.size").write_text("\n".join(records) + "\n")
+            shutil.copyfile(ROOT/"tools/hy41/resolve.py", b/"resolve.py")
+            for name in ("hy41_serve.py", "guarded.py"):
+                (b/name).write_text("raise AssertionError('dry run must not launch')\n")
+            for name in ("watch.uid", "diagnostic"):
+                (b/name).write_text("0\n")
+            manifest = "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"
+                               for p in sorted(b.iterdir()))
+            (b/"runtime.sha256").write_text(manifest)
+            shutil.copyfile(ROOT/"vegajet-run", root/"vegajet-run")
+            (root/"engines").mkdir()
+            for f in ("engines.json", "vegajet_profiles.json"):
+                shutil.copyfile(ROOT/"engines"/f, root/"engines"/f)
+            env = dict(os.environ, VEGAJET_HOME=td)
+            env.pop("GPUQ_JOB_ID", None)
+            env.pop("GPUQ_CARDS", None)
+            def invoke(*args, dry=True):
+                return subprocess.run([sys.executable, "-IB", str(root/"vegajet-run"), "serve", "hy41",
+                    "--model", str(model), *args, *(["--dry-run"] if dry else [])],
+                    env=env, text=True, capture_output=True, timeout=15)
+            ok = invoke("--profile", "hy41-long-256k")
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            cmd = shlex.split(ok.stdout)
+            self.assertEqual(Path(cmd[2]).name, "guarded.py")
+            self.assertEqual(cmd[cmd.index("--ctx")+1], "262144")
+            self.assertEqual(invoke(dry=False).returncode, 75)
+            self.assertIn("trace and padding flags require", invoke("--trace-committed", "2").stderr)
+            displaced = model/names[0]
+            displaced.unlink()
+            displaced.write_bytes(b"fixture")
+            self.assertIn("invalid pinned HY41 assets", invoke("--stock").stderr)
+            # Restore identity, then alter a sealed source file. Reject before
+            # the guarded frontend can run (even at --dry-run).
+            displaced.unlink()
+            displaced.symlink_to(root/names[0])
+            (b/"guarded.py").write_text("changed")
+            self.assertIn("invalid HY41 runtime manifest", invoke().stderr)
+
 
     def test_onboard_list_roundtrip(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        self.addCleanup(sys.path.pop, 0)
         onboarding = load_source(ROOT / "tools/vegajet_onboard.py")
         catalog = self.launch["ENGINES"]
         def write(p, data, **kw):

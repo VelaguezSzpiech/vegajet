@@ -1,5 +1,0 @@
-exec(open('ediff').read().split("if __name__")[0])
-import sys
-n,e=("vj_m5n_engine.cpp","stack.cpp") if not sys.argv[1].endswith('inc') else (sys.argv.pop(1),sys.argv.pop(1))
-for i,a,b,t in ops(n,e):
- if t!='equal' and (not sys.argv[1:] or str(i) in sys.argv):print(i,b)

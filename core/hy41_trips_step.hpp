@@ -5,7 +5,7 @@
 #include "core/hy41_ffn_abi.hpp"
 #include "core/hy41_layout.hpp"
 #include "core/hy41_lin.hpp"
-#include "ops/kernels/vj_hy41_q8s_attn_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_attn_abi.hpp"
 #include <cstring>
 namespace vegajet::hy41 {
 struct TripsName { const char *base, *trips; uint32_t block, bytes; };

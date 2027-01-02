@@ -1,0 +1,60 @@
+--- a/tools/hy41_determinism.hpp
++++ b/tools/hy41_determinism.hpp
+@@ -142,4 +142,25 @@
+         return true;
+     }
+ };
++
++// Called only at idle boundaries, after restoration of decode weight order.
++// A cancelled prefix must not become a live or snapshot cache hit.
++enum class CancelSite { reader, groups, recompute };
++template<class Server>
++bool cancel_prefill(Server& serve, const std::string& id, const Trace& trace,
++                    CancelSite site, uint32_t pos, size_t made) {
++    if (!serve.on() || made || trace.emitted || pos >= trace.prompt) return false;
++    serve.held.clear();
++    serve.snap = 0;
++    serve.active_session.clear();
++    if (trace.active) {
++        const char* phase = site == CancelSite::reader ? "reader" :
++                            site == CancelSite::groups ? "groups" : "recompute";
++        if (std::printf("HY41V2 PREFILL_CANCEL case=%s phase=%s at=%u\n",
++                        trace.name, phase, pos) < 0 || !trace.end(0, "cancelled", 0, 0))
++            return false;
++    }
++    serve.say("END " + id + " cancelled 0 0 0 0");
++    return true;
++}
+ }  // namespace vegajet::hy41::diagnostic
+--- a/tools/hy41_engine_rows.inc
++++ b/tools/hy41_engine_rows.inc
+@@ -440,7 +440,11 @@
+             if (prompt_rows == 128u) cool(false);
+         };
+         Prompt::Times pt; const uint32_t best = prompt.read(text, pt, reused & ~63u, [&](uint32_t n, double ms) { if (!serve.on()) { return true; } char l[96]; std::snprintf(l, sizeof l, " %u %zu %.0f", n, cs.tokens.size(), ms); serve.say("READ " + ask.id + l); cool(false); if (!serve.cancelled()) return true; pos = n; return false; });
+-        if (best == UINT32_MAX) { serve.held.assign(cs.tokens.begin(), cs.tokens.begin() + pos); serve.snap = 0; serve.say("END " + ask.id + " cancelled 0 0 0 0"); continue; }
++        if (best == UINT32_MAX) {
++            if (!diagnostic::cancel_prefill(serve, ask.id, trace_v2, diagnostic::CancelSite::reader, pos, made.size()))
++                die("committed trace: reader cancellation");
++            continue;
++        }
+         pos = uint32_t(text.size()), from_prompt = 1u;
+         const bool again = far::is_far(pos - 1u);                // the draft model needs the pools that the newest row chose: the decode engine runs the last token once more and chooses the next
+         if (trace_v2.active) {
+@@ -474,7 +478,15 @@
+     if (prompt_hash && cs.tokens.size() <= kTopPositions) for (uint32_t c = 0; c < kCards; ++c) print_cache_hash(cs.name.c_str(), c, prompt.cache_hash(c, uint32_t(cs.tokens.size()))), std::printf("HASH case %s card %u: weights %016llx\n", cs.name.c_str(), c, (unsigned long long)prompt.weights_hash(c));
+ #endif
+     if (serve.on()) {
+-        if (pos < cs.tokens.size()) { serve.held.assign(cs.tokens.begin(), cs.tokens.begin() + pos), serve.snap = 0; serve.say("END " + ask.id + " cancelled 0 0 0 0"); continue; }
++        if (pos < cs.tokens.size()) {
++            auto site = diagnostic::CancelSite::groups;
++#ifdef HY41_WITH_PROMPT
++            if (switched) site = diagnostic::CancelSite::recompute;
++#endif
++            if (!diagnostic::cancel_prefill(serve, ask.id, trace_v2, site, pos, made.size()))
++                die("committed trace: pre-commit cancellation");
++            continue;
++        }
+         const auto s0 = Clock::now(); rings(true); serve.snap = pos; std::printf("SERVE %s: %zu tokens, %u kept, rings kept in %.1f ms\n", ask.id.c_str(), cs.tokens.size(), reused, us(s0, Clock::now()) / 1e3);
+         // Publish only fresh reads; never mix partial state from an earlier branch.
+         if (ram && !reused && PrefixRam::rows(pos)) {

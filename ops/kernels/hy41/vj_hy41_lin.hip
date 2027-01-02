@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The three launches of core/hy41_lin.hpp. Compile with -ffp-contract=off.
 #define VJ_HY_LIN
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
 #include "core/hy41_lin.hpp"
-#include "ops/kernels/vj_hy41_beside.hip"
+#include "ops/kernels/hy41/vj_hy41_beside.hip"
 namespace {
 #ifdef HY41_EMU
 inline float lin_rsqrt(float x) { return 1.0f / sqrtf(x); }
