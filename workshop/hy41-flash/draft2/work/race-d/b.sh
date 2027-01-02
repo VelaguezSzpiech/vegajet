@@ -1,1 +1,0 @@
-cd /srv/dev-bulk/builds/hy41/draft2/w4; OUT=/srv/dev-bulk/builds/hy41/draft2/rd ONLY=${1:-vj_hy41_core_ahead} timeout 300 /srv/dev/projects/hy41-flash/heavy.sh tools/hy41_ffn_build.sh kernels 2>&1 | grep -E "error|warn.*spill|^vj_hy|note" | cut -c1-300

@@ -1,6 +1,0 @@
-from pathlib import Path
-import sys
-a=Path('mri').read_text()
-a=a.replace("if x in ('direct'", "if x in ('direct'")
-a=a.replace("ops or not ops[0]", "ops or not ops[0]")
-exec(a)

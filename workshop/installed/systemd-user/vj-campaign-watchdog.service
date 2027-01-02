@@ -1,8 +1,0 @@
-[Unit]
-Description=VegaJet campaign self-healing watchdog (resume/renew Hermes goal, idle-wake heartbeat)
-After=hermes-gateway.service
-
-[Service]
-Type=oneshot
-ExecStart=$HOME/.local/bin/vj-campaign-watchdog
-TimeoutStartSec=300

@@ -1,1 +1,0 @@
-cd /srv/dev-bulk/builds/hy41/ffn/cold; for p in dram=560,fetch=0 dram=450,fetch=0 dram=560,fetch=175; do echo "$p"; PAR=$p python3 -B /srv/dev/projects/hy41-flash/ffn/work/cold/q2.py vj_hy41_lin_query - /srv/dev-bulk/builds/hy41/draft2/eng17/mod/vj_hy41_lin_query.hsaco 2>&1 | tail -3 | sed 's/(start[^)]*)//g'; done

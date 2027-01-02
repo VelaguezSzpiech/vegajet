@@ -1,1 +1,0 @@
-cd /srv/dev/projects/ds41-iq1m/clprefill/work; sed -i 's#q8mix/probe #q8mix/probe2 #' q8mix/sim.sh; for j in q1_0:4 iq1s:4 iq1s:2 q1_0:2 iq1s:1 q1_0:1; do bash q8mix/sim.sh q8mix/f ${j%:*} ${j#*:}; done; sed -i 's/sim-b-/sim-f-/g' q8mix/proof.py; python3 q8mix/proof.py

@@ -11,7 +11,7 @@ tools/irongate/forecast PROGRAM ARGS...            # run a whole probe program (
 `selftest.py` replays launches that were **measured on real MI50 cards** and compares. On the development machine the bundled sample gives 59 whole kernels with a mean error of 6.6 % (worst 27.9 %). The full set (322 cases, 5.8 GB unpacked, 74 MB download) is a release asset:
 
 ```bash
-gh release download workshop-data-20270102 -p 'irongate-traces.tar.zst' && mkdir -p ig && tar --zstd -xf irongate-traces.tar.zst -C ig
+gh release download data-20270102 -R VelaguezSzpiech/vegajet-workshop -p 'irongate-traces.tar.zst' && mkdir -p ig && tar --zstd -xf irongate-traces.tar.zst -C ig
 IRONGATE_DATA=$PWD/ig python3 tools/irongate/selftest.py --all
 ```
 

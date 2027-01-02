@@ -1,2 +1,0 @@
-# cw.sh NAME [CARD]: the choice's waves in the timeline of the delayed build
-python3 /srv/dev/projects/hy41-flash/ffn/work/trips2/ann.py /srv/dev-bulk/builds/hy41/ffn/trips2/$1.hsaco /srv/dev-bulk/builds/hy41/ffn/trips2/${1%_w}.d/last.${2:-1} > /srv/dev-bulk/builds/hy41/ffn/trips2/$1.ann; python3 /srv/dev/projects/hy41-flash/ffn/work/trips2/g.py /srv/dev-bulk/builds/hy41/ffn/trips2/$1.ann 210 0 99 | awk 'NR==1 || ($2-$1>0.05) || /barrier|global_load|global_store|endpgm|ds_/' 

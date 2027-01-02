@@ -1,9 +1,0 @@
-{
- "claim":"Long-only alternative to plain attend. Two launches including full score plane, then two ordered value groups per head. No additive credit with slice or ordered.",
- "baseline_us":32006.1,"forecast_us":3200.61,
- "inputs":[{"value":32006.26,"label":"MEASURED","source":"synth/work/cards/step8.log screen+site4+early rank0 attend from=1000"},{"value":76.205,"label":"DERIVED","source":"tenfold acceptance threshold incl both launches"},{"value":55,"label":"ESTIMATE","source":"PROOF.md cache read and latency allowance"}],
- "iron_rule":[["prove","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--proposal","p.json"]],
- "impact":{"rows":1,"parts":[{"op":"kv_read","block":"attend","layers":42,"delta_us":15}],"step_us_saved":630},
- "refuted_if":"pair above 76.205 us weighted long, short path altered, any bit difference vs plain or >1e-6 to double on the real probe",
- "checks":{"correct":"ordered split emulator vs plain bitwise and FP64, real projected Q/K","addresses":"host split checker, exact tile capacities, tail poison and guard tests"},"cpu_check":{"log":"attn/work/ordered-split.log"}
-}

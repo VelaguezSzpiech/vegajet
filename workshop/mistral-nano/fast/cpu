@@ -1,9 +1,0 @@
-#!/bin/bash
-set -euo pipefail
-export TMPDIR="$B"
-for name in arena interleave lane_tiles wide_sched retained retained_cow session_disk heat request serve; do
- flags=
- case $name in arena|interleave|lane_tiles|wide_sched) flags="-DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30";; esac
- g++ -O1 -std=c++20 -I. -Iops/kernels/m5n $flags "tests/test_m5n_$name.cpp" -o "$B/$name.test" -lcrypto -pthread
- if [ "$name" = retained ]; then "$B/$name.test" "$R/work/wave/freq64.ids"; else "$B/$name.test"; fi
-done

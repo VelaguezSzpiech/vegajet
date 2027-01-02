@@ -1,3 +1,0 @@
-set -eu
-gpuq explain --cards 0
-gpuq run --cards 0 --power-cap 175 --max-sec 60 --wait 30 --purpose nano-register --desc "Check draft KV circular selection across early, wrapped and 250K histories." -- python3 -IB rsample.py "$1.jsonl" screen >"$1.log" 2>&1

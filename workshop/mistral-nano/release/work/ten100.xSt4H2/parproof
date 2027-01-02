@@ -1,7 +1,0 @@
-s=open("pairproof").read()
-s=s.replace("reshape(width,3,32).sum(1)","reshape(width,48,2).cumsum(axis=1)[:,-1,:]")
-s=s.replace('    assert np.abs(tree', '    c=a[:width].reshape(width,96,2).cumsum(axis=1)[:,-1,:].sum(1,keepdims=True)\n    assert np.abs(tree(a[:width])-c).max()<1e-4\n    assert np.abs(tree')
-exec(s)
-for n in [2,3,4,5]:
- for m in range(12,31):
-    assert [4*n*y+w*n+i for y in range((m+4*n-1)//(4*n)) for w in range(4) for i in range(n)if 4*n*y+w*n+i<m]==list(range(m))

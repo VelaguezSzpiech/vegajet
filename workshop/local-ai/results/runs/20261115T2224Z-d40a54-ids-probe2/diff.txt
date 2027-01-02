@@ -1,3 +1,0 @@
-prompts logged: 0, replies logged: 2
-reply 0: no following prompt logged
-reply 1: no following prompt logged

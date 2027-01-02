@@ -1,8 +1,0 @@
-set -eu
-D=/srv/dev/opt/therock-7.12
-export PATH="$D/lib/llvm/bin:$PATH" VJ_ALLOW_GPU=0 TMPDIR="$PWD/tmp"
-bash "$B/verified-build" block-1m-neon "$D/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$P" -I"$P/ops/kernels/m5n" -DM5N_LONG_SWARM -DM5N_TEN -DM5N_WIDE30 -DM5N_RADIX -DM5N_PACKED -DM5N_LOAD_SSE2 -DM5N_FAST_ARENA -DM5N_WAVE_SPLIT -DM5N_WIDE_PART=7 -x hip block.hip -o tmp/block.bundle
-bash "$B/verified-build" block-1m-extract clang-offload-bundler --type=o --unbundle --input=tmp/block.bundle --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output=block.co
-llvm-objdump -d --mcpu=gfx906 block.co > block.isa
-echo 'vj_m5n_block_score=216' >tmp/abi
-python3 -B "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src block.hip --kernarg-map tmp/abi --require-abi-set block.co

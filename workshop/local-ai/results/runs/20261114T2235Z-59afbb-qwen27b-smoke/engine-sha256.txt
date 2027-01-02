@@ -1,3 +1,0 @@
-04801c8eb097a7fc33136f53cca67ed80460a99e1ba29e6e92da3baf0f0b1391  $HOME/src/castagna-veloce/build-gfx906/bin/libggml-hip.so.0.24.0
-6a9a71cd4521063940b623f86d4304d144520fc524a2fa427a78502eff0cdc3e  $HOME/src/castagna-veloce/build-gfx906/bin/libllama.so.0.4.1
-e9f559c9ed8b85f8e0106adfec6a7d3f3032f4e8f27717001ebe3e2d7a4339eb  $HOME/src/castagna-veloce/build-gfx906/bin/libllama-server-impl.so

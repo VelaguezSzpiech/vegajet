@@ -1,6 +1,0 @@
-#!/bin/bash
-cd /srv/dev/projects/ds41-iq1m/clprefill/work; D=$1; shift; mkdir -p $D; C=/opt/rocm-6.4.1; export PATH=$C/bin:$C/lib/llvm/bin:$PATH ROCM_PATH=$C TMPDIR=$PWD/tmp
-for p in 0:pack16 1:q16 2:q16_cut 3:q16_gu 4:q16_dn; do n=vj_ds41_tile_${p#*:}; nice -n19 hipcc --genco --offload-arch=gfx906 -O3 -fuse-cuid=none -std=c++17 -Istg -Istg/include $DEFS -DVJ_TD_PART=${p%:*} -DVJ_TD_PLANES=2 "$@" -o $D/$n.b ${SRC:-stg/ops/kernels/vj_ds41_iq1m_tile_dot.hip} || exit 1
-clang-offload-bundler --type=o --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --input=$D/$n.b --output=$D/$n.hsaco --unbundle; rm $D/$n.b
-llvm-readelf --notes $D/$n.hsaco | grep -E "gpr_count|spill|private_segment_fixed" | tr -s ' ' | tr '\n' ' '; echo $n $(stat -c %s $D/$n.hsaco); done
-cd $D; for f in *.hsaco; do echo "$(sha256sum $f | cut -d' ' -f1) $(stat -c %s $f) $f"; done > SHA256SUMS

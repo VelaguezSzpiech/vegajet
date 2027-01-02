@@ -1,4 +1,0 @@
-set -eu
-gpuq verify
-export QUICK=1 LIST=slablist
-exec ./sbench ../wavesplit/group_*.bin

@@ -1,1 +1,0 @@
-Write a Python function `fib_memo(n)` that returns the n-th Fibonacci number using an explicit dict memo, iterative rather than recursive, with no imports. Then call it for n = 90. Output only the code, no explanation.

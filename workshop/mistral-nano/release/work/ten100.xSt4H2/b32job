@@ -1,4 +1,0 @@
-set -eu
-gpuq verify
-export BRIEF=1
-exec ./b32bench ../wavesplit/group_*.bin

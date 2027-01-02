@@ -1,6 +1,0 @@
-import os,glob,json,sys
-dr=sys.argv[1]
-a={os.path.basename(d) for d in glob.glob(dr+'/v*.hsaco')}
-for z in json.load(open(dr+'/autotune_results.json'))['compiled']:
- assert z['ok']==(z['id']+'.hsaco'in a)
-print('gate survivors',len(a))
