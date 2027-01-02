@@ -1,0 +1,13 @@
+--- a/tools/hy41/hy41_serve.py
++++ b/tools/hy41/hy41_serve.py
+@@ -53,6 +53,10 @@
+         if len(parts) != 5 or any(not part.isdigit() or part.startswith(b'0') and len(part)>1 for part in parts):
+             return None
+         m,j,vr,p,t = map(int, parts)
++        # Between the resume and pause thresholds either state is legal.
++        if (p == 0 and (m >= 68 or j >= 78 or vr >= 122)) or (
++                p == 1 and m <= 64 and j <= 72 and vr <= 116):
++            return None
+         if (0 < m < 72 and 0 < j < 81 and 0 < vr < 126 and p in (0,1)
+                 and t > 0 and 0 <= time.monotonic_ns() - t <= 750_000_000):
+             return [m,j,vr,p,t]

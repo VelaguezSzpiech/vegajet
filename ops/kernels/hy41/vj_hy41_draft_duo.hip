@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Two or more small jobs of the draft step in one launch (core/hy41_draft_duo.hpp). The bodies are those of vj_hy41_draft_normv, _append, _hs_bound, _conf and _copy,
 // word for word, with the group number as an argument; tests/test_hy41_draft_duo.cpp compares them with the originals.
-#include "ops/kernels/vj_hy41_draft_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_draft_common.hiph"
 #include "core/hy41_draft_duo.hpp"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::draft;

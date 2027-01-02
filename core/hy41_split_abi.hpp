@@ -5,7 +5,7 @@
 // there. The NEXT launch (vj_hy41_split_norm) collects them and does the work of vj_hy41_query_norm. Rows are computed exactly as before.
 #pragma once
 #include "core/hy41_step_abi.hpp"
-#include "ops/kernels/vj_hy41_q8_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8_abi.hpp"
 #include <cstddef>
 
 namespace vegajet::hy41 {

@@ -36,6 +36,8 @@ See [docs/SWARM.md](docs/SWARM.md) for the complete 4-tier local swarm architect
 
 Measured on one rig in December 2026; the linked guides give the conditions. All need exactly three MI50 32 GB cards with large BAR, forced airflow and 64 GB of host RAM. Compiled and tested with TheRock ROCm 7.12; set `VEGAJET_ROCM_PATH` to yours.
 
+**No MI50?** [Test ideas and kernels on any CPU](docs/OFFLINE_TESTING.md) with the [simulator](tools/irongate/README.md). Notes, logs, agent skills and MRI recordings from building these engines are in **[vegajet-workshop](https://github.com/VelaguezSzpiech/vegajet-workshop)**.
+
 **Tune them further:** [Iron Rule](tools/iron_rule/README.md) (checks an idea offline, with specs for all four), [X-Ray](docs/VJ_XRAY.md) (finds the slowest phases), [MRI](tools/mri/README.md) (time per kernel), and the [tools map](docs/TOOLS_MAP.md).
 
 ## DeepSeek on 3× MI50

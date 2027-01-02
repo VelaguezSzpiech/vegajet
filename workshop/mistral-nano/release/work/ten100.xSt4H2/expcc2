@@ -1,3 +1,0 @@
-=== STRICT GATE: /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/sp1.hsaco ===
-kernel                                       VGPR SGPR    LDS  SCR   TEXT FLAT MUL32 BFE64  STATUS
-routed                                         48   44   6912   44   8916    0     0     0  FAIL(scratch=44,vgpr_spill=22)

@@ -1,1 +1,0 @@
-MEASURED 640/640 full vocab bit exact, draft and raw equal on all 45900 scored outputs. Two Neon passes below .4 ms trigger exit. M1 6.6645, M4 9.0407, M8 10.9745, M12 13.2985. Remaining 1M growth dominated by index scoring. No new tuning.

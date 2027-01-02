@@ -1,9 +1,0 @@
-set -eu
-d="$B/joint/$1"; mkdir -p "$d"/{bin,tmp}
-cd "$d"
-export TMPDIR="$d/tmp" VJ_ALLOW_GPU=0
-{ echo 'cmake_minimum_required(VERSION 3.20)'; awk '/^set\(VJ_GATE_MANIFEST/{on=1} on{print} /^file\(CONFIGURE OUTPUT .*hsaco_gates.inc/{exit}' "$P/CMakeLists.txt"; } > tmp/gates.cmake
-mkdir -p ops/kernels
-cmake -P tmp/gates.cmake
-bash "$B/verified-build" "$1 local manifest gate" g++ -std=c++20 -O2 -I"$P" -I"$P/include" -Igenerated "$P/tools/hsaco_gate_main.cpp" "$P/core/hsaco_gate.cpp" "$P/core/grid_planner.cpp" -o bin/vj_hsaco_gate
-cp "$B/gates/bin/vj_isa_scan" bin/

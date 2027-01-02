@@ -3,7 +3,7 @@
 // Everything of an expert stays inside its own piece: gate+up is one piece (file order in it: all gate rows, then all up rows), down is one piece.
 // One lane = one row of 64, one call = two blocks of 256 columns of it: 2 * bytes(block) is a multiple of 4, so no 32-bit word of the file order belongs to two groups. The two 16-bit columns of a tile are written as 16 bits.
 #pragma once
-#include "ops/kernels/vj_hy41_gu_lut_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_gu_lut_abi.hpp"
 #if defined(__HIP__)
 #define HY41_RP __device__ __forceinline__
 #else

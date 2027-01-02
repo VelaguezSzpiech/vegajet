@@ -1,6 +1,0 @@
-export Q=/srv/dev/projects/torchspec-nano-offline
-export DQ=/srv/dev-bulk/datasets/torchspec/nano-english
-export WQ=/srv/dev-bulk/builds/torchspec-vegajet/nano
-export VJ_ALLOW_GPU=0 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$Q TMPDIR=$WQ/tmp
-export XDG_CACHE_HOME=$WQ/tmp HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
-export QPY=/srv/dev/opt/venvs/rocm-kl-lora/bin/python

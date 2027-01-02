@@ -25,7 +25,7 @@
     {
       "rank": 0,
       "bdf": "card0",
-      "unique_id": "3ce240e173497dfb",
+      "unique_id": "a000000000000001",
       "n_cu": 60,
       "sclk_ghz": 1.725,
       "mclk_mhz": 1140,
@@ -38,7 +38,7 @@
     {
       "rank": 1,
       "bdf": "card1",
-      "unique_id": "2156910173497dd3",
+      "unique_id": "a000000000000002",
       "n_cu": 60,
       "sclk_ghz": 1.725,
       "mclk_mhz": 1140,
@@ -51,7 +51,7 @@
     {
       "rank": 2,
       "bdf": "card2",
-      "unique_id": "9324486173497dfc",
+      "unique_id": "a000000000000003",
       "n_cu": 60,
       "sclk_ghz": 1.725,
       "mclk_mhz": 1140,

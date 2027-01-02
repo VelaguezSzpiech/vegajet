@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DFly M=7, 256 threads. Launch in order q, score, softmax, sum, value.
 // scores allocation: [nh*7][4*n_pools] then [nh*7][576] (query reused for latent).
-#include "ops/kernels/vj_hy41_draft_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_draft_common.hiph"
 #include "core/hy41_draft.hpp"
 #if !defined(HY41_EMU) && !defined(HY41_DRAFT_SEPARATE_APPEND)
 #define HY41_DRAFT_APPEND_ONLY
-#include "ops/kernels/vj_hy41_draft_attn.hip"
+#include "ops/kernels/hy41/vj_hy41_draft_attn.hip"
 #undef HY41_DRAFT_APPEND_ONLY
 #endif
 using namespace vegajet::hy41;

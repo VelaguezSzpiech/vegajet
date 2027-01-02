@@ -1,3 +1,0 @@
-# Only on the validated three-MI50 workstation, after a supervised drain.
-SUBSYSTEM=="kfd", KERNEL=="kfd", TAG-="uaccess", OWNER:="root", GROUP:="gpuq-worker", MODE:="0660"
-SUBSYSTEM=="drm", KERNEL=="renderD[0-9]*", ATTRS{vendor}=="0x1002", ATTRS{device}=="0x66a1", TAG-="uaccess", OWNER:="root", GROUP:="gpuq-worker", MODE:="0660"

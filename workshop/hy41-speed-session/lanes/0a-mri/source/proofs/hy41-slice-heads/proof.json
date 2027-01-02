@@ -1,9 +1,0 @@
-{
- "claim":"Bundle a wider native Q grid with short K and V subwave roles around slice attention. No repack, same row kernels for Q. Does not apply to compact.",
- "baseline_us":1538.25,"forecast_us":1128.96,
- "inputs":[{"value":1538.24,"label":"MEASURED","source":"synth step6 screen short rank0 Q/K/V LEVEL totals"},{"value":10.13,"label":"MEASURED","source":"q8 round_b native grid 480, exact"},{"value":16.75,"label":"DERIVED","source":"q8 round_a K/V measurements plus fixed cost as in p.json"}],
- "iron_rule":[["prove","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--proposal","p.json"]],
- "impact":{"rows":1,"parts":[{"op":"q_b","block":"q_b","layers":42,"delta_us":4.728},{"op":"k_b","block":"k_b","layers":42,"delta_us":4.68},{"op":"v_b","block":"values","layers":42,"delta_us":0.337}],"step_us_saved":409.29},
- "refuted_if":"mean above 26.88 us per layer for three products, any Q bit difference or any product above 1e-6 to double",
- "checks":{"correct":"tests/test_hy41_slice_heads.cpp real Q/K/V against double and native Q bitwise","addresses":"q8_prove for both grids, K/V exact row partition and guarded output"},"cpu_check":{"log":"attn/work/heads.log"}
-}

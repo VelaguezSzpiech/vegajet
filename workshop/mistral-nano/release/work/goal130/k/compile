@@ -1,8 +1,0 @@
-set -eu
-r=/srv/dev/opt/therock-7.12
-export TMPDIR="$PWD"
-f=$1
-shift
-"$r/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$S" -DVJ_GEMV_ROWS=2 -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DM5N_LONG_SWARM -I"$S/ops/kernels/m5n" "$@" -o "$f.hsaco"
-"$r/lib/llvm/bin/clang-offload-bundler" --type=o --unbundle --input="$f.hsaco" --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$f.co"
-python3 -B "$S/tools/vj_strict_gate.py" --max-vgpr 48 --src "${!#}" --kernarg-map "$T/compact_abi.txt" "$f.co" > "$f.gate"

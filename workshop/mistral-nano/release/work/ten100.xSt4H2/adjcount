@@ -1,6 +1,0 @@
-exec(open('thincount').read().split("for m in")[0].replace("thinp","adjp"))
-for u,m in enumerate([12,16,17,20,24,30]):
- for j in (2,6,10,11,14,15,18,26):
-  i=(u*32+j)*4
-  b=p[i:i+4]
-  print(m,j,*[round(st.median(x[k] for x in b),2)for k in 'vg us SQ_WAVES SQ_LDS_BANK_CONFLICT TCC_HIT TCC_MISS SQ_INSTS_VALU'.split()])

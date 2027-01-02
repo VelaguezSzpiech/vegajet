@@ -1,8 +1,0 @@
-set -eu
-cd "$B/path-b"
-gpuq explain --cards 0,1,2 > ../wave-3/logs/fast-release
-python3 -IB "$B/ras-check" >../wave-3/logs/fast-ras-after
-bash fan pb1 dense
-python3 -IB pmc.py pb1-4 pb1-8 pb1-12 > pb1.tsv
-python3 -IB screenhealth.py pb1-4 pb1-8 pb1-12 |tee pb1.rails
-python3 -IB "$B/ras-check" >results/pb1.ras

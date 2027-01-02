@@ -1,4 +1,0 @@
-set -eu
-gpuq verify
-export LIST=pairlist QUICK=1
-exec ./qbench ../wavesplit/group_*.bin

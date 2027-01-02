@@ -1,9 +1,0 @@
-14:50Z update: G deferred unless coordinator grants a slot. If admitted, prefer the CLEAN backport `4759572e` (A-06-only.patch instead of A-06-merges.patch). No A-03/04/05, all original functions byte-identical. Same CPU/ISA results, proof 38c8bc01. From spd/src `cp -n /srv/dev-bulk/builds/hy41/s1227b/spa/merge-only/A-merges-02.json ../work/A-merges-02.json`, set G's trial to A-merges-02 instead of A-merges-01 in your own screen.sh, then `bash ../work/screen.sh G` after gates. No additional job otherwise. See patches/A-06-only.md. Older A-merges-01 request follows for provenance.
-
-D only. Coordinator 14:42Z explicitly requests this screen if CPU-exact and >=200us forecast. Ready since 14:35:37Z, before 15:20Z cutoff; need paired results by 15:35Z. Gate slug hy41-merges, proof-only commit 38c8bc01. MRI card 0 index_merge us M1/2/3/4: 8K 386/684/990/1287, 200K 401/686/995/1295, 1M 410/684/988/1298. ESTIMATE 385.56us M4 per pass after reserving two native singles for polling/overlap. A-merges-01: independent verification of VJ_HY41_MERGE_ROWS=1 alone. No B-query, direct or deep switch. Source 38c8bc01, 39 VGPR, 5260B, 4 waves/row (16 at M4), zero spills/scratch, gate 195/195. Emulator PASS 240 rows, ISA simulator exact M1 22.75->12.91us and M4 4x22.52->12.91 (ready peer lists, no polling). Approval conditional on no slowdown in hardware pair. Test ONLY if approved:
-```
-# from spd/src after admission
-cp -n /srv/dev-bulk/builds/hy41/s1227b/spa/merge-run/A-merges-01.json ../work/A-merges-01.json
-bash ../work/test.sh A-merges-01
-```
-Require 6/6 and all 1546 IDs/three hashes against A-needle8-01. If exact and time approved, `git cherry-pick 38c8bc01` (proof only), `python3 -B ../../card_gate.py spd hy41-merges` and paired A/B/A -p hy41-merges vs immutable A. Hold if not tested; rollback A. This binary also contains disabled deep pad branch; no deep claims. Do not integrate A-04 or A-06 automatically. See patches/A-06-merges.md.

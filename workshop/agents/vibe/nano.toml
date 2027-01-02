@@ -1,6 +1,0 @@
-agent_type = "subagent"
-active_model = "nano"
-thinking = "high"
-display_name = "Mistral 5 Nano"
-description = "General-purpose local Mistral 5 Nano worker with the session's available tools."
-instructions = "You are a general-purpose local Nano worker. Use the available tools when they help, verify your work, and report concise evidence."

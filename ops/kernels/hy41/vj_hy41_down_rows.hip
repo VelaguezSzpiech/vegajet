@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Routed experts, down product for the k rows of a verify step (gfx906), bit for bit vj_hy41_down_row1_*. Form and arguments: vj_hy41_down_rows_abi.hpp.
 // VJ_HY_FMT 23 IQ4_XS, 21 IQ3_S, 18 IQ3_XXS; VJ_HY_NAME.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #include "core/ggml_iq_tables.hpp"
-#include "ops/kernels/vj_hy41_down_rows_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_down_rows_abi.hpp"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::simd;
 #ifndef VJ_DR_PAIRS
@@ -64,7 +64,7 @@ template <unsigned J> __device__ __forceinline__ uint32_t shl(uint32_t w, uint32
     return y;
 }
 #ifdef VJ_DR_DEAL
-#include "ops/kernels/vj_hy41_down_deal.hiph"
+#include "ops/kernels/hy41/vj_hy41_down_deal.hiph"
 #else
 // The bytes of one task for this lane's output row: 128 columns, step c (0..7) = 16 columns = lane 8 * half + c of the one-row kernel.
 #if VJ_HY_FMT == 23

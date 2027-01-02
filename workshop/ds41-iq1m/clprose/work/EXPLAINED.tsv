@@ -1,1 +1,0 @@
-text1	12-25 10:41	Module folder m10 lacks vj_ds41_iq1m_down_rows_f32_iq1s, which the current program always loads; no step was run. Now m13_staging (all other files byte-identical), draft model code of the accept branch to match the draft kernels, and modcheck.py compares every module with a good run before submitting.

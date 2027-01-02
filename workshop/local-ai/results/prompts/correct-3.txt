@@ -1,3 +1,0 @@
-Extract every configuration constant from the text below and return one JSON object with keys "name", "type", "value", sorted by name. Output only JSON.
-
-"Build settings: the engine reads STRATA_MAX_CTX (integer, 32768), STRATA_KV_TYPE (string, 'int8'), STRATA_EXPERT_SLOTS (integer, 22) and STRATA_MMAP_EXPERTS (boolean, false). The tuning table is gfx906-rocblas-5.2.0.txt and the cache is 2048 MiB."

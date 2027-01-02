@@ -1,5 +1,0 @@
-set -eu
-source "$B/unified/env";cd "$B/path-c/bench";t=/srv/dev/opt/therock-7.12
-bash "$B/verified-build" 'Path C resident CPU/MM expert oracle' g++ -ffp-contract=off -fno-strict-aliasing -O3 -std=c++20 -D__HIP_PLATFORM_AMD__ -I"$P" -I"$t/include" mass.cpp "$P/core/gguf_reader.cpp" -L"$t/lib" -Wl,-rpath,"$t/lib" -lamdhip64 -o mass
-sha256sum --quiet -c captures.sha256
-for m in 1 2 3 4 6 8 10 12 16 17 20 24 30;do for j in 0 1 2;do ./mass cpu "$m" "$j" ./;done;done >mass-cpu.log

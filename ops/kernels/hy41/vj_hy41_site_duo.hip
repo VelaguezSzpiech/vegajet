@@ -15,11 +15,11 @@
 // VJ_HY_DUO_MIX: vj_hy41_site4_send64_mix, ONE row, the relay for a part of the columns only (site_mix_hub: 2 of 16 waves of columns on card 0, 2 on card 2); all other
 // columns go directly, as in send64. On the link of card 1 that is 1.75 rows of lines each way instead of 2. The second trip of a sum hides behind the direct lines only if
 // the relayed parts leave card 1 first, so its direct senders let them go ahead by kMixHold ticks. Nobody waits for a direct line before it has sent its own.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #include "ops/kernels/vj_global_ptr.hiph"
 #include "core/hy41_ffn_abi.hpp"
-#include "ops/kernels/vj_hy41_cells.hiph"
-#include "ops/kernels/vj_hy41_lines.hiph"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_lines.hiph"
 #define GP(T, v) VJ_GLOBAL_PTR(T, v)
 #define ALL _Pragma("unroll")
 using namespace vegajet::hy41;
@@ -84,7 +84,7 @@ __device__ __forceinline__ SiteKA site_args() {
 }
 
 #ifdef VJ_HY_SITE_NEXT
-#include "ops/kernels/vj_hy41_site_next.hiph"
+#include "ops/kernels/hy41/vj_hy41_site_next.hiph"
 extern "C" __global__ __launch_bounds__(2 * kSiteThreads, 1) __attribute__((amdgpu_num_vgpr(256))) void DUO_NAME(const SiteIn4KA) {
     if (same(blockIdx.x) >= kSiteSendGroups) { next_in4(); leave_group(); return; }
 #else

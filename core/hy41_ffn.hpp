@@ -12,7 +12,7 @@
 #include "core/hy41_dsexp_abi.hpp"
 #include "core/hy41_step.hpp"
 #include "core/hy41_q8_plan.hpp"
-#include "ops/kernels/vj_hy41_exp_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_exp_abi.hpp"
 
 #include <algorithm>
 

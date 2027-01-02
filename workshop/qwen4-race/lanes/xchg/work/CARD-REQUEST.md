@@ -1,5 +1,0 @@
-# xchg — lossy, needs quality screen
-Build `../kbuild.sh xchg vj_q4_xchg` and `../hbuild.sh xchg`; add `vj_q4_xchg.co` to the normal module set. Keep heat guard, ordinary clock settings and all baseline switches incl. VJ_Q4_AR_PACKED=1.
-A: VJ_Q4_AR_INT8 unset. B: VJ_Q4_AR_INT8=1 at process startup (including prefill), NOT an env: token. Use separate processes; never change format mid-load.
-118K each: `--plan '30:0 16:0 30:0 16:0 30:0prof 16:0prof'` A/B then B/A if viable. Compare step without pauses and trace critical path; B changes tokens, not expected exact to A. Run quality vs A with teacher-forced same contexts and check rank agreement/repeats at the SAME row count. Different row counts crossing 8 change arithmetic.
-DERIVED 30: ~1.32 ms wire saving less framing, quantization and polling delta (~0.9–1.2 ms working target); 16: 0.71 ms before overhead. Decide whether whole-step saving exceeds 0.35 ms at 30 and quality is acceptable. Watch timeouts and any disagreement. No changes to clocks, fans, power or heat limits.

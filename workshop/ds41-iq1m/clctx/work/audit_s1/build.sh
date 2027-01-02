@@ -1,2 +1,0 @@
-T=/srv/dev-bulk/builds/ds41-iq1m-clctx; A=$T/audit_s1; S=${3:-/srv/dev-bulk/builds/ds41-iq1m-clrace3/stack1}; cd $S; export TMPDIR=$T/tmp
-nice -n19 taskset -c 0-8,12-20 g++ -std=c++17 -O1 -fopenmp -fno-access-control -I$T/gbuild-ship/generated -I. -Iinclude -Itools -Itests -I/usr/include/libdrm $1 $(ls $T/dec3b/obj/*.o | grep -v 'iq_prefill_decode\|iq_tile_prefill') -o $2 -lpthread -ldl 2>&1 | grep -E " error|undefined" | head -5

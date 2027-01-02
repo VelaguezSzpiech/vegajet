@@ -1,9 +1,0 @@
-{
- "claim":"One-row expert down: perform each exact four-block intermediate inside a group, reducing global fan-in from 32 to 8. Also test two such intermediates per group. No polling, same number of launches.",
- "baseline_us":6859,"forecast_us":6797.74,"mechanism":"fewer_barriers",
- "inputs":[{"value":6859,"label":"MEASURED","source":"next1 entries 2 and 5"},{"value":[14.81,15.27,14.45],"label":"MEASURED","source":"plain/work/fix/kinds.log stamped down 23/21/18, trace8"},{"value":[2.5,2.4,2.6],"label":"ESTIMATE","source":"PROOF.md prebuild targets: credited only if simulator reproduces; dram=520 no additive launch credit"}],
- "impact":{"rows":1,"parts":[{"op":"down","format":"IQ4_XS","block":"expert_down","layers":23,"delta_us":1.5},{"op":"down","format":"IQ3_S","block":"expert_down","layers":11,"delta_us":1.44},{"op":"down","format":"IQ3_XXS","block":"expert_down","layers":7,"delta_us":1.56}],"step_us_saved":61.26},
- "iron_rule":[["what-if","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--workload","decode_short","--delta-ms","-0.06126","--target-tok-s","100"]],
- "refuted_if":"Any bit differs or under 40 us on paired short and long cases. Drop before handoff if simulated saving times 0.6 below 40 us.",
- "checks":{"addresses":"replay current KA spans, enumerate tile, expert, block and part indices","correct":"compare all output words and counter resets to eng18 down_sl"},"cpu_check":{"log":"astra/work/down.log"},"simulator":{"version":"3d90b9a1ce3b","log":"astra/work/down.log"}
-}

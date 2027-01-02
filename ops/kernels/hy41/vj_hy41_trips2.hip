@@ -3,7 +3,7 @@
 //   lin_qk_t   the groups that only make the last quarter of q read no k_b (their repeat was thrown away), all arguments in one trip
 // Compile with -ffp-contract=off.
 #define VJ_HY_NO_ENTRY
-#include "ops/kernels/vj_hy41_lin.hip"
+#include "ops/kernels/hy41/vj_hy41_lin.hip"
 namespace {
 #ifdef HY41_EMU
 template <class... T> inline void asked(T...) {}

@@ -1,6 +1,0 @@
-set -eu
-cd "$B/path-c/bench";ulimit -c 0;export VJ_ALLOW_GPU=0 TMPDIR="$B/path-c/tmp" LD_LIBRARY_PATH=/srv/dev/opt/therock-7.12/lib
-for m in "$@";do
- SUMMARY="$PWD/sim$m.json" /srv/dev/projects/irongate/sim/forecast ./mass sim "$m" 0 ./ >"sim$m.log" 2>&1 || { tail -9 "sim$m.log";exit 1; }
- [[ $(grep -c 'ROUTE PASS' "sim$m.log") == 5 ]];grep 'ROUTE PASS' "sim$m.log"|tail -1
-done

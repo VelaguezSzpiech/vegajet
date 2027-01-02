@@ -1,2 +1,0 @@
-arm	rep	status	rc	wall_s	requests	gen_tokens	decode_ms	reused	fresh	drafts_acc	drafts_off	tools	load1	cap
-mtp0	1	FAILED	143	1018	8	6090	201238.0	129961	127303	0	0	none	9.38	150/150

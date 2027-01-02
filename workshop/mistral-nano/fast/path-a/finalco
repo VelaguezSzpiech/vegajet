@@ -1,5 +1,0 @@
-set -eu
-source "$B/unified/env"
-cd "$B/path-a/bench"
-bash "$B/unified/compile" "$P/ops/kernels/m5n/vj_m5n_concise.hip" "$PWD/ship.hsaco" --max-vgpr 40 --kernarg-map "$PWD/abi" -- -std=gnu++17
-cmp "$PWD/neon.hsaco" "$PWD/ship.hsaco"

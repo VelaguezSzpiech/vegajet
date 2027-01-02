@@ -1,6 +1,6 @@
 # VegaJet agent skills
 
-Open a parent guide for the routing table, or go straight to a reference. Offline workers should read [the worker contract](vegajet-workflow-and-mri/references/offline-gate.md), then start with the offline testing guide. The [workshop snapshot](../../workshop/README.md) is historical evidence, not the supported tool interface.
+Open a parent guide for the routing table, or go straight to a reference. Offline workers should read [the worker contract](vegajet-workflow-and-mri/references/offline-gate.md), then start with the offline testing guide. The [workshop snapshot](https://github.com/VelaguezSzpiech/vegajet-workshop) is historical evidence, not the supported tool interface.
 
 | Parent guide | References |
 |---|---|

@@ -3,7 +3,7 @@
 //   head: query_norm + q_b + k_b in one launch, tail: values + out in one launch. No group waits; the last group of a head carries on.
 #pragma once
 #include "core/hy41_q8s_step.hpp"
-#include "ops/kernels/vj_hy41_q8s_struct_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_struct_abi.hpp"
 #include <cstring>
 #include <vector>
 namespace vegajet::hy41 {

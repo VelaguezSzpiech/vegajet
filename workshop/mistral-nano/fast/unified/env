@@ -1,5 +1,0 @@
-export B=/srv/dev-bulk/builds/m5n/fast
-export P=/srv/dev/projects/m5n-fast
-export R=/srv/dev-bulk/builds/m5n/release
-export VJ_ALLOW_GPU=0 VJ_REPO=$P VJ_FAST_LAB=/srv/dev-bulk/vj-ds41-swarm/fast_lab TMPDIR=$B/unified/tmp PYTHONDONTWRITEBYTECODE=1
-export VJ_PCH="/dev/shm/vj_m5n_$UID/gfx906.pch"

@@ -1,4 +1,0 @@
-export LANE=$PWD B=$PWD/build TMPDIR=$PWD/build HOME=$PWD/build XDG_CACHE_HOME=$PWD/build ROCR_VISIBLE_DEVICES='' HIP_PLATFORM=amd PYTHONDONTWRITEBYTECODE=1
-export GIT_DIR=$B/local.git GIT_WORK_TREE=$PWD/source GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=$B/empty.cfg
-cd source
-CXXFLAGS='-std=c++20 -I. -Iinclude -O2 -DHY41_EMU -ffp-contract=off -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie'
