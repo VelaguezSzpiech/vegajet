@@ -1,3 +1,0 @@
-export TMPDIR="$PWD"
-src=$(realpath ../../src)
-/srv/dev/opt/therock-7.12/bin/hipcc --genco --offload-arch=gfx906 -O3 -DM5N_LONG_SWARM -DM5N_TEN -DM5N_WIDE30 -DM5N_PACKED -I"$src" -o dbg.bundle "$@" 2>&1 |head -24

@@ -1,8 +1,0 @@
-set -eu
-cd "$(dirname "$(realpath "$0")")"
-umask 077
-gpuq verify
-bash "$PWD/index/job" >index/card.log 2>&1 || { tail -n8 index/card.log; exit 1; }
-python3 -IB "$PWD/act/sample.py" "$PWD/act/card.jsonl" both >act/card.log 2>&1 || { tail -n8 act/card.log; exit 1; }
-tail -n4 index/card.log
-tail -n2 act/card.log

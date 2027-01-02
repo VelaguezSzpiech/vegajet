@@ -8,7 +8,7 @@
 #include <type_traits>
 #include "core/hy41_ffn_abi.hpp"
 #include "core/hy41_step_abi.hpp"
-#include "ops/kernels/vj_hy41_head_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_head_abi.hpp"
 namespace vegajet::hy41 {
 // Bit w: the 64-bit word w is an address that differs between rows. Everything else is equal in all rows, or the launch is not merged.
 constexpr uint64_t rk_bit(size_t byte) { return 1ull << (byte / 8u); }

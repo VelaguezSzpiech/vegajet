@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ python3-numpy
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ llvm python3-numpy
       - name: Values and measured cases
         run: /usr/bin/python3 tools/irongate/selftest.py
       - name: One kernel from the command line
@@ -25,5 +25,5 @@ jobs:
       - name: Compile a gfx906 kernel without a GPU and run it
         run: |
           sudo apt-get install -y hipcc libamdhip64-dev
-          hipcc -O3 --offload-arch=gfx906 --cuda-device-only --no-gpu-bundle-output -o /tmp/b.hsaco tools/irongate/tests/barrier_early.hip
+          HIP_PLATFORM=amd hipcc -O3 --offload-arch=gfx906 --cuda-device-only --no-gpu-bundle-output -o /tmp/b.hsaco tools/irongate/tests/barrier_early.hip
           /usr/bin/python3 tools/irongate/kernel.py /tmp/b.hsaco

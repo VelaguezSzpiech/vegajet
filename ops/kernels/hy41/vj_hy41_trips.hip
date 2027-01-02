@@ -13,9 +13,9 @@
 #define TRIPS_K(threads, vgpr) extern "C" __global__ __launch_bounds__(threads, 1) __attribute__((amdgpu_num_vgpr(vgpr))) void
 #define VJ_HY_NO_ENTRY
 #endif
-#include "ops/kernels/vj_hy41_lin.hip"
-#include "ops/kernels/vj_hy41_q8s_attn_abi.hpp"
-#include "ops/kernels/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_lin.hip"
+#include "ops/kernels/hy41/vj_hy41_q8s_attn_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
 namespace {
 #ifdef HY41_EMU
 template <class... T> inline void asked(T...) {}

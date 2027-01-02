@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // M=1, score grid then ordered output grid. No cross-group waits. Same
 // nine FMAs, wave XOR tree and denominator partitions as vj_hy41_attend.
-#include "ops/kernels/vj_hy41_attn_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_attn_common.hiph"
 #include "core/hy41_slice.hpp"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::attn;

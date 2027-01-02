@@ -1,5 +1,0 @@
-12-25 13:04:20	1	MEASURE	clmega/work/traces/mega15e-trace.tsv	FFN half per layer: card 1 y copy 3.9, router 10.6, shared gu 14.1, Down 8.6, list copy 4, gate/up 21-39, Down 21, publish 5.6 us
-12-25 13:05:44	1	RANK	ffn_data_launches	760	320	y copy + list copy + publish + new_win copy: about 19 us of launches per layer on the critical cards that only move 4 to 21 KB; dag -441 us
-12-25 13:06:14	1	LOOKUP	taskdirect (all waves read host memory, +159) and direct descriptor writes with BAR readback (+340) are refuted; new: ONE group beside shared Down copies the list, wait launch copies y, one-row Down writes mailbox + flag itself (as router row1_pub does). dependent-fusion rule does not apply: no wide stage waits
-12-25 13:38:27	1	PROVE	ffn-data-launches	386
-12-25 13:58:43	1	CPU	ffn-data-launches	386

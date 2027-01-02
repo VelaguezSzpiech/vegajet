@@ -1,8 +1,0 @@
-import numpy as np,sys
-for F in sys.argv[1:]:
- a=np.array([list(map(float,x.split()[2:])) for x in open(F+'.log') if x.startswith('PASS ')])
- print('n maxerr',len(a),a[:,-1].max())
- for i in np.unique(a[:,0]):
-    b=a[a[:,0]==i]
-    p,q,r=sorted(b,key=lambda l:l[2])[:3]
-    print('%2d %.1f'%(i,np.median(b[:,1])),*['%d:%.1f'% (l[3],l[2])for l in (p,q,r)],'gain %.3f'%(np.median(b[:,1]-b[:,2])*.032))

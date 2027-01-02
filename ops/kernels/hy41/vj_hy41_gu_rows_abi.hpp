@@ -8,7 +8,7 @@
 // 16 lanes each, as in the one-row kernel) divide its units evenly by cost. Block sums stay in local memory, all lanes finish the tiles together:
 // silu(gate) * up * weight of the expert in this row, 16 columns at a time split as vj_hy41_down_row1_* does it. The k-row down kernel reads exactly that.
 #pragma once
-#include "ops/kernels/vj_hy41_down_rows_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_down_rows_abi.hpp"
 namespace vegajet::hy41 {
 constexpr uint32_t kGuRowsAbi = 0x47524f57u, kGrGroups = 60u, kGrTile = 16u, kGrTiles = kGuUnits / kGrTile;
 #ifndef VJ_GR_TEAMS

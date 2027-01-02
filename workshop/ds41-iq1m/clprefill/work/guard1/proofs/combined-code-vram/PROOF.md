@@ -1,7 +1,0 @@
-# Replication: place executable images in VRAM
-
-Existing load path; no new kernel or numerical change. Before changing defaults, isolate the `codevram` bit with `VJ_CODE_BOTH=1` (baseline code in GTT). Both arms load the same images; do not activate `csanew` on one side only. A 2 MiB VA alignment is not a physical 2 MiB allocation per file.
-
-MEASURED at 16, S302, r15, 41 rounds incl list recording, `clmega/work/cards/mega5-p16.log`: none vs codevram (arms 1 and 3) M1 medians 13.582 vs 12.003 ms, M6 35.647 vs 32.448 ms. Paired median savings 1577/3154 us. Checked 2513/2924 twin dispatches, CONTROL matched on first and replayed steps, SELF stable, independent EXACT passed, no eviction. Neither arm had cold misses in the sampled repetitions. The combined arm differs; it is not evidence for this claim.
-
-DERIVED conservative replication forecast M1: 40 × 35 us = 1400 us/step. The model uses the overhead convention from flow-kavram, not a live baseline; `ram-prove` PROVED 24141.77 → 22741.77 us. The original 107 m5 files required 2,646,016 bytes; 108 m7 files require 2,670,592 bytes (+24,576 bytes per rank, even with mixpair disabled) if each rank loads every file once. The critical-path blocks bound the claim, not a decomposition of instruction-cache misses. No additive credit for argument residence. Confirm on the cards at 1200 and on the staged path before promotion. Reject any control drift, missing launch evidence, failed scalar parity, eviction or failure to beat both controls by >1%.

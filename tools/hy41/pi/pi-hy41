@@ -1,0 +1,28 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Select only this workstation's already running, guarded local endpoint.
+set -euo pipefail
+module="$(dirname "$(readlink -f "$0")")/hy41.mjs"
+pi_cli="$HOME/.local/bin/pi"
+mode=live
+if [[ $# == 1 && "$1" == --check ]]; then mode=config; fi
+if [[ $# == 1 && "$1" == --check-live ]]; then mode=probe; fi
+for item in "$@"; do
+  case "$item" in
+    --model|--model=*|--models|--models=*|--provider|--provider=*)
+      echo 'pi-hy41 selects the local model. Omit model and provider overrides.' >&2; exit 2 ;;
+  esac
+done
+/usr/bin/node --input-type=module - "$module" "$mode" <<'NODE'
+const client = await import(process.argv[2]);
+try {
+  client.localProfile();
+  if (process.argv[3] !== "config") await client.ready();
+} catch (err) {
+  console.error(err.message);
+  process.exitCode = 1;
+}
+NODE
+if [[ $mode == config ]]; then exec "$pi_cli" --offline --list-models hy4.1-flash; fi
+if [[ $mode == probe ]]; then echo 'Ready, stock HY4.1 with 1048576 context';exit 0;fi
+exec "$pi_cli" --offline --provider vegajet-hy41 --model hy4.1-flash "$@"

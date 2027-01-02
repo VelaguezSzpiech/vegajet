@@ -3,7 +3,7 @@
 // tests/test_hy41_pack_fast.cpp compares both on random bytes. Used by the loader with VJ_HY41_LOAD=fast. Also pack_down (units).
 #pragma once
 #include "core/hy41_ffn.hpp"
-#include "ops/kernels/vj_hy41_down_x64_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_down_x64_abi.hpp"
 #include <array>
 #include <emmintrin.h>
 namespace vegajet::hy41 {

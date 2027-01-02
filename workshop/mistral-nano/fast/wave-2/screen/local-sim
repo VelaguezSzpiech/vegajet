@@ -1,5 +1,0 @@
-for m in 1 4 8 12;do
-for g in 0 4 8; do 
-SUMMARY="$PWD/local-$m-$g.json" /srv/dev-bulk/builds/m5n/fast/wave-2/screen/tmp/sim/forecast ./rows "$m" "$g" >"local-$m-$g.log" 2>&1 || { tail -5 "local-$m-$g.log";exit 1; }
-grep 'guards PASS' "local-$m-$g.log"
-done; done

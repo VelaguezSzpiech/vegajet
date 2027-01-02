@@ -4,8 +4,8 @@
 // 64-row tile. Small q_a+kv_a(+index_k) shapes thus get twice the workgroups (window 25 -> 50,
 // sparse 27 -> 54) across the 60 CUs. Weights stay in the unchanged q8s layout; lanes 0..31 of
 // each 64-lane wave compute, lanes 32..63 only take the barrier. Compile with -ffp-contract=off.
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
-#include "ops/kernels/vj_hy41_q8s_attn_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_attn_abi.hpp"
 
 namespace {
 using namespace vegajet::hy41;

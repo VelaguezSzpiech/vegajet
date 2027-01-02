@@ -6,8 +6,8 @@
 // Arguments as vj_hy41_rm_in4 and vj_hy41_rm_val; grid: groups of the one-row launch x pairs of rows. Compile with -mllvm
 // -structurizecfg-skip-uniform-regions and with -ffp-contract=off.
 #define VJ_RM_NO_ENTRY
-#include "ops/kernels/vj_hy41_rm.hip"
-#include "ops/kernels/vj_hy41_rows_q8s.hiph"
+#include "ops/kernels/hy41/vj_hy41_rm.hip"
+#include "ops/kernels/hy41/vj_hy41_rows_q8s.hiph"
 namespace {
 constexpr uint32_t kParts = 4u;
 // d[h][r]: products of half h (32 columns) of the R records with row r. DEEP records in flight.

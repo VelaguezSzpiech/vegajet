@@ -1,2 +1,0 @@
-#!/bin/bash
-cd "$(dirname "$0")"; S=../../src; taskset -c 0-8,12-20 nice -n19 g++ -std=c++17 -O2 -fopenmp -D__HIP_PLATFORM_AMD__ -I$S -I$S/include -I$S/tools -I../gbuild/generated -I/opt/rocm-6.4.1/include ${1:-probe}.cpp $(ls ../obj/*.o | grep -v 'iq_prefill_decode\|kfd_runtime\|kfd_backend') -Wl,--gc-sections -L/opt/rocm-6.4.1/lib -Wl,-rpath,/opt/rocm-6.4.1/lib -lamdhip64 -lpthread -ldl -no-pie -o ${1:-probe}

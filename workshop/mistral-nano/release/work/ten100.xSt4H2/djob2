@@ -1,4 +1,0 @@
-set -eu
-gpuq verify
-export LIST=daxislist
-exec ./dbench ../wavesplit/group_*.bin

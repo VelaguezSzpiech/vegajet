@@ -3,8 +3,8 @@
 // All argument structs are <= 96 B (fit directly in Launch::ka[256]). Zero spin-waits: K-split
 // forms use wait-free atomic completion counting with deterministic fixed-order reduction 0..S-1.
 // Compile with -ffp-contract=off.
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
-#include "ops/kernels/vj_hy41_q8s_attn_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_attn_abi.hpp"
 
 namespace {
 using namespace vegajet::hy41;

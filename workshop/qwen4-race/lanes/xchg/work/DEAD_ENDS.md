@@ -1,1 +1,0 @@
-- 26 04:44 split8 (lossy, INT8 split with per-32 fp16 largest and second-largest, d6476e8ccf61): 118K warm 30 21.91 -> 22.09 ms, 16 15.15 -> 15.22. 2,368 vs 4,160 B, but extra quantization and metadata on two hops lost 1.89 us/linear and 1.07 us/expert site, outweighing -4.41 us at 10 zero-middle full sites. 74 cross-format differences. REVERT, work/ab_1226-042438.log.

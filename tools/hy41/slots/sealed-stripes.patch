@@ -1,0 +1,222 @@
+diff -ruN a/core/hy41_synth_guard.hpp b/core/hy41_synth_guard.hpp
+--- a/core/hy41_synth_guard.hpp	2026-12-29 15:00:35.117901076 +0100
++++ b/core/hy41_synth_guard.hpp	2026-12-29 15:02:14.716742389 +0100
+@@ -21,7 +21,7 @@
+ #include <string_view>
+ namespace vegajet::hy41 {
+ class SynthGuard {
+-    struct Allocation { uint64_t bytes; bool inbox; };
++    struct Allocation { uint64_t bytes; bool inbox; bool packed=false; };
+     std::map<uint64_t,Allocation> local[kCards];
+     std::deque<Launch> prefolded[kCards];
+     AttnBinding attention[kCards];
+@@ -45,10 +45,28 @@
+         if (it!=m.begin()) { auto prev=std::prev(it); need(va-prev->first>=prev->second.bytes); }
+         m.emplace(va,Allocation{n,inbox});
+     }
+-    void span(unsigned c,uint64_t p,uint64_t n) const {
++    // Mapped packed layers are NEVER ordinary scratch or copy destinations.
++    // Mark them as such before any private prompt or launch is built.
++    void protect_packed(unsigned c,uint64_t va,uint64_t n) {
++        need(c<kCards);
++        auto it=local[c].find(va);
++        need(it!=local[c].end() && !it->second.inbox && !it->second.packed && it->second.bytes==n);
++        it->second.packed=true;
++    }
++private:
++    void extent(unsigned c,uint64_t p,uint64_t n,bool allow_packed,bool require_packed=false) const {
+         need(c<kCards && p && n && n<=UINT64_MAX-p);
+         auto i=local[c].upper_bound(p); need(i!=local[c].begin()); --i;
+         need(n<=i->second.bytes && p-i->first<=i->second.bytes-n);
++        need((allow_packed || !i->second.packed) && (!require_packed || i->second.packed));
++    }
++public:
++    void span(unsigned c,uint64_t p,uint64_t n) const { extent(c,p,n,false); }
++    // Called ONLY with a sealed, owner-filtered plan from LayerStripes.
++    void packed_copy(unsigned c,uint32_t gx,const CopyKA& a) const {
++        need(a.words && a.words<=(4ull<<20)/4 && gx==(a.words+255)/256);
++        extent(c,a.dst,a.words*4,true,true);
++        span(c,a.src,a.words*4);
+     }
+     bool bind_prefold(std::vector<Placed>& list,unsigned c,uint64_t scratch) {
+         need(c<kCards && prefolded[c].empty());
+@@ -110,7 +128,11 @@
+         using S=std::string_view; S k(name);
+         if (far::is_far_kernel(name)) {
+             Launch x{}; x.kernel=name; x.gx=gx; x.gy=gy; x.block=block; x.bytes=bytes; std::memcpy(x.ka,ptr,bytes);
+-            need(far::spans(x,[&](uint64_t va,uint64_t n){span(c,va,n);return true;},[&](unsigned p,uint64_t va,uint64_t n){need(p!=c);span(p,va,n);return true;})); return;
++            // far::spans visits packed as its second span for exactly these
++            // two opcodes. Only that position may name a mapped stripe.
++            unsigned span_index=0;
++            const bool packed=(k=="vj_hy41_far_pack" || k=="vj_hy41_far_gather");
++            need(far::spans(x,[&](uint64_t va,uint64_t n){extent(c,va,n,span_index++==1 && packed);return true;},[&](unsigned p,uint64_t va,uint64_t n){need(p!=c);span(p,va,n);return true;})); return;
+         }
+         if (AttnBinding::handles(k)) {
+             need(active[c] && attention[c].dispatch(c,name,gx,gy,block,ptr,bytes)); return;
+diff -ruN a/tools/hy41/slots/native_run.inc b/tools/hy41/slots/native_run.inc
+--- a/tools/hy41/slots/native_run.inc	2026-12-29 15:00:35.114397663 +0100
++++ b/tools/hy41/slots/native_run.inc	2026-12-29 15:02:14.717981527 +0100
+@@ -72,13 +72,20 @@
+                     auto& src = row_set[c][0];
+                     auto& dst = row_set[c][m];
+                     uint32_t queued = 0;
+-                    batch.snapshot(m, c, src.b, src.far, dst.b, dst.far, [&](CopyKA op) {
+-                        if (stripe_store && !stripe_store->copy_on_rank(c, m, op)) return;
++                    const auto copy = [&](CopyKA op, bool packed) {
+                         const auto gx = uint32_t((op.words + 255u) / 256u);
+-                        guard.dispatch(c, "vj_hy41_copy", gx, 1, 256, &op, sizeof op);
++                        if (packed) guard.packed_copy(c, gx, op);
++                        else guard.dispatch(c, "vj_hy41_copy", gx, 1, 256, &op, sizeof op);
+                         launch(c, "vj_hy41_copy", gx, 1, 256, &op, sizeof op);
+                         if (++queued == 32) { finish(c); queued = 0; pause_slots(); }
+-                    });
++                    };
++                    std::vector<CopyKA> plan;
++                    batch.snapshot(m, c, src.b, src.far, dst.b, dst.far,
++                                   [&](CopyKA op) { plan.push_back(op); });
++                    if (stripe_store) {
++                        for (const auto& op : stripe_store->checked_copies(c,m,batch.result(m).first,plan))
++                            copy(op.ka,op.packed);
++                    } else for (const auto& op : plan) copy(op,false);
+                     if (queued) finish(c);
+                 }
+             }
+diff -ruN a/tools/hy41/slots/striped.hpp b/tools/hy41/slots/striped.hpp
+--- a/tools/hy41/slots/striped.hpp	2026-12-29 15:00:35.110297065 +0100
++++ b/tools/hy41/slots/striped.hpp	2026-12-29 15:02:14.716234910 +0100
+@@ -133,98 +133,7 @@
+         failed_ = false;
+     }
+ 
+-    // A cold prefill produces identical replicated packed rows. Save only
+-    // the local owner's copy. No host-to-peer writes or peer-to-peer races.
+-    bool copy_on_rank(uint32_t c, uint32_t m, const CopyKA& op) const {
+-        if (c >= kCards || !m || m >= width || !bound_[c][m] || failed_ || !op.words ||
+-            op.words > (4ull << 20) / 4 || op.dst > UINT64_MAX - 4 * op.words ||
+-            op.src > UINT64_MAX - 4 * op.words || overlaps(op.src, 4 * op.words))
+-            throw std::invalid_argument("invalid prefill transfer");
+-        for (uint32_t l = 0; l < kLayers; ++l) if (is_sparse(l)) {
+-            const auto q = home_[m][l];
+-            if (op.dst >= q && op.dst - q <= layer_bytes - 4 * op.words) return owner(m, l) == c;
+-        }
+-        if (overlaps(op.dst, 4 * op.words)) throw std::invalid_argument("write outside owned stripe");
+-        return true;
+-    }
+-
+-    // Transform merged private pack descriptors only after their per-slot
+-    // position patch. Keep the same launch on all ranks. Nonowners pack to a
+-    // private 1-record sink with identical low position bits. The stage tile
+-    // and lane selected by the native kernel are therefore unchanged.
+-    template<class Lists, class Check>
+-    std::vector<uint8_t> route(const RawBatch& batch, Lists& lists, Check check) const {
+-        if (failed_ || !prepared_ || batch.width() != width || !batch.prefill() ||
+-            batch.layout.context() != context || batch.done()) throw std::logic_error("invalid target pass");
+-        const size_t count = lists[0].size();
+-        if (!count) throw std::logic_error("empty launch list");
+-        for (uint32_t c = 0; c < kCards; ++c) {
+-            if (lists[c].size() != count) throw std::logic_error("uneven TP3 schedule");
+-            for (uint32_t m = 1; m < width; ++m)
+-                if (!bound_[c][m]) throw std::logic_error("missing slot binding");
+-        }
+-        std::vector<uint8_t> fences(count);
+-        uint8_t packed[kLayers]{}, gathered[kLayers]{};
+-        constexpr uint8_t all = (1u << width) - 1;
+-        for (size_t i = 0; i < count; ++i) {
+-            const auto& q = lists[0][i];
+-            const std::string_view name(q.x.kernel);
+-            const bool pack = name == "vj_hy41_far_pack";
+-            const bool gather = name == "vj_hy41_far_gather";
+-            for (uint32_t c = 1; c < kCards; ++c) {
+-                const auto& other = lists[c][i];
+-                const std::string_view other_name(other.x.kernel);
+-                if ((pack || gather || other_name == "vj_hy41_far_pack" ||
+-                     other_name == "vj_hy41_far_gather") &&
+-                    (name != other_name || q.row != other.row || q.rows != other.rows ||
+-                     q.x.layer != other.x.layer || q.barrier != other.barrier))
+-                    throw std::logic_error("inconsistent rank-local pack or gather");
+-            }
+-            if (!pack && !gather) continue;
+-            const uint32_t m = q.row, l = q.x.layer;
+-            if (m >= width || l >= kLayers || !is_sparse(l) || q.rows != 1 || !q.barrier)
+-                throw std::logic_error("non-scalar packed cache site");
+-            const uint8_t bit = 1u << m;
+-            if (pack) {
+-                if ((packed[l] & bit) || gathered[l]) throw std::logic_error("duplicate or late pack");
+-                packed[l] |= bit;
+-            } else {
+-                if (packed[l] != all || (gathered[l] & bit))
+-                    throw std::logic_error("incomplete producers or duplicate gather");
+-                if (!gathered[l]) fences[i] = 1;
+-                gathered[l] |= bit;
+-            }
+-            for (uint32_t c = 0; c < kCards; ++c) {
+-                auto& launch = lists[c][i].x;
+-                if (pack) {
+-                    far::PackKA a;
+-                    if (launch.bytes != sizeof a) throw std::invalid_argument("wrong pack ABI");
+-                    std::memcpy(&a, launch.ka, sizeof a);
+-                    if (a.rows != 1 || a.row || a.pos != batch.pos(m) || a.pos >= context ||
+-                        a.format != format || (m && (a.packed != home_[m][l] || a.stage != stage_[c][m])) ||
+-                        (!m && overlaps(a.packed, layer_bytes)))
+-                        throw std::invalid_argument("wrong pack position, slot or address");
+-                    if (m && owner(m, l) != c) {
+-                        a.packed = scratch_[c][m][l];
+-                        a.pos = kTopPositions + a.pos % kPool;
+-                        std::memcpy(launch.ka, &a, sizeof a);
+-                    }
+-                } else {
+-                    far::GatherKA a;
+-                    if (launch.bytes != sizeof a) throw std::invalid_argument("wrong gather ABI");
+-                    std::memcpy(&a, launch.ka, sizeof a);
+-                    if (a.format != format || a.pools != far::pools(context) ||
+-                        (m && a.packed != home_[m][l]) || (!m && overlaps(a.packed, layer_bytes)))
+-                        throw std::invalid_argument("wrong gather address or extent");
+-                }
+-                check(c, launch);
+-            }
+-        }
+-        for (uint32_t l = 0; l < kLayers; ++l)
+-            if (is_sparse(l) && (packed[l] != all || gathered[l] != all))
+-                throw std::logic_error("missing packed layer");
+-        return fences;
+-    }
++#include "stripe_roles.inc"
+ 
+ private:
+     uint64_t home_[width][kLayers]{}, scratch_[kCards][width][kLayers]{}, stage_[kCards][width]{};
+diff -ruN a/tools/hy41_engine.cpp b/tools/hy41_engine.cpp
+--- a/tools/hy41_engine.cpp	2026-12-29 15:00:35.121029468 +0100
++++ b/tools/hy41_engine.cpp	2026-12-29 15:02:14.717640964 +0100
+@@ -751,7 +751,8 @@
+         if (stripe_store) {
+             try {
+                 stripe_store->register_rank(c,
+-                    [&](uint64_t va, uint64_t n) { known(c, va, n, "mapped private packed cache", false); },
++                    [&](uint64_t va, uint64_t n) { known(c, va, n, "mapped private packed cache", false);
++                        guard.protect_packed(c, va, n); },
+                     [&](uint64_t va, uint64_t n) { fill0(c, va, n); });
+             } catch (const std::exception& e) { die(e.what()); }
+         }
+@@ -801,6 +802,11 @@
+                     }
+                     catch (const std::exception& e) { die(e.what()); }
+                 }
++                if (stripe_store && m < Stripes::width) {
++                    try {
++                        stripe_store->remember(c,m,q.b,q.far,q.inputs,q.o.tmp,q.o.done,q.qd,q.part);
++                    } catch (const std::exception& e) { die(e.what()); }
++                }
+                 row_set[c].push_back(q);
+             }
+         }
+--- a/tools/hy41_engine_rows.inc
++++ b/tools/hy41_engine_rows.inc
+@@ -247,6 +247,8 @@
+                 stripe_fences = stripe_store->route(*raw_batch, out_k, [&](uint32_t c, const Launch& x) {
+                     guard.dispatch(c, x.kernel, x.gx, x.gy, x.block, x.ka, x.bytes);
+                     ++checked;
++                }, [&](uint32_t c, uint32_t m, uint32_t site)->const Launch& {
++                    return lists_k[c][cache_region(pos)][m].list.at(site);
+                 });
+             } catch (const std::exception& e) { die(std::string("stripe bounds: ") + e.what()); }
+         }

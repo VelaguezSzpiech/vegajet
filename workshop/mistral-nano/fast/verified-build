@@ -1,6 +1,0 @@
-set -eu
-name="$1"; shift
-rc=0
-"$@" || rc=$?
-bash "$B/protect" "$name build rc=$rc"
-exit "$rc"

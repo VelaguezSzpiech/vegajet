@@ -16,7 +16,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from tools.thermal_process import monitor, publish_heat, invalidate_heat, stop_group, read_heat, read_millidegrees
+from tools.thermal_process import monitor, publish_heat, invalidate_heat, stop_group, read_heat, read_hy41_frame, read_millidegrees
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -104,11 +104,11 @@ while True:
                 mock.patch.object(cli, "sensors", side_effect=lookup), \
                 mock.patch.object(cli.subprocess, "Popen") as start:
             with self.assertRaises(SystemExit) as stopped:
-                cli.serve(SimpleNamespace(name="hy41", dry_run=False))
+                cli.serve(SimpleNamespace(name="qwen4", dry_run=False))
             self.assertEqual(stopped.exception.code, 75)
             start.assert_not_called()
 
-    def test_launcher_owned_process_runs_with_private_heat_then_removes_it(self):
+    def test_fleet_launcher_runs_owned_child_without_legacy_heat_file(self):
         loader = importlib.machinery.SourceFileLoader("vj_guard_cli", str(REPO / "vegajet-run"))
         cli = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(cli)
@@ -120,19 +120,56 @@ while True:
                 (card / "mem").write_text("56000")
                 (card / "junction").write_text("70000")
             seen = root / "observed"
-            program = ("import os, pathlib, sys; h=pathlib.Path(os.environ['HY41_HEAT']);"
-                       "assert h.read_text()=='56 70\\n';"
-                       "pathlib.Path(sys.argv[1]).write_text(str(h))")
-            cmd = ([sys.executable, "-c", program, str(seen)], dict(os.environ))
+            program = ("import os, pathlib, sys;"
+                       "assert 'HY41_HEAT' not in os.environ;"
+                       "pathlib.Path(sys.argv[1]).touch()")
+            cmd = ([sys.executable, "-c", program, str(seen)], {"PATH": os.environ.get("PATH","")})
             with mock.patch.object(cli, "command", return_value=cmd), \
                     mock.patch.object(cli.shutil, "which", return_value=None), \
                     mock.patch.object(cli, "mi50", return_value=cards), \
                     mock.patch.object(cli, "sensors", side_effect=lambda c,k: [c/k] if k in ("mem","junction") else []), \
                     mock.patch.object(cli.signal, "signal"):
                 with self.assertRaises(SystemExit) as stopped:
-                    cli.serve(SimpleNamespace(name="hy41", dry_run=False))
+                    cli.serve(SimpleNamespace(name="qwen4", dry_run=False))
                 self.assertEqual(stopped.exception.code, 0)
-                self.assertFalse(Path(seen.read_text()).exists())
+                self.assertTrue(seen.exists())
+
+    def test_hy41_requires_lease_and_delegates_to_pinned_guard(self):
+        loader = importlib.machinery.SourceFileLoader("vj_guard_cli", str(REPO / "vegajet-run"))
+        cli = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(cli)
+        cmd = [sys.executable, "-B", "guarded.py", "unused"]
+        with mock.patch.object(cli,"command",return_value=(cmd,{})), \
+                mock.patch.object(cli.os,"execve") as execute, mock.patch.object(cli,"mi50") as cards:
+            with mock.patch.dict(os.environ, {"GPUQ_JOB_ID":"","GPUQ_CARDS":""}):
+                with self.assertRaises(SystemExit) as stopped:
+                    cli.serve(SimpleNamespace(name="hy41",dry_run=False))
+                self.assertEqual(stopped.exception.code,75)
+                execute.assert_not_called()
+            with mock.patch.dict(os.environ, {"GPUQ_JOB_ID":"synthetic","GPUQ_CARDS":"0,1,2"}):
+                # Stop the mocked exec at the true hand-off boundary.
+                execute.side_effect=SystemExit(0)
+                with self.assertRaises(SystemExit) as stopped:
+                    cli.serve(SimpleNamespace(name="hy41",dry_run=False))
+                self.assertEqual(stopped.exception.code,0)
+                execute.assert_called_once_with(cmd[0],cmd,{"VJ_ALLOW_GPU":"1"})
+                cards.assert_not_called()
+
+    def test_new_hy41_native_frame_status_parity(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d,"heat")
+            for m,j,vr,p,stamp,valid in [
+                    (56,70,115,0,0,True), (74,94,132,1,0,True),
+                    (75,70,115,0,0,False), (56,95,115,0,0,False),
+                    (56,70,133,0,0,False), (56,70,115,2,0,False),
+                    (56,70,115,0,-1_000_000_000,False),
+                    (56,70,115,0,1_000_000_000,False)]:
+                t=time.monotonic_ns()+stamp
+                path.write_text(f"{m} {j} {vr} {p} {t}\n")
+                self.assertEqual(read_hy41_frame(path),[m,j,vr,p,t] if valid else None)
+            path.unlink()
+            os.mkfifo(path)
+            self.assertIsNone(read_hy41_frame(path))
 
     def test_cold_sensor_sentinel_is_not_a_valid_sample(self):
         with tempfile.TemporaryDirectory() as d:

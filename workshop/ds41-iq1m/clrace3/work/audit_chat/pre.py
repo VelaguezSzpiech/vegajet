@@ -1,4 +1,0 @@
-import re,subprocess,sys
-sys.argv=['x','lib']; exec(open('/srv/dev/projects/ds41-iq1m/clrace3/work/audit_chat/dry.py').read().split('if len(sys.argv)>1')[0].replace("if __name__=='__main__' and len(sys.argv)==1:","if 0:"))
-for n,c in (('as chat.sh',{}),('draft pack missing',{'VJ_SPEC_PACK':'/srv/ai/work/nothere'}),('Engram missing',{'VJ_SPEC_ENGRAM':'/srv/ai/work/nothere'}),('hash missing',{'VJ_SPEC_HASH':'/srv/ai/work/nothere.bin'})):
-    e=dict(E); e.update(c); r=subprocess.run(['python3','-I',P+'/preflight.py','env']+[f'{k}={v}' for k,v in e.items()]+[D+'/iq','--no-fallback','--chat',M,P+'/dsdense/work/qual6/place/S315_draft240GiB.place',D+'/mod',P+'/clctx/work/chat/messages.txt','200'],capture_output=True,text=True); print(n,'rc',r.returncode,(r.stdout+r.stderr).strip().split('\n')[-1][:200])

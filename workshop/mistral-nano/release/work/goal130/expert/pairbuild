@@ -1,7 +1,0 @@
-set -eu
-cd "$(dirname "$0")"
-export TMPDIR="$PWD"
-sed '/^\/\/ ----.*device side/,$d' "$T/vj_m5n_engine.cpp" >pairbench.cpp
-cat pairbench.inc >>pairbench.cpp
-r=/srv/dev/opt/therock-7.12
-"$r/lib/llvm/bin/clang++" -DM5N_LONG_SWARM -DM5N_PACKED -mssse3 -DM5N_LOAD_SSE2 -DM5N_TEN -DM5N_WIDE30 -DM5N_RADIX -DM5N_WAVE_SPLIT -O2 -std=c++20 -Wall -I"$S" -I"$S/ops/kernels/m5n" -I"$r/include" -I"$T" pairbench.cpp "$S/core/gguf_reader.cpp" -o pairbench -L"$r/lib" -lcrypto -lhsa-runtime64 -pthread -Wl,-rpath,"$r/lib"

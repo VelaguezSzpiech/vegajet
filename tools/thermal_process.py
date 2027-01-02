@@ -60,12 +60,43 @@ def read_heat(path):
         return None
 
 
+def read_hy41_frame(path):
+    """Match the pinned non-pulse engine's five-field monotonic safety contract."""
+    if not path:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                    or st.st_mode & 0o022 or not 0 < st.st_size < 96):
+                return None
+            raw = os.read(fd, 96)
+            final = os.fstat(fd)
+            if (len(raw) != st.st_size or final.st_size != st.st_size or
+                    final.st_mtime_ns != st.st_mtime_ns or final.st_mode != st.st_mode or
+                    final.st_uid != st.st_uid):
+                return None
+        finally:
+            os.close(fd)
+        words = raw.removesuffix(b"\n").split(b" ")
+        if len(words) != 5 or any(not w.isdigit() or (w.startswith(b"0") and len(w)>1) for w in words):
+            return None
+        m,j,vr,p,t = map(int, words)
+        if (0 < m < 75 and 0 < j < 95 and 0 < vr < 133 and p in (0,1)
+                and t > 0 and 0 <= time.monotonic_ns() - t <= 750_000_000):
+            return [m,j,vr,p,t]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def invalidate_heat(path):
     if path:
         Path(path).unlink(missing_ok=True)
 
 
-def stop_group(proc, graceful=3.0, terminate=2.0, kill_wait=2.0):
+def stop_group(proc, graceful=3.0, terminate=2.0, kill_wait=2.0, immediate=False):
     """Signal only the group created with start_new_session=True, then reap the leader.
 
     The leader may exit before a child. Do not equate its poll() with group exit.
@@ -92,7 +123,7 @@ def stop_group(proc, graceful=3.0, terminate=2.0, kill_wait=2.0):
                 return False
             time.sleep(min(0.05, max(0, deadline - time.monotonic())))
 
-    for sig, seconds in ((signal.SIGINT, graceful), (signal.SIGTERM, terminate)):
+    for sig, seconds in (() if immediate else ((signal.SIGINT, graceful), (signal.SIGTERM, terminate))):
         if not send(sig) or wait_group(seconds):
             proc.wait(timeout=1)
             return

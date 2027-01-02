@@ -1,0 +1,80 @@
+--- a/core/hy41_uring.hpp
++++ b/core/hy41_uring.hpp
+@@ -44,20 +44,51 @@
+         reads_ = reads, group_ = group, ok_ = true;
+         std::memset(open_, 0, sizeof open_);
+         uint32_t t = *tail_;
++#if defined(VJ_HY41_R01) && VJ_HY41_R01 == 1
++        // At most kDepth distinct requests, stable first occurrence. Never merge
++        // across files or release fences. Entries point to unpublished SQEs.
++        uint16_t slot[2 * kDepth]{}; // relative SQE number + 1
++        uint32_t unique = 0, now = 0;
++        bool prefix = true;
++#endif
+         for (uint32_t i = 0; i < reads_.size(); ++i) {
+             const RowRead& r = reads_[i];
+             const uint64_t a = r.at & ~4095ull, want = (r.at - a + r.bytes + 4095ull) & ~4095ull;
+             if (want > kPage || group_[i] >= kGroups) return false;
++#if defined(VJ_HY41_R01) && VJ_HY41_R01 == 1
++            prefix = prefix && group_[i] <= first;
++            uint32_t h = uint32_t((a >> 12) ^ (a >> 21) ^ uint32_t(r.fd) ^ (group_[i] << 6)) % (2 * kDepth);
++            while (slot[h]) {
++                auto& prior = reinterpret_cast<io_uring_sqe*>(sqe_)[(*tail_ + slot[h] - 1u) & mask_];
++                const uint32_t head = uint32_t(prior.user_data);
++                if (prior.fd == r.fd && prior.off == a && group_[head] == group_[i]) {
++                    if (want > prior.len) prior.len = uint32_t(want);
++                    next_[i] = next_[head];
++                    next_[head] = uint16_t(i);
++                    break;
++                }
++                h = (h + 1u) % (2 * kDepth);
++            }
++            if (slot[h]) continue;
++            next_[i] = kDepth;
++            slot[h] = uint16_t(++unique);
++            now += prefix;
++            ++open_[group_[i]]; // one completion per physical request
++#endif
+             io_uring_sqe& e = reinterpret_cast<io_uring_sqe*>(sqe_)[t & mask_];
+             e = {};
+             e.opcode = IORING_OP_READ, e.fd = r.fd, e.off = a, e.addr = reinterpret_cast<uint64_t>(pages_ + size_t(i) * kPage), e.len = uint32_t(want), e.user_data = i;
+             array_[t & mask_] = t & mask_, ++t;
+         }
+         __atomic_store_n(tail_, t, __ATOMIC_RELEASE);
++#if defined(VJ_HY41_R01) && VJ_HY41_R01 == 1
++        left_ = unique;
++#else
+         for (uint32_t i = 0; i < reads_.size(); ++i) ++open_[group_[i]];
+         left_ = uint32_t(reads_.size());
+         uint32_t now = 0;
+         while (now < reads_.size() && group_[now] <= first) ++now;
++#endif
+         held_ = left_ - now;
+         return enter(now);
+     }
+@@ -93,13 +124,25 @@
+         for (; h != t; ++h) {
+             const io_uring_cqe& c = cqes_[h & cmask_];
+             const uint32_t i = uint32_t(c.user_data);
++#if defined(VJ_HY41_R01) && VJ_HY41_R01 == 1
++            for (uint32_t j = i; j != kDepth; j = next_[j]) {
++                const RowRead& dst = reads_[j];
++                const uint64_t lead = dst.at & 4095ull;
++                if (c.res < 0 || uint64_t(c.res) < lead + dst.bytes) ok_ = false;
++                else std::memcpy(dst.out, pages_ + size_t(i) * kPage + lead, dst.bytes);
++            }
++#else
+             const RowRead& r = reads_[i];
+             const uint64_t lead = r.at & 4095ull;
+             if (c.res < 0 || uint64_t(c.res) < lead + r.bytes) ok_ = false; else std::memcpy(r.out, pages_ + size_t(i) * kPage + lead, r.bytes);
++#endif
+             --open_[group_[i]], --left_;
+         }
+         __atomic_store_n(chead_, h, __ATOMIC_RELEASE);
+     }
++#if defined(VJ_HY41_R01) && VJ_HY41_R01 == 1
++    uint16_t next_[kDepth]; // owned until the last CQE, like reads_ and pages_
++#endif
+     int fd_ = -1;
+     uint8_t *sq_ = nullptr, *cq_ = nullptr, *sqe_ = nullptr, *pages_ = nullptr;
+     size_t sq_bytes_ = 0, cq_bytes_ = 0;

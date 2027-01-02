@@ -4,12 +4,12 @@
 // One lane has one expert. A wave ranks its 64 keys and keeps the best 16: whoever is among the best 16 of all is among the best 16 of its wave.
 // Then 128 candidates are ranked by two waves. The wait ends after 0.2 s with status 1 and leaves valid slots; every decision about leaving is made once, for the group.
 // Compile with -ffp-contract=off.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #ifdef HY41_EMU
 #include "tests/hy41_emu_amd.hpp"
 #endif
 #include "core/hy41_split_abi.hpp"
-#include "ops/kernels/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
 using namespace vegajet::hy41;
 namespace {
 constexpr uint32_t kSel = 8u * kTopK;                // candidates: 16 of each wave

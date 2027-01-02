@@ -1,2 +1,0 @@
-cd /srv/dev/projects/hy41-flash/ffn/raw
-timeout 900 /srv/dev-bulk/builds/hy41/ffn/raw/real_arms /srv/ai/work/hy4.1-flash-iq3_s-xylolabs/Hy4.1-flash-IQ3_S-00001-of-00002.gguf ffn+dense+slice+site4+early+screen+q8attn+engram+grids+q8s+units+iq2+beside+lin+split_r2+gu64@card@lines@ahead,ffn+dense+slice+site4+early+screen+q8attn+engram+grids+q8s+units+iq2+beside+lin+split_r2+gu64@card@lines@ahead@mix,ffn+dense+slice+site4+early+screen+q8attn+engram+grids+q8s+units+iq2+beside+lin+split_r2+gu64@card@lines@ahead@next --direct --upto 1300; echo "lists rc=$?"

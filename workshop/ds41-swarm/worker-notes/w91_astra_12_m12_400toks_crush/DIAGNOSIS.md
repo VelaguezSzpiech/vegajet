@@ -1,3 +1,0 @@
-# Rejected GU singleton/pair specialization
-
-Not in lane.patch. Keeping two entire 160-block inputs in LDS (15,872 B total) would avoid four reload passes for two-owner experts. With two-deep weight loads this compiled to 49 VGPR, 12 B scratch and two VGPR spills (gu2.log). Distributed fill and one-deep loop still required 41 VGPR (gu3.log). Reverted this experiment and retained the earlier passing rank-select panel implementation. Missing data: two-owner frequency by layer and silicon cost of losing singleton load parallelism. Next hypothesis: a separate pair-only specialization with fewer live addresses, only if justified by that histogram and the module text budget. No rejected object is shipped.

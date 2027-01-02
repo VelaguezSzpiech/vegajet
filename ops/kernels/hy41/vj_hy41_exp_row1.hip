@@ -2,9 +2,9 @@
 // Hy4.1 Flash routed experts, exact products for one row with stationary activations (gfx906). Layouts: vj_hy41_exp_abi.hpp.
 // VJ_HY_FMT 23 IQ4_XS, 21 IQ3_S, 18 IQ3_XXS, 16 IQ2_XXS, 22 IQ2_S. VJ_HY_DOWN 0: gate and up with SwiGLU, 1: down with the weighted sum over the 16 experts.
 // Activations are held as two FP16 parts (hi, and 1024 x the rest), so that v_dot2_f32_f16 does two weights per instruction.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #include "core/ggml_iq_tables.hpp"
-#include "ops/kernels/vj_hy41_exp_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_exp_abi.hpp"
 
 #ifndef VJ_HY_FMT
 #define VJ_HY_FMT 23
