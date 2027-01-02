@@ -1,8 +1,0 @@
-set -eu
-cd "$B/joint"
-run=$1;shift
-bash "$B/protect" "before $run"
-gpuq explain --cards 0 > "$run.queue" || python3 -IB -c 'import json,sys;sys.exit(json.load(open(sys.argv[1]))["result"]!="queue_conflict")' "$run.queue"
-python3 -IB "$B/early-vrmem"
-gpuq run --cards 0 --power-cap 175 --max-sec 120 --wait 1100 --stop-on-disconnect --purpose nano-fast-screen --desc "Screen $run Fast low row changes using alternating cold cache pairs and correctness checks on real captures." -- python3 -IB "$B/joint/watch.py" "$B/joint/$run.jsonl" "$@" > "$run.log" 2>&1 || { tail -5 "$run.log";exit 1; }
-tail -3 "$run.log"

@@ -1,2 +1,0 @@
-#!/bin/bash
-exec /srv/dev/opt/vegajet-hy41/hy41-multi-v1/serve.sh --profile solo "$@"

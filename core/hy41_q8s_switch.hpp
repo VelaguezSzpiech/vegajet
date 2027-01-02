@@ -4,7 +4,7 @@
 // Every helper checks all preconditions and returns false without mutating `out` on mismatch.
 #pragma once
 #include "core/hy41_step.hpp"
-#include "ops/kernels/vj_hy41_q8s_attn_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_attn_abi.hpp"
 #include <cstring>
 #include <vector>
 

@@ -1,3 +1,0 @@
-set -eu
-gpuq explain --cards 0,1,2
-gpuq run --cards 0,1,2 --power-cap 175 --max-sec 60 --wait 30 --purpose nano-register --desc "Two captured projections and peer wait microbench on 3 ranks. Guarded tags, 2 fences, 41 A B A pairs." -- python3 -IB x3sample.py "$1.jsonl" screen >"$1.log" 2>&1

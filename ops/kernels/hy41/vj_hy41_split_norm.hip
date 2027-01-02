@@ -11,7 +11,7 @@
 #define GP(T, v) VJ_GLOBAL_PTR(T, v)
 #endif
 #include "core/hy41_split_abi.hpp"
-#include "ops/kernels/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
 using namespace vegajet::hy41;
 #define DEV static __device__ __forceinline__
 DEV float wsum(float v) {

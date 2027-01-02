@@ -6,7 +6,7 @@
 // No wait is new: product cells of three cards in the mix, the peers' lines and the sums of the 8 groups in the site, each with the limit of 0.2 s.
 // Compile with -ffp-contract=off. Not for the emulator.
 #define VJ_HY_EN2_HELPERS
-#include "ops/kernels/vj_hy41_engram2.hip"
+#include "ops/kernels/hy41/vj_hy41_engram2.hip"
 #define ALL _Pragma("unroll")
 namespace {
 typedef uint32_t S16 __attribute__((ext_vector_type(16)));

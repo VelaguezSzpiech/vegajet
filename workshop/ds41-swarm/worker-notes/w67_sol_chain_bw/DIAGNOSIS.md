@@ -1,1 +1,0 @@
-Conditional frequency prefetch was reverted. LLVM emitted two extra vmcnt(0) waits at the control-flow join (21/13 with and without a first-stripe frequency operand); the gate does not expose a path-sensitive ratio. Next independent approach: use naturally paired float2 activation scale records in each stripe, measuring register pressure and checking the final pair bounds.

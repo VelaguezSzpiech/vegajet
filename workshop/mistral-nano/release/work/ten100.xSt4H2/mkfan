@@ -1,4 +1,0 @@
-import json
-for d in ['fu1','fd1']:
- for x in json.load(open(d+'/autotune_results.json'))['compiled']:
-    if x['ok']: print(d+'/'+x['id']+'.hsaco', int(x['id'][1:]), x['macros']['UPBLOCK'])

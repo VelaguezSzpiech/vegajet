@@ -5,7 +5,7 @@
 // While the partials travel, each card makes P_0..3 and its own Q for ALL rows in one pass over W and sends Q. Only the six numbers pre_c, k, 1/rms come from the site.
 #pragma once
 #include "core/hy41_ffn_abi.hpp"
-#include "ops/kernels/vj_hy41_q8_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8_abi.hpp"
 namespace vegajet::hy41 {
 constexpr uint32_t kAheadVecs = 5u, kAheadBlocks = 12u, kAheadThreads = 256u;      // 256 lanes with 12 columns each hold a row of 3072: four equal waves, as the site has
 #ifndef AHEAD_ROWS_P

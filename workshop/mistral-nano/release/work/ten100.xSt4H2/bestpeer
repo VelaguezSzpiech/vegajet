@@ -1,8 +1,0 @@
-import sys,collections
-b=collections.defaultdict(list)
-for l in open(sys.argv[1]+'.log'):
- if l.startswith('PEER'):
-    _,r,k,m,j,a,x,y=l.split();b[int(k),int(m)].append((j,*map(float,(a,x,y))))
-for (k,m),v in b.items():
- win=min(v,key=lambda t:min(t[2:]))
- print(k,m,win,"gain ms",round((win[1]-min(win[2:]))*(28 if k==1632 else 4)/1000,3))

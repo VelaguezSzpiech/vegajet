@@ -1,0 +1,37 @@
+--- a/tools/hy41/hy41_serve.py
++++ b/tools/hy41/hy41_serve.py
+@@ -262,6 +262,7 @@
+             raise Bad('multiple template keys')
+         template_info = {}
+         template_key = None
++        prepared_history = None
+         choice = q.get('tool_choice', 'auto')
+         contract = ToolPolicy(q.get('tools'), choice, q.get('parallel_tool_calls', True))
+         tools = q.get('tools') if choice != 'none' else None
+@@ -290,7 +291,16 @@
+             text = C.render(messages, tools, e, **options)
+             before_tokens = time.perf_counter()
+             if use_template:
+-                ids, template_key, reused = TEMPLATES.encode(text, C.identity, tools, self.headers.get(TEMPLATE_KEY))
++                # Only a trusted request handler can supply an authenticated
++                # cache partition. No body field or HTTP header selects it.
++                partition = getattr(self, 'trusted_template_partition', None)
++                if partition is None:
++                    ids, template_key, reused = T.encode(text), None, 0
++                else:
++                    cache_owner, principal = partition
++                    prepared_history = cache_owner.prepare(text, C.identity, tools,
++                        self.headers.get(TEMPLATE_KEY), principal=principal)
++                    ids, reused = prepared_history.ids, prepared_history.reused
+                 template_info['template_tokens_reused'] = reused
+             else:
+                 ids = T.encode(text)
+@@ -326,6 +336,8 @@
+             raise Bad('max_tokens must be a positive integer')
+         if new > room:
+             raise Bad(f'the text has {len(ids)} tokens and {new} were requested, the context holds {E.context}')
++        if prepared_history is not None:
++            template_key = prepared_history.finish(admit=True)
+         i = ('chatcmpl-' if chat else 'cmpl-') + uuid.uuid4().hex; made = int(t0); stream = bool(q.get('stream'))
+         def chunk(d, end=None, **more):
+             if wire:

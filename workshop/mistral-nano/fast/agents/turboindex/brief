@@ -1,4 +1,0 @@
-Hydrogen, CPU-only Turbo KL module. Write selector.hpp namespace cpumass for teacher-forcing CPU inference on fixed 250K/1M snapshots. No sweeps. Implement inline:
-void store_index(uint8_t* ik68,const float* normalized_key128);
-void select_cpu(const uint8_t* ik68xN,int n,const float* iq4x128,const float* raw_wp4,bool exact,uint32_t* positions2048);
-n=causal token count >=240000 including current. M5N_PACKED. Exact considers all n tokens. Frozen uses actual 16384 blocks and fine score. Return 2048 IDs ascending with same tie-breaking as kernels. See P/ops/kernels/m5n/vj_m5n_{attn_body.hiph,packed_score.hip,lanes_large.hip}. Inputs already projected/normalized; include GPU factor 0.044194 for wp. No OMP inside, caller parallelizes many queries. AVX2, g++ -std=c++20 -march=native -ffp-contract=off. Check synthetic causal tails, ties, against scalar oracle. Finish immediately.

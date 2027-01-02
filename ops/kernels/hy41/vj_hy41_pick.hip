@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Hy4.1 Flash, balanced split: gather of [router logits | u] over the three cards and the choice of the 16 experts in one group of 256.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #ifdef HY41_EMU
 #include "tests/hy41_emu_amd.hpp"
 #endif
 #include "core/hy41_ffn_abi.hpp"
-#include "ops/kernels/vj_hy41_cells.hiph"
-#include "ops/kernels/vj_hy41_choice.hiph"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_choice.hiph"
 using namespace vegajet::hy41;
 
 extern "C" __global__ __launch_bounds__(kPickThreads) void vj_hy41_pick(const PickKA a) {

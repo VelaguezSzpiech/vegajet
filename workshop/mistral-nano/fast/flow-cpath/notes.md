@@ -1,2 +1,0 @@
-Owner selection C1 Q8, C2 Turbo, opt-in C4+ Turbo-Max 10%. Mean 5.5112 vs 5.5864 over all 18 cases. No resweep. See path-c/quality.log, steps.log, Scoreboard.md and outcomes.json.
-Track 2 locked 8191a94f. Track 3 jointPathA uses native single-load warm-arms to measure real thought, first visible and completion wall time, all three profiles, fixed teacher parity and active recalls. The sealed 256-token scorer remains unchanged and is inapplicable to variable-length TTA.

@@ -1,3 +1,0 @@
-time	lane	commit	mode	switches	old30	new30	old16	new16	same bits
-26 03:42	mix	adc468c0+6ef266d8	short	VJ_Q4_MIX_FOUR=1 VJ_Q4_MIX_BF_ROWS=1	-	-	-	-	NO
-26 06:33	mix	4a5dc2cd+08c5c4d5	short	VJ_Q4_MIX_PLE=3 VJ_Q4_MIX_DOWN_XOR=1 VJ_Q4_MIX_TWINS=1	20.84	19.98	14.25	13.96	yes

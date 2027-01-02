@@ -6,7 +6,7 @@
 // so that no state of an earlier step, also a broken one, is left.
 #pragma once
 #include "core/hy41_out_site.hpp"
-#include "ops/kernels/vj_hy41_q8s_attn_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_attn_abi.hpp"
 #include <vector>
 namespace vegajet::hy41 {
 constexpr unsigned kJoinedOut = kLayers, kJoinedFfn = 37;

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Hy4.1 Flash index of a sparse layer: append of a token, and the exact best 511 pools of up to 262,144.
 // Exactness: proofs/hy41-index-v1/PROOF.md (int8 screen with a proven error bound, FP32 rescoring of everything the bound leaves open).
-#include "ops/kernels/vj_hy41_attn_common.hiph"
-#include "ops/kernels/vj_hy41_best.hiph"
+#include "ops/kernels/hy41/vj_hy41_attn_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_best.hiph"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::attn;
 namespace {
@@ -326,7 +326,7 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_index_scan(IndexSca
 }
 
 #ifdef VJ_HY41_STRIPE_INDEX
-#include "ops/kernels/vj_hy41_stripe_scan.hiph"
+#include "ops/kernels/hy41/vj_hy41_stripe_scan.hiph"
 #endif
 
 // Best 511 of the three lists. One workgroup; waits for the cells of the other cards.

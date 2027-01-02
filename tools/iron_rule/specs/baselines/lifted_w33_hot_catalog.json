@@ -5357,7 +5357,7 @@
     }
   ],
   "hw_id": "3x_mi50_gfx906",
-  "hw_sha256": "455c7149a06e41d752d1b1fdd102624cb3a45e8acc156db5dfff2f69bf946b56",
+  "hw_sha256": "58921ed0f040771cfc26b0c5c3528371746b8a5cb311edb282f8998e49d144a7",
   "kernel_count": 21,
   "schema_version": "1.0"
 }

@@ -1,6 +1,6 @@
 # IronGate simulator: MI50 kernel times on any x86 Linux CPU
 
-Executes compiled gfx906 kernels (`.hsaco`) instruction by instruction on the CPU and forecasts their time on an AMD MI50. Needs Python 3, numpy, msgpack, g++, and an AMDGPU-enabled llvm-objdump on PATH (or set `IRONGATE_OBJDUMP`). No GPU or ROCm installation is required.
+Executes compiled gfx906 kernels (`.hsaco`) instruction by instruction on the CPU and forecasts their time on an AMD MI50. Needs Python 3, numpy, msgpack, g++ and any LLVM with the AMDGPU target (`llvm` on Ubuntu; set `IRONGATE_OBJDUMP` to select an installed disassembler). No GPU, no ROCm.
 
 ```bash
 python3 tools/irongate/selftest.py                 # about a minute: does this copy work here, and how exact is it?
@@ -11,7 +11,7 @@ tools/irongate/forecast PROGRAM ARGS...            # run a whole probe program (
 `selftest.py` replays launches that were **measured on real MI50 cards** and compares. On the development machine the bundled sample gives 59 whole kernels with a mean error of 6.6 % (worst 27.9 %). The full set (322 cases, 5.8 GB unpacked, 74 MB download) is a release asset:
 
 ```bash
-gh release download workshop-data-20270102 -p 'irongate-traces.tar.zst' && mkdir -p ig && tar --zstd -xf irongate-traces.tar.zst -C ig
+gh release download data-20270102 -R VelaguezSzpiech/vegajet-workshop -p 'irongate-traces.tar.zst' && mkdir -p ig && tar --zstd -xf irongate-traces.tar.zst -C ig
 IRONGATE_DATA=$PWD/ig python3 tools/irongate/selftest.py --all
 ```
 

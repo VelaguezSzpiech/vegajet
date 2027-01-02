@@ -3,9 +3,9 @@
 name: IronGate simulator
 on:
   push:
-    paths: ["tools/irongate/**", "tools/kb/**", "tests/test_irongate_ci_gate.py", ".github/workflows/irongate.yml"]
+    paths: ["tools/irongate/**", "tools/kb/**", "tools/iron_rule/**", "tests/test_irongate_ci_gate.py", ".github/workflows/irongate.yml"]
   pull_request:
-    paths: ["tools/irongate/**", "tools/kb/**", "tests/test_irongate_ci_gate.py", ".github/workflows/irongate.yml"]
+    paths: ["tools/irongate/**", "tools/kb/**", "tools/iron_rule/**", "tests/test_irongate_ci_gate.py", ".github/workflows/irongate.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,6 +18,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ llvm python3-numpy python3-msgpack
       - name: Fail-closed gate regression checks
         run: /usr/bin/python3 -m unittest tests.test_irongate_ci_gate
+      - name: Verify sealed static catalogs
+        run: /usr/bin/python3 tools/iron_rule/tests/test_sealed_catalog.py
       - name: Values and measured cases
         run: /usr/bin/python3 tools/irongate/selftest.py
       - name: One kernel from the command line
@@ -28,6 +30,6 @@ jobs:
         run: |
           sudo apt-get install -y hipcc libamdhip64-dev
           for test in values barrier_early; do
-            hipcc -O3 --offload-arch=gfx906 --cuda-device-only --no-gpu-bundle-output -o "$RUNNER_TEMP/$test.hsaco" "tools/irongate/tests/$test.hip"
+            HIP_PLATFORM=amd hipcc -O3 --offload-arch=gfx906 --cuda-device-only --no-gpu-bundle-output -o "$RUNNER_TEMP/$test.hsaco" "tools/irongate/tests/$test.hip"
             /usr/bin/python3 "tools/irongate/tests/test_$test.py" --code-object "$RUNNER_TEMP/$test.hsaco"
           done

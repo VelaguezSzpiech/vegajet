@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Hy4.1 Flash sparse attention over up to 512 selected pools (2048 positions), one card's own heads, one launch.
 // Same idea as vj_hy41_window: lanes are pools while scoring (four rows in one load) and dimensions while summing values.
-#include "ops/kernels/vj_hy41_attn_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_attn_common.hiph"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::attn;
 namespace {

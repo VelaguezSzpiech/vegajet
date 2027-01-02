@@ -252,13 +252,20 @@ def check_chat_stream(base, model, expected, include_usage):
           "%s: its finish_reason matches the non-streaming one" % tag,
           "%s vs %s" % (finishes[0] if finishes else None, expected.get("finish")))
 
-    usage_chunks = [p for p in payloads if "usage" in p]
+    # The native server emits usage:null on regular chunks when opted in.
+    # Only the final non-null usage object reports counts. Opting out must
+    # still omit this field entirely, including the null placeholder.
+    usage_chunks = [p for p in payloads if "usage" in p and
+                    (not include_usage or p["usage"] is not None)]
     if include_usage:
         check(len(usage_chunks) == 1, "%s: exactly one usage chunk" % tag, len(usage_chunks))
         if usage_chunks:
             u = usage_chunks[0]
             check(u.get("choices") == [], "%s: the usage chunk has an empty choices array" % tag, u.get("choices"))
-            usage = u.get("usage") or {}
+            usage = u.get("usage")
+            check(isinstance(usage, dict), "%s: usage is an object" % tag, usage)
+            if not isinstance(usage, dict):
+                usage = {}
             keys = ("prompt_tokens", "completion_tokens", "total_tokens")
             keys_ok = all(isinstance(usage.get(k), int) for k in keys)
             check(keys_ok, "%s: usage carries all three counts" % tag, usage)

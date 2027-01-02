@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DFly2.1 attention, plain and correct: M <= 7 rows of one draft layer against the cache of its target layer (tiled by pool).
 // Addresses: sparse_at() of hy41_layout.hpp for the cache, mm_w_elem() for the tiled BF16 weights.
-#include "ops/kernels/vj_hy41_draft_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_draft_common.hiph"
 #include "core/hy41_draft.hpp"
 
 using namespace vegajet::hy41;

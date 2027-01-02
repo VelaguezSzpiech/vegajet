@@ -1,7 +1,0 @@
-set -eu
-shopt -s nullglob
-src=../../src/tools/vj_strict_gate.py
-for file in "$1"/v*.hsaco; do
- python3 -B "$src" --max-vgpr 48 --src "$2" --kernarg-map "$3" "$file" > "$file.gate" || { tail -5 "$file.gate";exit 1; }
- awk '/^tile2d |^collapse |^routed |^pick |^group8 /{print FILENAME,$1,$2,$5,$6,$7,$8}' "$file.gate"
-done

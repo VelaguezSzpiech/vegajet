@@ -1,3 +1,0 @@
-set -eu
-gpuq explain --cards 0,1,2
-gpuq run --cards 0,1,2 --power-cap 175 --max-sec 60 --wait 30 --purpose nano-pmc4 --desc "Profile isolated Nano expert and exchange kernels with live peer writes and prefilled replies to avoid profiler serialization deadlocks." -- python3 -IB pcmon.py "$1.jsonl" pc >"$1.log" 2>&1

@@ -1,1 +1,0 @@
-{"id": "mistral-5-nano", "profile": "fast", "lanes": 4, "context_limits": {"1": 1048576, "2": 1048576, "3": 524288, "4": 262144}, "weights": "original", "concise": {"alias": "fast-concise", "default_scale": 0.0, "scale": 0.85, "think_only": true, "fingerprint": "96f2893034c59200"}}
