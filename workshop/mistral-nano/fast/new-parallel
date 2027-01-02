@@ -1,8 +1,0 @@
-set -eu
-name="$1"
-bash "$B/new-index" "$@"
-cd "$B/$name"
-cp "$B/blockradix/rebuilt.co" long20_vj_m5n_parallel_select.co
-sha256sum vj_m5n_engine long20_*.co >SHA256SUMS
-sha256sum --quiet -c SHA256SUMS
-cd "$P"; python3 -B tests/m5n_fast_emu/poll_check.py "$B/$name"/*.co

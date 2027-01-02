@@ -1,9 +1,0 @@
-#!/bin/bash
-set -euo pipefail
-out=$1
-src=$2
-shift 2
-export TMPDIR=$(dirname "$out")
-rocm=/srv/dev/opt/therock-7.12
-"$rocm/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$PWD" -I"$PWD/ops/kernels/m5n" "$@" -x hip "$src" -o "$out.hsaco"
-"$rocm/lib/llvm/bin/clang-offload-bundler" --type=o --unbundle --input="$out.hsaco" --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$out.co"

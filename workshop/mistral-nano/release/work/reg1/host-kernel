@@ -1,6 +1,0 @@
-set -eu
-export TMPDIR="$PWD"
-/srv/dev-bulk/vj-ds41-swarm/fast_lab/compile_hsaco.sh "$PWD/release.hip" "$PWD/prod/reg$1.hsaco" --max-vgpr 48 --kernarg-map "$PWD/abi.txt" -- -I"$(realpath ../../src)" -DWIDTH=$1 -DILP=$2 -DL1=$3 -DM5N_LONG_SWARM -DM5N_PACKED >prod/g$1 2>&1
-awk '$1=="direct" || $1=="ep" {if($9~/^PASS/ && ($7!=0||$5!=0||$2>48))exit 1}' prod/g$1
-for f in long20_reg$1.co prod/reg$1.hsaco;do objcopy -I elf64-little --dump-section .text=prod/$(basename "$f").text "$f" prod/obj$1;done
-cmp prod/long20_reg$1.co.text prod/reg$1.hsaco.text

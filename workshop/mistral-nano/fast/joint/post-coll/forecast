@@ -1,4 +1,0 @@
-set -eu
-cd "$B/joint/post-coll"; export LD_LIBRARY_PATH=/srv/dev/opt/therock-7.12/lib VJ_ALLOW_GPU=0;ulimit -c 0
-for m in 4 8 12; do for s in 4 8;do SUMMARY="$PWD/sim-$m-$s.json" /srv/dev/projects/irongate/sim/forecast ./probe "$m" "$s" > "sim-$m-$s.log" 2>&1 || { tail -5 "sim-$m-$s.log"; exit 1; };grep 'guards PASS' "sim-$m-$s.log";done;done
-sha256sum probe *.co sample.bin collapse.hip sim-*.log iron.log strict.log >screen.sha256

@@ -1,2 +1,0 @@
-#!/bin/sh
-echo "gpuq is blocked in this audit: no GPU use" >&2; exit 9

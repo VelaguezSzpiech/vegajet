@@ -1,9 +1,0 @@
-{
- "claim":"Preserve plain attention bits by parallel score groups and ordered 16-position value batches. Compare against plain without taking extra credit for slice or compact.",
- "baseline_us":1890.84,"forecast_us":945.42,
- "inputs":[{"value":1890.90,"label":"MEASURED","source":"synth step6 screen short rank0 attend"},{"value":22.51,"label":"DERIVED","source":"half plain short time threshold"},{"value":16,"label":"ESTIMATE","source":"one tile plus ordered replay, PROOF.md"}],
- "iron_rule":[["prove","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--proposal","p.json"]],
- "impact":{"rows":1,"parts":[{"op":"kv_read","block":"attend","layers":42,"delta_us":22.51}],"step_us_saved":945.42},
- "refuted_if":"any bit differs from plain, reference fails, or above 22.51 us/layer short",
- "checks":{"correct":"tools/hy41_slice_probe.cpp ordered mode, identical bits to plain and <=1e-6 to double on real projected Q/K","addresses":"same probe, serial tail masks, no temporary buffers, gap canaries"},"cpu_check":{"log":"attn/work/ordered.log"}
-}

@@ -1,2 +1,0 @@
-# Dynamic AMD MI50 (gfx906 / Vega 20) udev auto-trigger for N in {2, 3}
-ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ATTRS{vendor}=="0x1002", ATTRS{device}=="0x66a0|0x66a1|0x66a3", TAG+="systemd", ENV{SYSTEMD_WANTS}+="mi50-autosetup.service"

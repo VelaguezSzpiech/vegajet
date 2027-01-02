@@ -1,3 +1,0 @@
-set -eu
-export TMPDIR=$PWD
-/srv/dev-bulk/vj-ds41-swarm/fast_lab/compile_hsaco.sh "$PWD/tile.hip" "$PWD/t$1-$2.hsaco" --max-vgpr 48 --kernarg-map "$PWD/tileabi" -- -I"$(realpath ../../src)" -DROWS=$1 -DSCHED=$2 -DL1=1 -DILP=1 -DUP=$2 -DAUX=3 -DM5N_LONG_SWARM -DM5N_PACKED

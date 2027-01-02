@@ -1,3 +1,0 @@
-set -eu
-gpuq verify
-exec ./sph ../wavesplit/group_1024*bin ../wavesplit/group_1536*bin ../wavesplit/group_87392*bin

@@ -1,3 +1,0 @@
-[vegajet::kfd] AllReduce: PEER_BAR_P2P PUSH-ONLY DUAL-BAR (payload @ 0x1f44000000, flags @ 0x1f44800000)
-[P2P gpu0 <pci-45> -> gpu1 <pci-48>] 4.00 GiB in 2048 x 2 MiB pushes | push 2.671 s = 1.61 GB/s mean, 1.64 GB/s best pass | push+verify 2.792 s | mismatched words=0
-[P2P gpu1 <pci-48> -> gpu0 <pci-45>] 4.00 GiB in 2048 x 2 MiB pushes | push 2.667 s = 1.61 GB/s mean, 1.64 GB/s best pass | push+verify 2.784 s | mismatched words=0

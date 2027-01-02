@@ -1,1 +1,0 @@
-export SHOW=1 KEEP=/srv/dev-bulk/builds/hy41/ffn/trips2 TMPDIR=/srv/dev-bulk/builds/hy41/ffn/trips2 SIM_TLW=0; python3 -B /srv/dev/projects/hy41-flash/ffn/work/trips2/ls.py /srv/dev-bulk/builds/hy41/draft2/trips/dump.txt /srv/dev-bulk/builds/hy41/draft2/eng14/mod /srv/dev-bulk/builds/hy41/ffn/trips2/$1.hsaco ${2:-time}

@@ -1,1 +1,0 @@
-2026-11-23T22:39:44+01:00 bash -c ./build-gpu/vegajet bench --bench-ar --hsaco-dir build-gpu/hsaco

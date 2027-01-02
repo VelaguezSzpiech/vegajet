@@ -1,7 +1,0 @@
-# Experimental prefill bring-up: no gain booked
-
-The five early bring-up commits are superseded. Their intermediate objects are **not** release candidates. This is a retrospective evidence index, not a pre-code speed proof. Only qualify the combined tree with the v5 corrections and the CPU suite. The v5 singleton hypothesis is separate (`prefill-v5`).
-
-* 3d0521cd, b73f195a, 4e07cf42: dense products, MoE planning and split GEMM. A 16,384-column serial product failed (2.22e-6); don't use it. The split path compares to an independent double sum in `tests/test_hy41_prefill_emu.cpp`; `tests/test_hy41_prefill_moe_emu.cpp` compares slot assignment, weights and combination to direct sorting, including concentrated routes. Old v3 card data: `prefill/work/cards/micro32-c0.log` and `micro32-c2b.log` only, not v5 results.
-* e826c72a: `prefill/work/v4-proof-64.log`, ASan address edges and per-card FFN launch lists against double with sequential FP32 as the control. V4 64-token FFN layer 30 relL2 1.21e-6 vs 2.88e-6, layer 15 7.80e-7 vs 1.98e-6. Do not mix v4 and v5 kernel arguments.
-* 2e4201da: early attention source; no independent performance claim. The combined v5 test `tests/test_hy41_prefill_attn_emu.cpp` checks both HC sites, per-head matrices, cache rows and masked attention under ASan. The initial 512-column KV projection failed the FP16 interval once in 36,864 entries. The corrected 128-column path must pass every row. No permission to use this path outside the unindexed range.

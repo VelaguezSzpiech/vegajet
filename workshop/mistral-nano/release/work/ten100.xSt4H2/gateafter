@@ -1,7 +1,0 @@
-set -eu
-S=$(realpath ../../src)
-grep '^WEIGHTS' "$1.log"
-export OPENBLAS_NUM_THREADS=1
-python3 -B "$S/tools/m5n/teacher_gate.py" stock.f32 w4_{10,20,30}.f32 >"$1.kl"
-cat "$1.kl"
-sha256sum w4*.f32 >"$1.tracehash"
