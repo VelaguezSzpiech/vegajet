@@ -168,7 +168,10 @@ def call_pi_rpc(prompt, cwd, env, model_spec=None, effort="max", timeout=600):
             for blk in ev["message"].get("content") or []:
                 if isinstance(blk, dict) and blk.get("type") == "text":
                     text_parts.append(blk.get("text", ""))
-    return {"text": "\n".join(text_parts).strip(), "rc": proc.returncode, "stderr": err[-300:]}
+    reply = {"text": "\n".join(text_parts).strip(), "rc": proc.returncode, "stderr": err[-300:]}
+    if proc.returncode:
+        reply["error"] = err[-300:].strip() or f"pi exit {proc.returncode}"
+    return reply
 
 
 def cmd_fanout(a):

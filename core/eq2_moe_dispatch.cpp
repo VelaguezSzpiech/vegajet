@@ -85,12 +85,12 @@ float dot_plane(const Eq2PlaneView& v, uint32_t row, const int8_t* q, const floa
             int32_t w;
             if (q4) {
                 const uint8_t byte = block[c % 16u];
-                w = (c >= 16u) ? (static_cast<int32_t>(byte >> 4) - 8) : (static_cast<int32_t>(byte & 0x0Fu) - 8);
+                w = static_cast<int32_t>(((c >= 16u) ? (byte >> 4) : (byte & 0x0Fu)) ^ 8u) - 8;  // two's complement, as repacked
             } else {
                 const uint32_t lw = (c / 16u) * 4u + ((c % 16u) / 4u);
                 uint32_t u = (block[lw] >> (2u * (c % 4u))) & 0x3u;
                 if (block[8u + c / 8u] & (1u << (c % 8u))) u |= 0x4u;
-                w = static_cast<int32_t>(u) - 4;
+                w = static_cast<int32_t>(u ^ 4u) - 4;
             }
             dot += w * static_cast<int32_t>(q[g * 32u + c]);
         }
