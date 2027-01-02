@@ -1,0 +1,4 @@
+set -eu
+gpuq verify
+source model
+exec ./ibench "${model[0]}"

@@ -1,0 +1,13 @@
+[Unit]
+Description=One-shot Phase 1 Post-Reboot MI50 Verification and Agent Auto-Resume
+After=mi50-autosetup.service network-online.target
+Wants=network-online.target
+ConditionPathExists=$MNT/coding/projects/mi50-blueprint/.post_reboot_pending
+
+[Service]
+Type=oneshot
+ExecStart=$MNT/coding/projects/mi50-blueprint/scripts/phase1_post_reboot_verify.sh
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

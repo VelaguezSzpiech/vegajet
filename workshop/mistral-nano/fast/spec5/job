@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+gpuq verify >&2
+export DEV_BULK=/srv/dev-bulk
+B=$DEV_BULK/builds/m5n/fast
+R=$DEV_BULK/builds/m5n/release
+A=/srv/ai/work/nano-fast
+w=$B/spec5
+cd "$w"
+test "$M5N_FAST_PLAN" = "$w/pair.plan"
+sha256sum --quiet -c pre.sha256
+(cd "$w/ab";sha256sum -c --quiet SHA256SUMS)
+for key in ${!M5N_@};do unset "$key";done
+unset COLD_START
+export M5N_SPEC5_PATH=$A/spec5/qat/readout.q8 M5N_SPEC5_SHA=c17cf333e263495afa1169c24c8746cbad4bcb4346dec2cae72b79ee71150584
+export M5N_PRIVATE=$R/work/production/fixture M5N_MEASURE=swarm4 M5N_STACKED=1 M5N_FAST_READ=1
+export M5N_FAST_PLAN="$w/pair.plan" M5N_SWARM_INPUT="$w/inputs" M5N_SWARM_OUTPUT="$A/spec5/pair"
+model=(/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4/*.gguf)
+test "${#model[@]}" -eq 1
+cd "$w/batch"
+ulimit -c 0
+exec python3 -IB "$w/monitor.py" "$w/health.jsonl" "$w/ab/vj_m5n_engine" --kernels "$w/ab" --gguf "${model[0]}" --devices 0,1,2 --shortlist 262144 --serve --spec mtp --prompt-cache 6144 --eos 2 --wide-verify --draft-map "$B/freq64.ids" --max-k 2 --lanes 10 --retain-two --share-prefix > "$w/server.out"

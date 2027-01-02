@@ -1,0 +1,13 @@
+set -eu
+cd "$B/agents/sweeps"
+export VJ_ALLOW_GPU=0 TMPDIR="$PWD/tmp"
+bash verified-sweep >logs/repeat.log 2>&1 || { tail -7 logs/verified.log; exit 1; }
+grep -c '1737/1737' logs/verified.log
+CXX=/srv/dev/opt/therock-7.12/lib/llvm/bin/clang++
+objects=()
+for m in {2..12}; do
+ bash "$B/verified-build" "tail oracle $m" "$CXX" -ffp-contract=off -std=c++20 -O2 -I"$P/tests/m5n_fast_emu" -I"$P" -I"$P/include" -I"$P/ops/kernels/m5n" -DONCE_M=$m -c cpu_m_unit.cpp -o tmp/check$m.o
+ objects+=(tmp/check$m.o)
+done
+bash "$B/verified-build" "tail oracle linked" "$CXX" -ffp-contract=off -std=c++20 -O2 -I"$P" cpu_parity.cpp "${objects[@]}" -pthread -o bin/oracle
+stdbuf -oL bin/oracle "$R/work" 

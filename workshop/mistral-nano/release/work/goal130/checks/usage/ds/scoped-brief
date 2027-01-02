@@ -1,0 +1,81 @@
+Short read-only guide review, no tools. Check the Bash examples against CLI help. The server and all 8 snippets already ran in a local test fixture. Find only critical P0/P1 mistakes that stop shell users delegating one or ten approved text-only workers. Return at most 60 words, conclude VERDICT: PASS if none, otherwise VERDICT: FAIL.
+usage: nano-delegate [-h] [--status | --batch] [--context FILE]
+                     [--session NAME] [--lane LANE] [--turbo] [--json]
+                     [--wait SEC] [--max-tokens MAX_TOKENS]
+                     [prompt]
+
+Delegate text to one or up to ten local Nano workers. No external provider or
+auto-start.
+
+positional arguments:
+  prompt                single task (default: plain text on stdin)
+
+options:
+  -h, --help            show this help message and exit
+  --status              check the model, profile and slot count only
+  --batch               read {"tasks":[{"lane":1,"prompt":"..."}]} on stdin
+  --context FILE        prepend this UTF-8 material to every task (- for
+                        stdin)
+  --session NAME        resume each lane in this directory and profile
+                        (default: stateless)
+  --lane LANE           lane for a single task (default: 1)
+  --turbo               require the nano-swarm-turbo server instead of Q8
+  --json                include lane, finish reason, token counts and timings
+                        (automatic for batches)
+  --wait SEC            wait for a loading server (0 to 1800)
+  --max-tokens MAX_TOKENS
+                        generation budget, including reasoning (1 to 4096)
+
+## One helper, with or without memory
+
+The shell client goes directly to the local HTTP service and uses no Pi account. A plain invocation saves no client transcript. To read a file, give the command the file as context. The worker receives its contents.
+
+```bash
+nano-delegate --context README.md 'List the setup steps and quote each prerequisite.'
+git diff --no-ext-diff HEAD | nano-delegate --context - 'Identify one regression and cite the hunk.'
+```
+
+Use stdin for long, sensitive or literal input. Command arguments may appear in shell history and process lists. A quoted here-document leaves dollar signs, backticks and newlines alone. For a positional question beginning with a hyphen, put `--` before the question.
+
+```bash
+nano-delegate --session agy-orders-42 <<'TEXT'
+Our retry policy allows 3 retries with delays of 1, 2 and 4 seconds.
+How much time is spent waiting, excluding the attempts?
+TEXT
+nano-delegate --session agy-orders-42 'How many attempts does that permit including the initial attempt?'
+```
+
+## Parallel subagents from any local shell
+
+Use one batch containing 1–10 distinct integer lanes from 1 through 10. Only `lane` and `prompt` belong in each task. Put common material in `--context FILE` once. It is prepended to each prompt in that call. A filename inside a prompt alone gives the worker no content.
+
+```bash
+nano-delegate --batch --session agy-review-42 --context README.md <<'JSON'
+{"tasks":[
+  {"lane":1,"prompt":"Identify contradictory instructions. Quote the lines."},
+  {"lane":2,"prompt":"Which prerequisites are assumed? Cite the relevant section."},
+  {"lane":3,"prompt":"Propose a minimal smoke test based on this guide."}
+]}
+JSON
+```
+
+The CLI returns one JSON object with `profile` and ordered `replies`. For ten, add tasks with lanes 4–10 or split the work programmatically. Here is a runnable ten-worker example from a checkout with a README.
+
+```bash
+python3 - <<'PY' | nano-delegate --batch --session codex-review-17 --context README.md
+import json
+topics = ["setup", "dependencies", "flags", "examples", "testing", "security",
+          "paths", "version claims", "troubleshooting", "cleanup"]
+print(json.dumps({"tasks": [
+    {"lane": n, "prompt": f"Review {topic}. Quote one questionable claim or say no finding."}
+    for n, topic in enumerate(topics, 1)]}))
+PY
+```
+
+Follow up on one lane from the first batch. Omit the material already in that history.
+
+```bash
+nano-delegate --session agy-review-42 --lane 2 'Which missing prerequisite would block a first run?'
+```
+
+- **Session identity** is HOME, current directory, Q8 or Turbo, session name and lane. Lane 1 is the single-task default. Two parents sharing all five share history. Pick a fresh task-specific name per parent. A second writer to an active lane is refused. Lanes are conversations, GPU slots are assigned dynamically.

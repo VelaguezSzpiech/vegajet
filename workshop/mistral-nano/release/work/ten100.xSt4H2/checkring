@@ -1,0 +1,7 @@
+set -eu
+export TMPDIR="$PWD"
+s=$(realpath ../../src)
+/srv/dev/opt/therock-7.12/lib/llvm/bin/clang++ -std=c++20 -Wall -O1 -I"$s" -DM5N_PACKED ringcheck.cpp -lcrypto -o ringcheck
+./ringcheck
+/srv/dev/opt/therock-7.12/lib/llvm/bin/clang++ -std=c++20 -Wall -O1 -I"$s" "$s/tests/test_m5n_retained.cpp" -lcrypto -o retcheck
+./retcheck ../wave/freq64.ids

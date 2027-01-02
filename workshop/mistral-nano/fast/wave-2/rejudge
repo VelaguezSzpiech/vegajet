@@ -1,0 +1,14 @@
+set -eu
+cd "$B"
+C=$HOME/.agents/skills/hillclimb/scripts/climb.py
+test -s wave-2/completed.json
+test -s wave-2/turbo.gate.json
+cmp wave-2/{arrival-order/,}quality.log
+grep -Fq "'fast': True, 'turbo': True" wave-2/gate.log
+python3 -B "$C" note flow-2c "Scoring defect: completion-order list compared instead of request ID. Archived first report at wave-2/arrival-order. Source data unchanged. Correct pairing by request plus physical lane under flow-2r."
+bash start-climb wave-2 flow-2r >wave-2/init-r.log 2>&1
+test -s wave-2/completed.json
+bash next-climb wave-2 flow-2r "INT8 on all target row widths. Frozen 16K. Same jointWave2c receipts. Match completed recall IDs+lanes." turbo >wave-2/try.log 2>&1
+tail -6 wave-2/try.log
+python3 -B "$C" note flow-2r "Single load. Control stays default. A separate opt-in exchange profile needs quality and safety clearance, no pruning. See wave-2/Scoreboard.md, quality.log, gate.log, health.log and jointWave2c.release."
+python3 -B "$C" status flow-2r >wave-2/status.log

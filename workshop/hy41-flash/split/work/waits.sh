@@ -1,0 +1,1 @@
+set -e -o pipefail; cd /srv/dev/projects/hy41-flash/split/src; O=/srv/dev-bulk/builds/hy41/line; for f in @card@line@ahead @card@line; do python3 tools/hy41_wait_resources.py /srv/dev-bulk/builds/hy41/split7/mod | timeout 200 $O/test_waits ffn+dense+slice+site4+early+screen+q8attn+engram+grids+q8s+units+iq2+beside+split_q+split_r2$f; done

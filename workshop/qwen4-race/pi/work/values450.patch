@@ -1,0 +1,71 @@
+diff --git a/prev50/ops/kernels/q4/vj_q4_full_attn.hip b/draft50/ops/kernels/q4/vj_q4_full_attn.hip
+index dbf134a..c487f69 100644
+--- a/prev50/ops/kernels/q4/vj_q4_full_attn.hip
++++ b/draft50/ops/kernels/q4/vj_q4_full_attn.hip
+@@ -669,6 +669,8 @@ __device__ __forceinline__ void attn_values_impl(const AttnSplitKA& ka) {
+                      (tid & 31u) ? nullptr : VJ_GLOBAL_PTR(int32_t, a.out_xs) + (out >> 5));
+ }
+ 
++// Double the four-row grid without changing any of the 32 ordered sums.
++extern "C" __global__ __launch_bounds__(256) void vj_q4_values_check(const AttnSplitKA ka) { attn_values_impl<2, false, true>(ka); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_values_pairs(const AttnSplitKA ka) { attn_values_impl<4, false, true>(ka); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_values_first(const AttnSplitKA ka) { attn_values_impl<1, true>(ka); }
+ extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_values_six(const AttnSplitKA ka) {
+diff --git a/prev50/tests/test_q4_emu.cpp b/draft50/tests/test_q4_emu.cpp
+index 97fb096..577bf32 100644
+--- a/prev50/tests/test_q4_emu.cpp
++++ b/draft50/tests/test_q4_emu.cpp
+@@ -524,6 +524,10 @@ static void test_dense_split() {
+     emu::launch(H, M, kAttnParts / 4u, 256, [&] { vj_q4_values_pairs(paired); });
+     assert(c4 == codes && s4 == sums && !std::memcmp(d4.data(), d.data(), d.size()*sizeof(float)));
+     clear();
++    std::fill(part.begin(), part.end(), NAN);
++    emu::launch(H, M, kAttnParts / 2u, 256, [&] { vj_q4_values_check(paired); });
++    assert(c4 == codes && s4 == sums && !std::memcmp(d4.data(), d.data(), d.size()*sizeof(float)));
++    clear();
+     for (uint32_t t = 0; t < M; ++t) {
+         auto one = a;
+         one.M = 1; one.q_gate = addr(q.data()+t*H*512);
+@@ -642,6 +646,9 @@ static void test_emu_full_attn_dense_and_sparse() {
+             std::fill(oxd.begin(), oxd.end(), NAN);
+             emu::launch(16, 1, kAttnParts / 4u, 256, [&] { vj_q4_values_pairs(ska); });
+             assert(oxq == ref_q && oxs == ref_s && !std::memcmp(oxd.data(), ref_d.data(), oxd.size()*sizeof(float)));
++            std::fill(oxd.begin(), oxd.end(), NAN);
++            emu::launch(16, 1, kAttnParts / 2u, 256, [&] { vj_q4_values_check(ska); });
++            assert(oxq == ref_q && oxs == ref_s && !std::memcmp(oxd.data(), ref_d.data(), oxd.size()*sizeof(float)));
+         }
+     }
+ }
+diff --git a/prev50/tools/q4/q4_runtime.hpp b/draft50/tools/q4/q4_runtime.hpp
+index ae305fb..abc6280 100644
+--- a/prev50/tools/q4/q4_runtime.hpp
++++ b/draft50/tools/q4/q4_runtime.hpp
+@@ -31,7 +31,7 @@ struct KernelSet {
+     vjhsa::Kernel rollback_conv, ar_hc_combine;
+     vjhsa::Kernel site_out, site_out_ar, site_moe_q5k, site_moe_ar_q5k, site_moe_q6k, site_moe_ar_q6k;
+     vjhsa::Kernel lin_conv_check, lin_conv, lin_l2, lin_gdn_m1, lin_gdn, lin_gdn_verify, lin_norm, lin_conv_gdn_m1;
+-    vjhsa::Kernel full_prep, full_prep_fused, idx_pool, qsa_score, full_attn, dense_scores, dense_values, attn_scores, scores_six, attn_values, values_pairs, values_first;
++    vjhsa::Kernel full_prep, full_prep_fused, idx_pool, qsa_score, full_attn, dense_scores, dense_values, attn_scores, scores_six, attn_values, values_pairs, values_check, values_first;
+     vjhsa::Kernel router_pair, router_logits, router_logits_pair8, router_logits_m8, router_topk, router_fused_m1, router_wave, router_fused_m4;
+     vjhsa::Kernel moe_up_q4_q8, moe_up_q4_q4, moe_up_q8_q8;
+     vjhsa::Kernel moe_down_q4_q8, moe_down_q4_q4, moe_down_q8_q8;
+@@ -136,6 +136,7 @@ struct KernelSet {
+         dense_scores = L("vj_q4_full_attn", "vj_q4_dense_scores");
+         dense_values = L("vj_q4_full_attn", "vj_q4_dense_values");
+         scores_six = L("vj_q4_full_attn", "vj_q4_scores_six");
++        values_check = L("vj_q4_full_attn", "vj_q4_values_check");
+         values_pairs = L("vj_q4_full_attn", "vj_q4_values_pairs");
+         attn_values = L("vj_q4_full_attn", std::getenv("VJ_Q4_VALUES_SIX") ? "vj_q4_values_six" : "vj_q4_attn_values");
+         values_first = L("vj_q4_full_attn", "vj_q4_values_first");
+@@ -994,6 +995,11 @@ public:
+             AttnSplitKA ka{a, R.dense_scores, R.attn_partial, R.attn_done};
+             R.q.dispatch(six && a.M <= 4u ? R.k.scores_six : R.k.attn_scores, ka, wait_scores, a.q_heads, a.M, kDenseScoreGroups, 256);
+             static const bool ahead = std::getenv("VJ_Q4_VALUES1");
++            static const bool check = !std::getenv("VJ_Q4_OLD_VALUES_CHECK");
++            if (check && a.M == 4u) {
++                R.q.dispatch(R.k.values_check, ka, true, a.q_heads, a.M, kAttnParts / 2u, 256);
++                return;
++            }
+             static const bool pairs = !std::getenv("VJ_Q4_OLD_VALUES_PAIRS");
+             const auto& values = pairs && a.M > 4u ? R.k.values_pairs :
+                                  ahead && a.M == 1u ? R.k.values_first : R.k.attn_values;

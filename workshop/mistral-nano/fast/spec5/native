@@ -1,0 +1,14 @@
+set -eu
+source "$B/unified/qat-env"
+cd "$B/spec5"
+weights=(/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4/*.gguf)
+test "${#weights[@]}" -eq 1
+export TMPDIR="$PWD/tmp" PYTHONNOUSERSITE=1 XDG_CACHE_HOME="$PWD/tmp"
+export TORCH_BLAS_PREFER_HIPBLASLT=0 PYTORCH_ROCM_ARCH=gfx906 OMP_NUM_THREADS=2
+if [[ $1 == cpu ]];then
+ device=cpu; precision=float32
+elif [[ $1 == live && -n ${VJ_HEAT_FILE:-} ]];then
+ device=cuda; precision=bfloat16
+ export VJ_ALLOW_GPU=1
+else exit 2;fi
+exec $HOME/.local/bin/vj spec train --engine nano --registry "$Q/torchspec/vegajet/configs/vegajet_fleet.yaml" --native-readout "$DQ/track5-native/native.json" --data "$DQ/track1" --target-head "${weights[0]}" --out "$A/spec5/qat" --epochs 3 --max-steps 900 --lr .12 --num-anchors 48 --qat q8_0 --qat-group-size 32 --freeze-router --seed 502905 --device "$device" --dtype "$precision" --vram-limit-gib 1.79 --json

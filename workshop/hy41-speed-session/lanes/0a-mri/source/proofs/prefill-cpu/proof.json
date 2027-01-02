@@ -1,0 +1,6 @@
+{
+ "claim":"CPU verification of superseded prefill prototypes in the combined tree only; no gain claimed",
+ "inputs":[{"value":58,"label":"MEASURED","source":"prefill/work/v4-proof-64.log ASan address cases"}],
+ "refuted_if":"Any ASan fault, expert ID mismatch or reference tolerance violation; see PROOF.md for failures and revisions",
+ "checks":{"correct":"tests/test_hy41_prefill_{,ffn_,moe_,attn_}emu.cpp","addresses":"Exact allocations with ASan and emu 64, see PROOF.md"}
+}

@@ -1,0 +1,15 @@
+from pathlib import Path
+import os
+s=(Path(os.environ['P'])/'tests/m5n_once/probe.hip').read_text()
+s=s.replace('vj_m5n_once_strip','vj_m5n_open_strip').replace('static void run(', '#include "prefix.h"\nstatic void run(')
+s=s.replace('unsigned first=0,grid=0,red=0;', '''assert(s==4);
+    Open op(f,host_x,stock);
+    const unsigned prefix=stock.gate_wgs+stock.router_wgs;
+    unsigned first=0,grid=prefix,red=0;''')
+s=s.replace('unsigned tiles=0','unsigned tiles=prefix')
+s=s.replace('int poison=next?0x55:0xaa;', 'int poison=next?0x55:0xaa; op.poison(poison);')
+s=s.replace('if(s==4) once_strip4<<<tiles,256,256*m*4>>>(candidate);\n                else once_strip8<<<tiles,512,512*m*4>>>(candidate);','once_strip4<<<tiles,256,std::max(8192u,256*m*4)>>>(candidate);')
+s=s.replace('HIP_OK(hipDeviceSynchronize());','HIP_OK(hipDeviceSynchronize());op.check(poison);')
+s=s.replace('CPU/stock/once+guards','CPU/stock/open+gate+router+guards')
+assert 'once_strip8'not in s
+Path('probe.hip').write_text(s)

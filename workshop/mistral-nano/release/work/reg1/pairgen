@@ -1,0 +1,26 @@
+from pathlib import Path
+s=Path('open.hip').read_text()
+s=s.replace(' * 4 + wave',' * 8 + wave*2+(l/32)').replace('unsigned n =','unsigned n =')
+i=s.index('        if (true)')
+j=s.index('        __syncthreads();',i)
+s=s[:i]+'''        unsigned lane=l%32;
+        auto w=buf<uint4,3>(wq,__umul24(n,K)+lane*32,k);
+        auto w2=buf<uint4,3>(wq,__umul24(n,K)+lane*32+16,k);
+        float d=vegajet::m5n::fastm::half(buf<uint16_t,3>(wd,__umul24(n,192u)+lane*2,k/16));
+#pragma unroll
+        for(unsigned t=0;t<M;++t){
+#if L1
+           uint4 x=buf<uint4>(xq,lane*32,t*qs+k),y=buf<uint4>(xq,lane*32+16,t*qs+k);
+           float scale=buf<float>(xd,lane*4,t*ds+k/8);
+#else
+           uint4 x=X[t*64+lane*2],y=X[t*64+lane*2+1];
+           float scale=D[t*64+lane];
+#endif
+           int lo=dot4(w.w,x.w,dot4(w.z,x.z,dot4(w.y,x.y,dot4(w.x,x.x,0))));
+           int hi=dot4(w2.w,y.w,dot4(w2.z,y.z,dot4(w2.y,y.y,dot4(w2.x,y.x,0))));
+           acc[t]=fmaf(d*scale,float(lo+hi),acc[t]);
+           if(t%ILP==ILP-1)VJ_SCHED_BARRIER();
+        }
+''' +s[j:]
+s=s.replace('(l / 2) * 4','(l%32)*4').replace('vjred::sum<4>(z, 64, l);','vjred::sum<4>(z, 32, l%32);').replace('if (l < 4 && b + l < M)','if (l%32 < 4 && b + l%32 < M)').replace('__umul24(b + l,','__umul24(b + l%32,')
+Path('pair.hip').write_text(s)

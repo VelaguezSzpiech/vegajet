@@ -1,0 +1,126 @@
+{
+ "claim": "Attention core that asks for its next block ahead, in 16 instead of 18 KiB of local memory, one module a layer type (form @core2 on top of @query@trips@last, one-row step only). Same groups, arguments and bits. Worth about 100 us a step at 1200 tokens and about nothing at 100 to 300 tokens.",
+ "baseline_us": 7476,
+ "forecast_us": 7376,
+ "baseline_note": "1200 tokens, base137, MEASURED (133.8 tok/s). Short text: baseline 7285 MEASURED, forecast 7279.",
+ "inputs": [
+  {
+   "name": "window layer, 30 a step, us a launch now and new, positions 100, 200, 1200, 1500, 2047",
+   "value_us": [
+    [
+     22.7,
+     23.01
+    ],
+    [
+     23.09,
+     23.26
+    ],
+    [
+     26.97,
+     24.68
+    ],
+    [
+     27.06,
+     24.69
+    ],
+    [
+     26.94,
+     24.64
+    ]
+   ],
+   "label": "ESTIMATE",
+   "source": "simulator 3d90b9a1ce3b, real list addresses, draft2/work/race-d/final.log, avg.log"
+  },
+  {
+   "name": "sparse layer, 12 a step, same positions",
+   "value_us": [
+    [
+     14.32,
+     13.63
+    ],
+    [
+     14.61,
+     14.33
+    ],
+    [
+     20.88,
+     18.05
+    ],
+    [
+     21.52,
+     19.38
+    ],
+    [
+     22.22,
+     21.53
+    ]
+   ],
+   "label": "ESTIMATE",
+   "source": "same logs"
+  },
+  {
+   "name": "sparse layer with 512 chosen pools, 20000 and 60000 tokens; window at 20000",
+   "value_us": [
+    [
+     24.07,
+     21.77
+    ],
+    [
+     24.1,
+     21.47
+    ],
+    [
+     27.05,
+     24.71
+    ]
+   ],
+   "label": "ESTIMATE",
+   "source": "draft2/work/race-d/far.log, cache and index at made-up addresses, random chosen pools"
+  },
+  {
+   "name": "@query at 1200 tokens: arrived against simulated",
+   "value_us": [
+    337,
+    190
+   ],
+   "label": "DERIVED",
+   "source": "MEASURED 445 (7921 to 7476) less about 75 for @trips and 33 for @last; simulated with real addresses"
+  }
+ ],
+ "refuted_if": "one token or best logit bit differs, short text gets slower by more than 10 us a step, or the gain at 1200 tokens is under 40 us a step",
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.006",
+   "--accepted",
+   "1.0",
+   "--target-tok-s",
+   "137"
+  ]
+ ],
+ "impact": {
+  "rows": 1,
+  "step_us_saved": 6,
+  "step_us_saved_1200_tokens": 100
+ },
+ "derivation": "Step gain = 30 window + 12 sparse. 1200 tokens: 30 x 2.29 + 12 x 2.83 = 103 (positions 1201 and 1203: 103 and 99). Short: -2 to +8 at positions where no pool closes, 22 where one closes, every fourth; mean about 6 near position 200. The 20 us named earlier was position 199, a closing one. 20000 tokens: 98, 60000: 102. Factor 1.0: @query arrived at about 1.4 to 1.6 (short) and 1.8 (long) times the simulated gain, @trips at 0.8; two switches do not justify more than 1.0, and 0.8 to 1.8 gives 80 to 185 at 1200 tokens.",
+ "checks": {
+  "bits": "74 of 74 runs equal in every buffer: normal, subnormal, zero, large, tied and mixed contents, both layer types, around 512 and 1024, pool ends, index with 512 chosen pools up to 60002. In 32 of them (large and mixed, hard.log and hard2.log) the result was not finite in both kernels because the test filled the queries wrongly; hard3.log repeats these contents, 21 of 21 equal and finite",
+  "gates": "strict PASS, 15580 and 20392 bytes of code, 63 and 62 VGPR, no spill; rounding PASS; barrier check FAIL as for the live vj_hy41_lin_query, draft2/work/race-d/gates.log",
+  "addresses": "positions 0 to 2047 on three cards, two arms, 5947392 launches, cached = fresh; attention cores at 14 positions from 2048 to 59999, draft2/work/race-d/lists.log"
+ },
+ "simulator": {
+  "version": "3d90b9a1ce3b",
+  "log": "draft2/work/race-d/final.log"
+ },
+ "cpu_check": {
+  "log": "draft2/work/race-d/hard3.log"
+ }
+}

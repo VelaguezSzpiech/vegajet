@@ -1,0 +1,13 @@
+set -eu
+cd "$B/joint/$1"; export TMPDIR="$PWD/tmp" VJ_ALLOW_GPU=0 LD_LIBRARY_PATH=/srv/dev/opt/therock-7.12/lib
+test "$(grep -c 'extracted stock + candidate product bitwise PASS' cpu.log)" -eq 33
+grep -q '2 of 2 functions' iron.log
+model=(/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4/*.gguf)
+for m in 4 8 12;do
+for h in plain row;do
+ SUMMARY="$PWD/$m-$h.json" /srv/dev/projects/irongate/sim/forecast "$PWD/probe" sim "${model[0]}" "$R/work/ten100.xSt4H2/blk10.bin" "$m" 6 0 "$h" >"$m-$h.log" 2>&1 || { tail -8 "$m-$h.log"; exit 1; }
+ grep -q 'bitwise PASS against raw GGUF CPU oracle' "$m-$h.log"
+ tail -2 "$m-$h.log"
+done
+done
+sha256sum probe *.co ops/kernels/m5n/*.hip >pre-screen.sha256

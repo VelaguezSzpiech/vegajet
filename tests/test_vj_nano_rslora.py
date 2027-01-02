@@ -64,7 +64,8 @@ class Quantization(unittest.TestCase):
         files = json.loads((ROOT/'engines/engines.json').read_text())['mistral-nano']['files']
         with tempfile.TemporaryDirectory() as td:
             p = Path(td); b = p/'build/engines/mistral-nano'; b.mkdir(parents=True)
-            (b/'BUILT').touch(); d = p/'weights/mistral-nano'; d.mkdir(parents=True)
+            (b/'BUILT').touch(); long=b.parent/'mistral-nano-long'; long.mkdir(); (long/'BUILT').touch()
+            d = p/'weights/mistral-nano'; d.mkdir(parents=True)
             overlay = p/'test.vjoverlay'; overlay.touch()
             for f in files:
                 name = f['path'] + ('.'+f['ext'] if 'ext' in f else '')
@@ -75,8 +76,10 @@ class Quantization(unittest.TestCase):
                            '--chats',str(chats),'--nano-rslora',option,'--dry-run']
                     words = subprocess.check_output(cmd, env=dict(os.environ,VEGAJET_HOME=td), text=True).split()
                     self.assertTrue(words[words.index('--model')+1].endswith('.gguf'))
+                    self.assertEqual(words[words.index('--profile') + 1], 'q8')
                     self.assertEqual('--swarm' in words, chats >= 8)
-                    self.assertEqual('--independent' in words, chats == 10)
+                    self.assertEqual('--independent' in words, chats >= 8)
+                    self.assertEqual(int(words[words.index('--max-concurrent-requests')+1]), chats)
                     self.assertEqual('VJ_NANO_R5D_OVERLAY='+str(overlay) in words, option != 'off')
 
     def test_reference_writer_and_lane_reset(self):
@@ -96,6 +99,44 @@ class Quantization(unittest.TestCase):
             run(Tiny(),prompts,out,2,False)
             self.assertEqual(json.loads((out/'ids.json').read_text()),{'a':[3,6],'b':[3,6]})
             with self.assertRaisesRegex(ValueError, '10 prompts'): run(Tiny(),prompts,out,2,True)
+            forced = Path(d)/'forced'
+            run(Tiny(),prompts,forced,2,False,{'a':[8,9], 'b':[2,4]})
+            self.assertEqual(json.loads((forced/'ids.json').read_text()),{'a':[3,11], 'b':[3,5]})
+            for invalid in ({}, {'a':[2,3], 'b':[-1,4]}, {'a':[2,False], 'b':[3,4]}):
+                output=Path(d)/'invalid'
+                with self.assertRaises(ValueError): run(Tiny(),prompts,output,2,False,invalid)
+                self.assertFalse(output.exists())
+
+    def test_reference_provenance(self):
+        from nano_rslora_reference import study_key, verified_full_base
+        from unittest.mock import patch
+        a=[{'id':'one', 'ids':[11,12], 'max_new':2}]; b=[{'id':'one','ids':[11,13], 'max_new':2}]
+        key=study_key(a,2,False,.85)
+        for other in (study_key(b,2,False,.85), study_key(a,2,False,1.0), study_key(a,2,True,.85)):
+            self.assertNotEqual(key,other)
+        with tempfile.TemporaryDirectory() as d:
+            f=Path(d)/'missing-banks'; f.write_bytes(b'header and target ranges only')
+            with patch('nano_rslora_reference.verify_header'):
+                with self.assertRaisesRegex(ValueError,'complete pinned GGUF'): verified_full_base(f)
+
+    @unittest.skipUnless(all(os.environ.get(k) for k in ('NANO_RSLORA_BASE','NANO_RSLORA_ADAPTER','NANO_RSLORA_PARAMS','NANO_RSLORA_085','NANO_RSLORA_100')), 'both real folded overlays not configured')
+    def test_real_folded_cpu_reference(self):
+        from nano_rslora_reference import FoldedCheckpoint
+        from m5n_gguf import GGUF
+        env=os.environ
+        for scale,key in ((.85,'NANO_RSLORA_085'),(1.0,'NANO_RSLORA_100')):
+            overlay=Path(env[key]); side=GGUF(overlay)
+            ck=FoldedCheckpoint(env['NANO_RSLORA_BASE'],env['NANO_RSLORA_PARAMS'],env['NANO_RSLORA_ADAPTER'],scale,overlay)
+            self.assertEqual(ck.arm,f"{scale}:{side.meta['nano.fold']}:{side.meta['nano.folded_targets']}")
+            for name,(gg,fn) in ck.map.items():
+                if gg not in side.tensors: continue
+                self.assertIsNone(fn)
+                shape,fmt,off=side.tensors[gg]; cols=shape[1]; row=shape[0]//2
+                raw=np.fromfile(overlay,np.uint8,cols//32*34,offset=off+row*cols//32*34).reshape(-1,34)
+                reference=raw[:,2:].view(np.int8).astype('f') * raw[:,:2].copy().view('<f2').astype('f')
+                np.testing.assert_array_equal(ck.f32(name)[row],reference.reshape(-1))
+            with self.assertRaisesRegex(ValueError,'scale'):
+                FoldedCheckpoint(env['NANO_RSLORA_BASE'],env['NANO_RSLORA_PARAMS'],env['NANO_RSLORA_ADAPTER'],1. if scale==.85 else .85,overlay)
 
     @unittest.skipUnless(all(os.environ.get(k) for k in ('NANO_RSLORA_BASE','NANO_RSLORA_ADAPTER','NANO_RSLORA_PARAMS')), 'pinned real public weights not configured')
     def test_exact_teacher_all_29(self):

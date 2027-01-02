@@ -4463,7 +4463,7 @@ int main(int argc, char** argv) {
             fprintf(stderr,"Nano coarse and cross-layer selection. Fast prefill %d\n",int(e.fast_read));
         }
 #endif
-        std::printf("VJ_M5N_READY {\"wire_prefix\":1,\"tail_ok\":1,\"lanes\":%d,\"positions\":%u,\"cache_pages\":%u,\"cache_checkpoints\":%u}\n", lanes, e.ctx_rows, e.cache_pages, e.cache_slots);
+        std::printf("VJ_M5N_READY {\"wire_prefix\":1,\"tail_ok\":1,\"lanes\":%d,\"positions\":%u,\"cache_pages\":%u,\"cache_checkpoints\":%u,\"nano_r5d\":\"%s\",\"native_profile\":\"%s\"}\n", lanes, e.ctx_rows, e.cache_pages, e.cache_slots, e.L.adapter.arm().c_str(), e.int8_rows ? "turbo" : "q8");
         std::fflush(stdout);
     }
 #ifdef M5N_DIFF8

@@ -9,8 +9,10 @@ int main(int argc, char** argv) {
     if (argc != 3) return 2;
     Loader l;
     l.open(argv[1]);
+    if (l.adapter.arm() != "off") return 7;
     try { l.adapter.open(l.g, argv[2]); }
     catch (const std::exception& e) { std::cerr << e.what() << "\n"; return 1; }
+    std::cout << "verified_nano_r5d=" << l.adapter.arm() << "\n";
     const auto names = vm::NanoRsLoRA::targets();
     unsigned hit = 0, stock = 0, shards = 0;
     for (const auto& t : l.plan.tensors) {

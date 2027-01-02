@@ -1,0 +1,322 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "ROWS": 8,
+        "SPLIT_K": 4,
+        "PIPE": 0,
+        "LOCK": 0,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/dbl1/v000.hsaco",
+      "compile_ms": 1555.9,
+      "vgpr": 48,
+      "lds": 8192,
+      "text": 5536,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "ROWS": 8,
+        "SPLIT_K": 4,
+        "PIPE": 0,
+        "LOCK": 1,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1438.3,
+      "error": "collapse                                        7   18      0    0    400    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "ROWS": 8,
+        "SPLIT_K": 4,
+        "PIPE": 0,
+        "LOCK": 2,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1476.7,
+      "error": "collapse                                        7   18      0    0    400    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "ROWS": 8,
+        "SPLIT_K": 8,
+        "PIPE": 0,
+        "LOCK": 0,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/dbl1/v003.hsaco",
+      "compile_ms": 1536.0,
+      "vgpr": 48,
+      "lds": 8192,
+      "text": 5532,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v004",
+      "macros": {
+        "ROWS": 8,
+        "SPLIT_K": 8,
+        "PIPE": 0,
+        "LOCK": 1,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1648.9,
+      "error": "collapse                                       11   21      0    0    488    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v005",
+      "macros": {
+        "ROWS": 8,
+        "SPLIT_K": 8,
+        "PIPE": 0,
+        "LOCK": 2,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1437.8,
+      "error": "collapse                                       11   21      0    0    488    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v006",
+      "macros": {
+        "ROWS": 10,
+        "SPLIT_K": 4,
+        "PIPE": 0,
+        "LOCK": 0,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1460.6,
+      "error": "collapse                                        7   18      0    0    400    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v007",
+      "macros": {
+        "ROWS": 10,
+        "SPLIT_K": 4,
+        "PIPE": 0,
+        "LOCK": 1,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1437.7,
+      "error": "collapse                                        7   18      0    0    400    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v008",
+      "macros": {
+        "ROWS": 10,
+        "SPLIT_K": 4,
+        "PIPE": 0,
+        "LOCK": 2,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1472.8,
+      "error": "collapse                                        7   18      0    0    400    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v009",
+      "macros": {
+        "ROWS": 10,
+        "SPLIT_K": 8,
+        "PIPE": 0,
+        "LOCK": 0,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1533.1,
+      "error": "collapse                                       11   21      0    0    488    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v010",
+      "macros": {
+        "ROWS": 10,
+        "SPLIT_K": 8,
+        "PIPE": 0,
+        "LOCK": 1,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1751.8,
+      "error": "collapse                                       11   21      0    0    488    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v011",
+      "macros": {
+        "ROWS": 10,
+        "SPLIT_K": 8,
+        "PIPE": 0,
+        "LOCK": 2,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1561.5,
+      "error": "collapse                                       11   21      0    0    488    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v012",
+      "macros": {
+        "ROWS": 12,
+        "SPLIT_K": 4,
+        "PIPE": 0,
+        "LOCK": 0,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1484.3,
+      "error": "collapse                                        7   18      0    0    400    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v013",
+      "macros": {
+        "ROWS": 12,
+        "SPLIT_K": 4,
+        "PIPE": 0,
+        "LOCK": 1,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1492.1,
+      "error": "collapse                                        7   18      0    0    400    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v014",
+      "macros": {
+        "ROWS": 12,
+        "SPLIT_K": 4,
+        "PIPE": 0,
+        "LOCK": 2,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1452.0,
+      "error": "collapse                                        7   18      0    0    400    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v015",
+      "macros": {
+        "ROWS": 12,
+        "SPLIT_K": 8,
+        "PIPE": 0,
+        "LOCK": 0,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1674.2,
+      "error": "collapse                                       11   21      0    0    488    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v016",
+      "macros": {
+        "ROWS": 12,
+        "SPLIT_K": 8,
+        "PIPE": 0,
+        "LOCK": 1,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1509.3,
+      "error": "collapse                                       11   21      0    0    488    0     0     0  PASS(<=40 6-wave)"
+    },
+    {
+      "id": "v017",
+      "macros": {
+        "ROWS": 12,
+        "SPLIT_K": 8,
+        "PIPE": 0,
+        "LOCK": 2,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": false,
+      "compile_ms": 1436.6,
+      "error": "collapse                                       11   21      0    0    488    0     0     0  PASS(<=40 6-wave)"
+    }
+  ],
+  "survivors": [
+    {
+      "id": "v003",
+      "macros": {
+        "ROWS": 8,
+        "SPLIT_K": 8,
+        "PIPE": 0,
+        "LOCK": 0,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/dbl1/v003.hsaco",
+      "compile_ms": 1536.0,
+      "vgpr": 48,
+      "lds": 8192,
+      "text": 5532,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v000",
+      "macros": {
+        "ROWS": 8,
+        "SPLIT_K": 4,
+        "PIPE": 0,
+        "LOCK": 0,
+        "RB": 8,
+        "COLS": 1,
+        "GENERIC": 0
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/dbl1/v000.hsaco",
+      "compile_ms": 1555.9,
+      "vgpr": 48,
+      "lds": 8192,
+      "text": 5536,
+      "x4_per_wait": 0.0
+    }
+  ]
+}

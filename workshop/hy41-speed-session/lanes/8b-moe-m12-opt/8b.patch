@@ -1,0 +1,343 @@
+diff --git a/ops/kernels/vj_hy41_down_rt_m12.hip b/ops/kernels/vj_hy41_down_rt_m12.hip
+index 446afa8..eac056c 100644
+--- a/ops/kernels/vj_hy41_down_rt_m12.hip
++++ b/ops/kernels/vj_hy41_down_rt_m12.hip
+@@ -81,7 +81,7 @@ UNR     for (uint32_t k = 0; k < 8u; ++k) {
+ }
+ // Decode one term. IQ3_S ninth bits are already shifted to the low nibble.
+ __device__ __forceinline__ void unpack(Lds tab, uint32_t q, uint32_t q2, uint32_t ninth,
+-                                       uint32_t signs, uint32_t odd, uint32_t (&w)[8]) {
++                                       uint32_t (&w)[8]) {
+     if constexpr (F == 23u) {
+ UNR     for (uint32_t i = 0; i < 2; ++i) {
+             const uint32_t v = i ? q2 : q;
+@@ -98,14 +98,7 @@ UNR     for (uint32_t i = 0; i < 4; ++i) {
+             w[2*i] = uint32_t(t);
+             w[2*i+1] = uint32_t(t >> 32);
+         }
+-        // Keep shifted sign temporaries out of the ninth-bit/table phase.
+-        BAR();
+-#ifndef HY41_EMU
+-        // Hidden scalar loads and LDS share lgkmcnt. Drain both before
+-        // the first sign insert, not just before the first dot.
+-        asm volatile("s_waitcnt lgkmcnt(0)" : "+v"(signs));
+-#endif
+-        put_signs(w, signs, odd);
++        // Sign insertion follows the shared LDS/activation wait in pass().
+     }
+ }
+ 
+@@ -114,7 +107,9 @@ UNR     for (uint32_t i = 0; i < 4; ++i) {
+ // It may use none of them itself (amdgpu_num_sgpr below; tools: every use of s36.. outside these three forms is a build error). lgkmcnt(0) stands before the first use.
+ #define VJ_RT_X0 36
+ template <uint32_t T> __device__ __forceinline__ void xload(uint64_t x, uint32_t o) { asm volatile("s_load_dwordx16 s[%c2:%c3], %0, %1" :: "s"(x), "s"(o), "i"(VJ_RT_X0 + 16 * T), "i"(VJ_RT_X0 + 16 * T + 15)); }
+-__device__ __forceinline__ void xwait() { asm volatile("s_waitcnt lgkmcnt(0)"); }
++// gfx906: vmcnt=63, expcnt=7, lgkmcnt=0. Expose the drain to LLVM
++// so it needn't insert a second series of waits for individual LDS reads.
++__device__ __forceinline__ void xwait() { __builtin_amdgcn_s_waitcnt(0xc07f); }
+ template <uint32_t T> __device__ __forceinline__ void dots(const uint32_t (&w)[8], float& h, float& l) {        // 16 products with the leading, 16 with the trailing halves
+ #define D2(n, a, b) "v_dot2_f32_f16 %0, %" #n ", s%c" #a ", %0\n\tv_dot2_f32_f16 %1, %" #n ", s%c" #b ", %1\n\t"
+     constexpr uint32_t b = VJ_RT_X0 + 16u * T;
+@@ -124,6 +119,19 @@ template <uint32_t T> __device__ __forceinline__ void dots(const uint32_t (&w)[8
+         : "+&v"(h), "+&v"(l) : "v"(w[4]), "v"(w[5]), "v"(w[6]), "v"(w[7]), "i"(b + 4u), "i"(b + 5u), "i"(b + 6u), "i"(b + 7u), "i"(b + 12u), "i"(b + 13u), "i"(b + 14u), "i"(b + 15u));
+ #undef D2
+ }
++#else
++// Preserve the same four bank assignments across emulator fiber switches.
++// Recomputing x_offset in products() would hide a wrong load/consumer pair.
++inline EMU_TLS const uint32_t* xbank[kDownRtM12Threads][4];
++template <uint32_t T> inline void xload(uint64_t x, uint32_t off) {
++    static_assert(T < 4);
++    xbank[threadIdx.x][T] = gp<const uint32_t>(x + off);
++}
++template <uint32_t T> inline void dots(const uint32_t (&w)[8], float& h, float& l) {
++    static_assert(T < 4);
++    const auto a = xbank[threadIdx.x][T];
++    for (uint32_t i = 0; i < 8; ++i) dot2(w[i], a[i], a[i+8], h, l);
++}
+ #endif
+ 
+ template <uint32_t J>
+@@ -133,32 +141,30 @@ __device__ __forceinline__ uint32_t x_offset(uint32_t pos, uint32_t col) {
+ 
+ template <uint32_t P, uint32_t J = 0>
+ __device__ __forceinline__ void load_x(uint64_t x, uint32_t pos, uint32_t col) {
+-#ifndef HY41_EMU
+     if constexpr (J < P) {
++#ifndef HY41_EMU
+         asm volatile("" : "+s"(pos));
+-        xload<J>(x, x_offset<J>(pos, col));
++#endif
++        const uint32_t off = x_offset<J>(pos, col);
++        xload<J>(x, off);
++        if constexpr (P <= 2) xload<P + J>(x, off + 64u);
+         load_x<P, J+1>(x, pos, col);
+     }
+-#endif
+ }
+ 
+-template <uint32_t P, uint32_t J = 0>
+-__device__ __forceinline__ void products(const uint32_t (&w)[8], uint64_t x, uint32_t pos,
+-                                         uint32_t col, const uint32_t* bo, float scale, float* v) {
++template <uint32_t P, uint32_t Bank, uint32_t J = 0>
++__device__ __forceinline__ void products(const uint32_t (&w)[8], uint32_t col,
++                                         const uint32_t* bo, float scale, float* v) {
++    static_assert(Bank + P <= 4);
+     if constexpr (J < P) {
+         float h = 0.f, l = 0.f;
+-#ifdef HY41_EMU
+-        const auto a = gp<const uint32_t>(x + x_offset<J>(pos, col));
+-        for (uint32_t i = 0; i < 8; ++i) dot2(w[i], a[i], a[i+8], h, l);
+-#else
+-        dots<J>(w, h, l);
+-#endif
++        dots<Bank + J>(w, h, l);
+         const float u = scale * fmaf(l, 1.f / 1024.f, h);
+         v[J] = u * flt(0x3f800000u - (((bo[J/2] >> ((col & 15u) + 16u*(J&1))) & 1u) << 27));
+ #ifndef HY41_EMU
+         asm volatile("" : "+v"(v[J]));
+ #endif
+-        products<P, J+1>(w, x, pos, col, bo, scale, v);
++        products<P, Bank, J+1>(w, col, bo, scale, v);
+     }
+ }
+ 
+@@ -198,28 +204,62 @@ UNR for (uint32_t j = 0; j < P; ++j)
+     const uint32_t sc = F == 18 ? 0 : ldw<uint32_t>(at, lane, F == 23 ? 256 : 128);
+     const uint32_t hi = F == 23 ? ldw<uint16_t>(at, lane, 128) : F == 21 ? ldw<uint32_t>(at, lane, 384) : 0;
+     const uint32_t hi2 = F == 21 ? ldw<uint32_t>(at, lane, 640) : 0;
++    // A group is three/four planes of 64 adjacent dwords, not an AoS.
++    // Queue the next complete group before consuming either half of this
++    // one. Never read beyond the final group of the tile.
++    struct Group { uint32_t q[2], q2[2], signs; };
++    const auto fetch = [&](uint32_t g) {
++        const uint64_t raw = at + kHead + g * kGroupBytes;
++        // IQ3_S has two extra header planes live throughout the loop.
++        const uint32_t col = P == 4 && F == 21 ? lane_id() : lane;
++        Group v{};
++UNR     for (uint32_t h = 0; h < 2; ++h) {
++            v.q[h] = ldw<uint32_t>(raw, col, h * (F == 23 ? 512 : 256));
++            if constexpr (F == 23) v.q2[h] = ldw<uint32_t>(raw, col, h * 512 + 256);
++        }
++        if constexpr (F != 23) v.signs = ldw<uint32_t>(raw, col, 512);
++        return v;
++    };
++    Group cur = fetch(0);
+     float a[4][4];
+ #pragma nounroll
+     for (uint32_t index = 0; index < 8; ++index) {
+         const uint32_t g = here(index);
+-        const uint64_t raw = at + kHead + g * kGroupBytes;
+-        const uint32_t signs = F == 23 ? 0 : ldw<uint32_t>(raw, lane, 512);
++        Group next{};
++        if (index < 7) next = fetch(index + 1);
++        BAR();
++        const uint32_t signs = cur.signs;
+         const uint32_t n = (g < 4 ? hi : hi2) >> (8u * (g & 3u));
+         const float scale = fac * (F == 23 ? float(int(ubfe(sc, 4*g, 4) | ubfe(hi, 2*g, 2) << 4) - 32)
+                                  : F == 21 ? float(2u * ubfe(sc, 4*g, 4) + 1u) : (float(signs >> 28) + .5f) * .5f);
++        // With <=2 rows both halves fit the four reserved SGPR banks.
++        // Issue both now so the odd half doesn't wait on a new SMEM load.
++        const uint32_t base = (here(task) & 1u) * 16u + 2u*g;
++        load_x<P>(x, pos, base);
++        uint32_t pair[2][8];
++        unpack(tab, cur.q[0], cur.q2[0], n, pair[0]);
++        if constexpr (P <= 2) unpack(tab, cur.q[1], cur.q2[1], n >> 4, pair[1]);
+ UNR     for (uint32_t odd = 0; odd < 2; ++odd) {
+-            const uint32_t col = (here(task) & 1u) * 16u + 2u*g + odd;
+-            load_x<P>(x, pos, col);
+-            const uint32_t q = ldw<uint32_t>(raw, lane, odd * (F == 23 ? 512 : 256));
+-            const uint32_t q2 = F == 23 ? ldw<uint32_t>(raw, lane, odd * 512 + 256) : 0;
+-            uint32_t w[8];
+-            unpack(tab, q, q2, n >> (4*odd), signs, odd, w);
++            const uint32_t col = base + odd;
++            if constexpr (P > 2) if (odd) {
++                load_x<P>(x, pos, col);
++                unpack(tab, cur.q[1], cur.q2[1], n >> 4, pair[1]);
++            }
++            // Hidden SMEM and LDS share lgkmcnt. Drain once per batch
++            // before consuming the reserved registers. For larger tiles
++            // pin the sign dependency to the drain to limit live VGPRs.
+             BAR();
++            uint32_t sg = signs;
+ #ifndef HY41_EMU
+-            if constexpr (F == 23) xwait();
++            if constexpr (P > 2 && F != 23) asm volatile("s_waitcnt lgkmcnt(0)" : "+v"(sg));
++            else if (P > 2 || !odd) xwait();
+ #endif
++            auto& w = pair[odd];
++            put_signs(w, sg, odd);
++            BAR();
+             float values[P];
+-            products<P>(w, x, pos, col, bo, scale, values);
++            if (odd) products<P, (P <= 2 ? P : 0)>(w, col, bo, scale, values);
++            else products<P, 0>(w, col, bo, scale, values);
+             BAR();
+ UNR         for (uint32_t j = 0; j < P; ++j) {
+                 float v = values[j];
+@@ -241,6 +281,7 @@ UNR         for (uint32_t j = 0; j < P; ++j) {
+                 }
+             }
+         }
++        cur = next;
+     }
+     const uint32_t col = lane_id(), rest = here(task) % 48u;
+     const auto part = gp<float>(args->part);
+@@ -313,11 +354,12 @@ void VJ_HY_NAME(const DownRtM12KA k) {
+ #pragma nounroll
+             for (uint32_t r = 0; r < rows; ++r) {
+                 const auto b = gp<const float>(args->part) + (tile * rows + r) * 2048u + col;
++                // Let the scheduler overlap independent partial loads across
++                // all eight quartets. The FP reduction tree is unchanged.
+                 float z[8];
+ UNR             for (uint32_t j = 0; j < 8; ++j) {
+                     const auto v = b + j * 256u;
+                     z[j] = ((v[0] + v[64]) + v[128]) + v[192];
+-                    BAR();
+                 }
+                 gp<float>(args->out)[uint64_t(r) * step + tile * 64u + col] =
+                     ((z[7] + z[6]) + (z[5] + z[4])) + ((z[3] + z[2]) + (z[1] + z[0]));
+diff --git a/ops/kernels/vj_hy41_gu_s64_m12.hip b/ops/kernels/vj_hy41_gu_s64_m12.hip
+index 8d1df35..5cef09d 100644
+--- a/ops/kernels/vj_hy41_gu_s64_m12.hip
++++ b/ops/kernels/vj_hy41_gu_s64_m12.hip
+@@ -139,6 +139,24 @@ __device__ __forceinline__ F16 load_f16(CPtrF p) {
+ }
+ #endif
+ 
++// The last arrival reads eight contiguous dwords. The 17-word slot
++// stride only guarantees dword alignment; use raw MUBUF, not a uint4*.
++__device__ __forceinline__ uint32_t boost_nibbles(BufRsrc nr) {
++    uint32_t mask = 0;
++#pragma unroll
++    for (uint32_t t = 0; t < 8u; t += 4u) {
++#ifdef HY41_EMU
++        uint32_t v[4];
++        std::atomic_thread_fence(std::memory_order_acquire);
++        std::memcpy(v, nr.p + t * 4u, sizeof(v));
++#else
++        const auto v = __builtin_amdgcn_raw_buffer_load_b128(nr, 0u, t * 4u, 1);
++#endif
++        mask |= (v[0] | (v[1] << 4) | (v[2] << 8) | (v[3] << 12)) << (4u * t);
++    }
++    return mask;
++}
++
+ __device__ __forceinline__ uint32_t parity_sign_mask(uint32_t s7) {
+ #ifdef HY41_EMU
+     const uint32_t s8 = s7 | ((__builtin_popcount(s7) & 1u) << 7);
+@@ -540,17 +558,25 @@ __device__ __forceinline__ void decode_sb_p(BufRsrc r, const RowPtrs<P>& u_sb,
+         constexpr uint32_t kMagMask = 0x7fff7fffu;
+         const uint32_t one = 1u, three = 3u;
+         const Lds tab_d = tab + 2048u;
++        // IQ2_S uses two dependent LDS lookups. Pipeline the first level
++        // for group g+1 under the second half of group g, not immediately
++        // before consuming the dictionary indices.
++        struct Ids { uint32_t a, b, c, d; };
++        const auto indices = [&](const Q2S& v) {
++            return Ids{
++                lds_at<uint16_t>(tab, byte_shl<0>(v.qs, one) | ((uint32_t(v.qh) << 9) & 0x600u)),
++                lds_at<uint16_t>(tab, byte_shl<1>(v.qs, one) | ((uint32_t(v.qh) << 7) & 0x600u)),
++                lds_at<uint16_t>(tab, byte_shl<2>(v.qs, one) | ((uint32_t(v.qh) << 5) & 0x600u)),
++                lds_at<uint16_t>(tab, byte_shl<3>(v.qs, one) | ((uint32_t(v.qh) << 3) & 0x600u))};
++        };
++        Ids ids = indices(cur);
+         F16 x_cur = load_f16(u_sb[0] + 0u);
+         auto step_g = [&](uint32_t g, bool has_next) {
+             Q2S nxt{};
+             if (has_next) fetch(g + 1u, nxt);
+             else dh = rbuf_b16(r, voff2, soff(0u));
+             sched_bar();
+-            const uint32_t ids0 = lds_at<uint16_t>(tab, byte_shl<0>(cur.qs, one) | ((uint32_t(cur.qh) << 9) & 0x600u));
+-            const uint32_t ids1 = lds_at<uint16_t>(tab, byte_shl<1>(cur.qs, one) | ((uint32_t(cur.qh) << 7) & 0x600u));
+-            const uint32_t ids2 = lds_at<uint16_t>(tab, byte_shl<2>(cur.qs, one) | ((uint32_t(cur.qh) << 5) & 0x600u));
+-            const uint32_t ids3 = lds_at<uint16_t>(tab, byte_shl<3>(cur.qs, one) | ((uint32_t(cur.qh) << 3) & 0x600u));
+-            sched_bar();
++            const auto [ids0, ids1, ids2, ids3] = ids;
+             const uint64_t t0 = lds_at<uint64_t>(tab_d, byte_shl<0>(ids0, three));
+             const uint64_t t1 = lds_at<uint64_t>(tab_d, byte_shl<1>(ids0, three));
+             const uint64_t t2 = lds_at<uint64_t>(tab_d, byte_shl<0>(ids1, three));
+@@ -616,6 +642,7 @@ __device__ __forceinline__ void decode_sb_p(BufRsrc r, const RowPtrs<P>& u_sb,
+             sched_bar();
+             if constexpr (P > 1u) x_nxt = load_f16(u_sb[1u < P ? 1u : 0u] + g * 32u + 16u);
+             else if (has_next) x_nxt = load_f16(u_sb[0] + (g + 1u) * 32u + 0u);
++            if (has_next) ids = indices(nxt);
+             sched_bar();
+             w[1] = v_bfi(kMagMask, uint32_t(u0 >> 32), cur.sg << 9u);  fma_mix2(w[1], x_cur[2],  x_cur[3],  h1[0]);
+             w[2] = v_bfi(kMagMask, uint32_t(u1),       cur.sg << 10u); fma_mix2(w[2], x_cur[4],  x_cur[5],  h1[0]);
+@@ -1101,11 +1128,7 @@ __device__ __forceinline__ void run_gu_s64_m12(LateKA ka, uint32_t group, uint32
+                             if (atomic_add_rel(sb, 1u) + 1u == 8u) {
+                                 atomic_store_rel(sb, 0u);
+                                 const BufRsrc nr = make_rsrc(sync_base + 9u * 4u, 8u * 4u);
+-                                uint32_t b_mask = 0u;
+-#pragma unroll
+-                                for (uint32_t t = 0; t < 8u; ++t)
+-                                    b_mask |= rbuf_b32_glc(nr, 0u, t * 4u) << (4u * t);
+-                                gp<uint32_t>(ka->boost)[rs] = b_mask;
++                                gp<uint32_t>(ka->boost)[rs] = boost_nibbles(nr);
+                             }
+                         }
+                     }
+diff --git a/ops/kernels/vj_hy41_m12_routes.hiph b/ops/kernels/vj_hy41_m12_routes.hiph
+index 6a0b21f..d4711d4 100644
+--- a/ops/kernels/vj_hy41_m12_routes.hiph
++++ b/ops/kernels/vj_hy41_m12_routes.hiph
+@@ -9,18 +9,43 @@ template <class T> using M12Const = const T*;
+ template <class T> using M12Const = const T __attribute__((address_space(4)))*;
+ #endif
+ using M12Entry = M12Const<DownList12::Entry>;
++__device__ __forceinline__ uint32_t m12_slot_word(M12Entry e, uint32_t row) {
++    // A uniform byte load becomes VMEM on gfx906. Read the containing
++    // aligned word via SMEM instead. All three words are inside slot[12].
++    const auto src = e->slot + (row & ~3u);
++#ifdef HY41_EMU
++    uint32_t word;
++    __builtin_memcpy(&word, src, sizeof(word));
++#else
++    typedef uint32_t SlotWord __attribute__((may_alias));
++    const uint32_t word = *reinterpret_cast<M12Const<SlotWord>>(src);
++#endif
++    return word;
++}
++__device__ __forceinline__ uint32_t m12_position(uint32_t word, uint32_t row) {
++    return row * 16u + ((word >> (8u * (row & 3u))) & 15u);
++}
+ __device__ __forceinline__ uint32_t m12_slot(M12Entry e, uint32_t row) {
+-    return row * 16u + (e->slot[row] & 15u);
++    return m12_position(m12_slot_word(e, row), row);
+ }
+ // Consume up to four set bits in row order. Pad only the register tile, not
+ // the stores, by repeating the first valid slot. Each position needs 8 bits.
+ __device__ __forceinline__ uint32_t m12_take4(M12Entry e, uint32_t& mask) {
++    // Most experts are singletons. Don't load the same slot four times.
++    if (!(mask & (mask - 1u))) {
++        const uint32_t slot = m12_slot(e, __builtin_ctz(mask));
++        mask = 0;
++        return slot * 0x01010101u;
++    }
++    // Fetch all three words together rather than serializing up to four
++    // data-dependent loads and waits behind successive bit scans.
++    const uint32_t lo = m12_slot_word(e, 0), mid = m12_slot_word(e, 4), hi = m12_slot_word(e, 8);
+     const uint32_t first = mask & -mask;
+     uint32_t pos = 0;
+ #pragma unroll
+     for (uint32_t j = 0; j < 4; ++j) {
+         const uint32_t r = __builtin_ctz(mask ? mask : first);
+-        pos |= m12_slot(e, r) << (j * 8u);
++        pos |= m12_position(r < 4 ? lo : r < 8 ? mid : hi, r) << (j * 8u);
+         mask &= mask - 1u;
+     }
+     return pos;
+diff --git a/tests/test_hy41_moe_m12.cpp b/tests/test_hy41_moe_m12.cpp
+index 8961830..71898a4 100644
+--- a/tests/test_hy41_moe_m12.cpp
++++ b/tests/test_hy41_moe_m12.cpp
+@@ -139,6 +139,7 @@ int main() {
+     for (U m : {6, 8, 9, 12}) run(m, Mixed, gw, dw);
+     run(12, Disjoint, gw, dw);
+     run(12, Shared, gw, dw);
+-    for (U m : {1, 4}) run(m, Mixed, gw, dw);
++    // Keep the original seeded cases and exercise every remaining M.
++    for (U m : {1, 4, 2, 3, 5, 7, 10, 11}) run(m, Mixed, gw, dw);
+     printf("HY41_EMU PASS bytes=%llu differing_bits=0\n", (unsigned long long)checked);
+ }

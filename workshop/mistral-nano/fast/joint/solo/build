@@ -1,0 +1,16 @@
+set -eu
+cd "$B/joint/solo"
+export VJ_ALLOW_GPU=0 TMPDIR="$PWD/tmp"
+t=/srv/dev/opt/therock-7.12
+export PATH="$t/lib/llvm/bin:$PATH"
+mkdir -p tmp
+src=ops/kernels/m5n/vj_m5n_solo.hip
+printf 'solo4=640\nsolo8=640\nsolo_down=640\n' >abi
+for p in "$@"; do
+ o="$B/gates/work/solo/s$p"
+ bash "$B/verified-build" "solo p$p" "$t/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$P" -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DPIPE=$p -I"$P"/ops/kernels/m5n -x hip "$src" -o "tmp/$p.hsaco"
+ bash "$B/verified-build" "solo unbundle p$p" clang-offload-bundler --type=o --unbundle --input="tmp/$p.hsaco" --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$o.co"
+ llvm-objdump -d --mcpu=gfx906 "$o.co" >"$p.isa"
+ python3 -B "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src "$src" --kernarg-map abi --require-abi-set "$o.co" || echo "rejected $p"
+done
+cd "$B/gates/work"; python3 -B "$R/work/irgate.py" "$PWD/solo" > "$B/joint/solo/iron.log"

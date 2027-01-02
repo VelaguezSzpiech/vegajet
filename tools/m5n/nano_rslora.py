@@ -205,7 +205,7 @@ def compile_overlay(base_file, directory, output, scale, mode='subspace', rows_p
         tmp.flush(); os.fsync(tmp.fileno()); os.link(tmp.name, output)
     return {'format': ARCH, 'revision': REV, 'scale': scale, 'fold': mode, 'sites': sites, 'total': signal(total),
             'folded_sha256': folded.hexdigest(), 'source_targets_sha256': original.hexdigest(),
-            'overlay_bytes': output.stat().st_size}
+            'nano_r5d': f'{scale}:{mode}:{folded.hexdigest()}', 'overlay_bytes': output.stat().st_size}
 
 
 def signal(s):

@@ -1,0 +1,100 @@
+diff --git a/prev50/ops/kernels/q4/vj_q4_moe.hip b/draft50/ops/kernels/q4/vj_q4_moe.hip
+index 7bf92df..326e12d 100644
+--- a/prev50/ops/kernels/q4/vj_q4_moe.hip
++++ b/draft50/ops/kernels/q4/vj_q4_moe.hip
+@@ -243,6 +243,7 @@ __device__ __forceinline__ void pick_top(float p, uint32_t tid, uint32_t top_k,
+ 
+ // Single-wave (64-lane) softmax + top-K over up to 256 experts: ZERO barriers, ZERO LDS on GPU!
+ // Matches pick_top / vj_q4_router_fused_m1 bit-for-bit (se0+se1+se2+se3 order and lowest-id ties).
++template<bool Packed = false>
+ __device__ __forceinline__ uint32_t softmax_topk_wave64(
+     bool active, const float* lg, uint32_t n_experts, uint32_t top_k, uint32_t lane,
+     uint32_t* o_idx, float* o_w) {
+@@ -319,17 +320,25 @@ __device__ __forceinline__ uint32_t softmax_topk_wave64(
+         bi = (win_c << 6) | win_l;
+ #endif
+         if (active) {
+-            if (lane == win_l) {
++            if constexpr (Packed) {
++                // No divergent winner branch in the next maximum's dependency
++                // chain. Keep the ballot tie break (lowest expert id).
++                if (lane == bi) p0 = -2.f;
++                if (lane + 64u == bi) p1 = -2.f;
++                if (lane + 128u == bi) p2 = -2.f;
++                if (lane + 192u == bi) p3 = -2.f;
++            } else if (lane == win_l) {
+                 if (win_c == 0u) p0 = -2.0f;
+                 else if (win_c == 1u) p1 = -2.0f;
+                 else if (win_c == 2u) p2 = -2.0f;
+                 else p3 = -2.0f;
+             }
+             if (lane == k) { kept = bm; winner = bi; }
+-            if (lane == 0u) o_idx[k] = bi;
++            if (!Packed && lane == 0u) o_idx[k] = bi;
+             sum_top += bm;
+         }
+     }
++    if (Packed && active && lane < top_k) o_idx[lane] = winner;
+     if (active && lane < top_k) o_w[lane] = kept * (sum_top > 0.0f ? 1.0f / sum_top : 1.0f);
+     return winner;
+ }
+@@ -350,7 +359,7 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4_router_topk(const Router
+ // 2c. FUSED M <= 4 Router Logits + Shared Gate + Last-WG 4-Wave Parallel Softmax & Top-K!
+ // Grid: (n_experts + 1, 1, 1) -> 257 WGs; eliminates all 40 vj_q4_router_topk launches at M=2..4!
+ // Bit-for-bit identical to vj_q4_router_fused_m1!
+-template<bool Pipeline, bool Plan = false>
++template<bool Pipeline, bool Plan = false, bool Packed = false>
+ __device__ __forceinline__ void router_four(const RouterFusedKA& a, uint64_t tasks = 0, uint64_t count = 0) {
+     __shared__ float s_w[4][4];
+     __shared__ uint32_t s_is_last;
+@@ -436,7 +445,7 @@ __device__ __forceinline__ void router_four(const RouterFusedKA& a, uint64_t tas
+     const uint32_t wave = Q4_UNIFORM(tid >> 6);
+     const uint32_t lane = tid & 63u;
+     const uint32_t row = wave < m_cur ? wave : 0u;
+-    const uint32_t expert = softmax_topk_wave64(wave < m_cur,
++    const uint32_t expert = softmax_topk_wave64<Packed>(wave < m_cur,
+                         VJ_GLOBAL_PTR(const float, a.logits) + uint64_t(row) * a.n_experts,
+                         a.n_experts, a.top_k, lane,
+                         VJ_GLOBAL_PTR(uint32_t, a.top_idx) + uint64_t(row) * a.top_k,
+@@ -476,6 +485,9 @@ __device__ __forceinline__ void router_four(const RouterFusedKA& a, uint64_t tas
+     }
+ }
+ 
++extern "C" __global__ __launch_bounds__(256) void vj_q4_router_packed(const RouterPlanKA a) {
++    router_four<false, true, true>(a.router, a.tasks, a.n_tasks);
++}
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_router_plan(const RouterPlanKA a) {
+     router_four<false, true>(a.router, a.tasks, a.n_tasks);
+ }
+diff --git a/prev50/tests/test_q4_emu.cpp b/draft50/tests/test_q4_emu.cpp
+index 3941172..21ad3ce 100644
+--- a/prev50/tests/test_q4_emu.cpp
++++ b/draft50/tests/test_q4_emu.cpp
+@@ -1093,6 +1093,14 @@ static void test_emu_router_fused() {
+             std::sort(old.begin(), old.begin()+nold, by_id);
+             std::sort(joined.begin(), joined.begin()+njoined, by_id);
+             assert(!std::memcmp(old.data(), joined.data(), nold*sizeof(MoeTask)));
++            std::fill(im.begin(), im.end(), ~0u);
++            std::fill(wm.begin(), wm.end(), NAN);
++            std::fill(joined.begin(), joined.end(), MoeTask{});
++            njoined = 0;
++            emu::launch(E + 1u, 1, 1, 256, [&] { vj_q4_router_packed(both); });
++            assert(njoined == nold);
++            std::sort(joined.begin(), joined.begin()+njoined, by_id);
++            assert(!std::memcmp(old.data(), joined.data(), nold*sizeof(MoeTask)));
+             assert(cm[0] == 0u);
+             for (uint32_t r = 0; r < m4; ++r) {
+                 assert(!std::memcmp(lm.data() + size_t(r) * E, logits.data(), E * sizeof(float)));
+diff --git a/prev50/tools/q4/q4_runtime.hpp b/draft50/tools/q4/q4_runtime.hpp
+index d570413..644fab9 100644
+--- a/prev50/tools/q4/q4_runtime.hpp
++++ b/draft50/tools/q4/q4_runtime.hpp
+@@ -146,7 +146,7 @@ struct KernelSet {
+         router_pair = L("vj_q4_moe", "vj_q4_router_pair");
+         router_fused_m1 = L("vj_q4_moe", "vj_q4_router_fused_m1");
+         router_wave = L("vj_q4_moe", "vj_q4_router_wave");
+-        router_plan = L("vj_q4_moe", "vj_q4_router_plan");
++        router_plan = L("vj_q4_moe", std::getenv("VJ_Q4_OLD_PACKED_PLAN") ? "vj_q4_router_plan" : "vj_q4_router_packed");
+         router_fused_m4 = L("vj_q4_moe", std::getenv("VJ_Q4_ROUTER_CHECK") ? "vj_q4_router_check" : "vj_q4_router_fused_m4");
+         moe_up_q4_q8 = L("vj_q4_moe", "vj_q4_moe_up_q4_q8");
+         moe_up_q4_q4 = L("vj_q4_moe", "vj_q4_moe_up_q4_q4");

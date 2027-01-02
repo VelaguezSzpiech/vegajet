@@ -1,0 +1,1 @@
+cd /srv/dev-bulk/builds/hy41/split9/krow; for k in 4 3; do HY41_RMI=rows_lane8_k$k:rows_lane16_k$k:1024 timeout 900 python3 -B ../wk/tools/hy41_rows_trips_sim.py d$k.txt ../engk/mod mod/vj_hy41_lane2.hsaco 2 lane8; done

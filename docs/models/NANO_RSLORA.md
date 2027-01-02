@@ -7,6 +7,8 @@ The adapter is intended to change reasoning length and time to a *correct*
 answer, not necessarily decode tokens/s. No MI50 speed, quality or task-time
 improvement is established by this PR.
 
+**Do not confuse R5d with the workstation’s already deployed [Concise](../../workshop/mistral-nano/SWARM.md#concise-and-alternative-weights) adapter.** Concise is a per-request, thinking-only residual on specific Fast/staged services. This experiment is a fixed whole-trunk Q8 fold, including non-thinking tokens. The workshop’s time-to-answer gains belong to Concise, not R5d. Neither arm changes the golden swarm default.
+
 ## Build the overlay off-GPU
 
 Use the repository's [Nano guide](MISTRAL5_NANO.md) to download and verify
@@ -136,8 +138,7 @@ and used more thinking. Their four-slot RTX 5090 per-chat deltas near
    ```
 
    Within the authorized thermal-guarded lease, remove `--dry-run` for one arm
-   at a time. Eight lanes need a matching long-swarm binary and ten need
-   the independent packed binary. Query `/v1/models` for the *actual* lanes and
+   at a time. For both 8×250K and 10×250K use the independent packed ten-lane binary; cap active requests at eight or ten respectively. The old physical eight-lane ABI only holds 8K positions. When testing C=1, use a matching one-lane build in its own home. Query `/v1/models` for the *actual* lanes and
    context capacity; a command-line context value is not proof of fill.
    Send genuinely distinct 250K prompts and verify observed tokens. No shared
    disk session/snapshot is permitted between adapter identities. A bare
@@ -150,14 +151,54 @@ and used more thinking. Their four-slot RTX 5090 per-chat deltas near
    and power at 175 W/card. No extra GPU matrices are expected, but measure
    transient/steady headroom. Do not copy prompts or traces to a public PR.
    Compare against the same freshly measured base, not only published fleet records.
+
+   The native READY message attests the loaded digest, compiled Q8/Turbo profile and physical lane count. `/v1/models`, `NANO_METRICS` and completion responses include `nano_r5d`; no paths or prompt text are exposed. A missing or mismatched arm cannot silently run a request against adapted weights. For the packed server, pin the same identity from the **local compiler report**, not a guessed scale or an identity copied from the server:
+
+   ```sh
+   ARM=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nano_r5d"])' "$W/r5d-0.85.json")
+   python3 tools/m5n/nano_delegate.py --status --r5d-arm "$ARM"
+   python3 tools/m5n/nano_delegate.py --r5d-arm "$ARM" --json 'Return the word ready.'
+   # For the explicitly matched base, use --r5d-arm off on the base server.
+   ```
+
+   Raw HTTP clients (including C=1) must send `nano_r5d` in `/v1/chat/completions` on an adapted arm. `--concise-scale`, Heretic weights and R5d cannot be combined. Client session histories are partitioned by fold identity. When several chats are queued behind an admission limit, do not report them as simultaneous.
    Never change the power/thermal guard for this experiment.
+
+### Is the Q8 fold itself good enough? Test before reserving GPUs
+
+With the **complete** pinned pack, `nano_rslora_reference.py` can now compare the exact live adapter with the real Q8 overlay entirely on CPU. The program checks the whole base SHA-256 before any full-model run; header-plus-range fixtures are intentionally insufficient. Feed both arms the identical private prompt JSONL. It must contain ten distinct IDs for the 640-position gate. Use 1.0 in a separate pair; never force against the other scale’s history.
+
+```sh
+python3 tools/m5n/nano_rslora_reference.py --base "$BASE" --params "$W/params/params.json" \
+  --adapter-dir "$W/adapter" --scale 0.85 --prompts "$W/prompts/teacher.jsonl" \
+  --teacher --steps 64 --out "$W/exact-085"
+python3 tools/m5n/nano_rslora_reference.py --base "$BASE" --params "$W/params/params.json" \
+  --adapter-dir "$W/adapter" --scale 0.85 --prompts "$W/prompts/teacher.jsonl" \
+  --teacher --steps 64 --folded-overlay "$W/r5d-0.85.vjoverlay" \
+  --follow-reference "$W/exact-085" --out "$W/folded-085"
+python3 tools/m5n/teacher_gate.py "$W/exact-085/teacher.f32" "$W/folded-085/teacher.f32" \
+  --tokens "$W/exact-085/truth.i32"
+```
+
+The candidate always consumes the reference continuation, even on disagreement. The gate rejects mismatched prompt ordering/content, scale, step count or teacher mode, and the folded reader checks every target payload byte. Allow roughly 1.3 GiB private disk per teacher pair. If top-1 matches fall below 634/640 or mean KL is ≥0.005, **do not promote the fold**; compare a nearest fold separately or test an explicit runtime factor residual. Passing still does not establish task quality or MTP acceptance. No full Nano teacher result was produced for this draft.
+
+### Workshop requalification (no MI50 access)
+
+* Recompiled both overlays from genuine public inputs and byte-compared with the prior versions: unchanged. At each scale the native loader verified 29 replacements, 1,046 untouched tensors and all 87 TP matrix slices. Flipping one payload bit failed the digest gate.
+* `tests/nano_rslora_wave64.py` sampled four real rows at every site for each of the three arms (87 cases); deterministic input vectors, not owner prompt activations. The CPU source-level wave64 Q8 dot matched an independent NumPy quantized-activation reference to max absolute error 4.48e-8. IronGate `36ea91f6280f` also executed the repository’s **shipped, model-independent** `vj_gemv_q8_fused.hsaco` on all 87 cases; maximum paired simulated timing difference was 0.0 µs. This is one sampled kernel shape per site, not a 0% end-to-end forecast. No new decode kernel exists.
+* IronGate self-test: 45 value and 3 barrier checks; all 59 bundled whole-kernel timing replays passed, mean error 6.6%, worst 27.9%. General Iron Rule suite: 120 passed, 9 skipped. Matching LLVM 21 compile-only HIP-shim objects for base and draft were byte-identical; that shim is not a functional oracle and an execution attempt failed output parity. The reported compiled-kernel replay above uses the real shipped object, not the shim object.
+* The [published on-rig Nano MRI](../../workshop/mri/all-engines-20261227/nano/SUMMARY.md) measured one step at 600/8K and **200 W**, and explicitly reports acceptance-dependent variation. It is not a sustained 175 W, 8/10×250K R5d baseline. No measured improvement is claimed.
 
 ### Repeat the host integration tests
 
 ```sh
 NANO_RSLORA_BASE="$BASE" NANO_RSLORA_ADAPTER="$W/adapter" \
-  NANO_RSLORA_PARAMS="$W/params/params.json" OPENBLAS_NUM_THREADS=1 \
-  python3 -B tests/test_vj_nano_rslora.py -v
+  NANO_RSLORA_PARAMS="$W/params/params.json" NANO_RSLORA_085="$W/r5d-0.85.vjoverlay" \
+  NANO_RSLORA_100="$W/r5d-1.0.vjoverlay" OPENBLAS_NUM_THREADS=1 \
+  python3 -B -m unittest discover -s tests -p 'test_vj_nano_rslora*.py' -v
+OPENBLAS_NUM_THREADS=1 python3 -B tests/nano_rslora_wave64.py --cxx clang++ --base "$BASE" \
+  --overlays "$W/r5d-0.85.vjoverlay" "$W/r5d-1.0.vjoverlay" \
+  --hsaco engines/deepseek/kernels/live/vj_gemv_q8_fused.hsaco
 clang++ -O1 -std=c++20 -ffunction-sections -fdata-sections -I. -Iops/kernels/m5n \
   -I"${ROCM_PATH:-/opt/rocm}/include" tests/test_nano_rslora_native.cpp core/gguf_reader.cpp \
   -Wl,--gc-sections -lcrypto -pthread -o "$W/nativecheck"
@@ -165,11 +206,11 @@ clang++ -O1 -std=c++20 -ffunction-sections -fdata-sections -I. -Iops/kernels/m5n
 "$W/nativecheck" "$BASE" "$W/r5d-1.0.vjoverlay"
 ```
 
-No new GPU kernel was added. Existing standalone Nano MTP, request, lane,
+All 13 arm, projection, provenance and launcher/HTTP tests passed. The ten-lane HTTP test uses a protocol double and temporary loopback endpoint, not live inference. Existing standalone Nano MTP, request, lane,
 GDP reference and GDP CPU wave64-emulator tests passed. The unmodified
 thermal fixture still expects a lower pause threshold than the configured
 guard; it failed three assertions. The larger unmodified fast-kernel simulator
 did **not** pass here (host Clang cross-target lowering and missing CPU
-`__umul24` shim). Hardware compilation, full-model teacher runs, actual
+`__umul24` shim). Production ROCm engine qualification, full-model teacher runs, actual
 time-to-correct and the 8/10×250K swarm all remain local gates. No signoff,
 merge, or change to the live rig is implied.

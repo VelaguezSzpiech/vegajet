@@ -1,0 +1,303 @@
+--- a/crit_refresh.py
++++ b/crit_refresh.py
+@@ -1,20 +1,27 @@
+ #!/usr/bin/env python3
+-"""crit_refresh.py TRACE.tsv POS COMMIT: write the critical path of a new step trace (one row and six rows) to math_engine/catalogs/critpath,
+-where the gate reads it. Run by hand: it executes clstep/work/crit.py, which merge_gate.py itself never does.
++"""crit_refresh.py TRACE.tsv POS COMMIT [ARM]: write the critical path of a new step trace (one row and six rows) to math_engine/catalogs/critpath,
++where the gate reads it. Run by hand: it executes clmri's permanent copy of clstep/work/crit.py, which merge_gate.py itself never does.
+ COMMIT is the traced build: its proofs are already inside the path, so no path credit is asked of them again."""
+ import hashlib, subprocess, sys
+ from pathlib import Path
+ G = Path(__file__).resolve().parent
+-CRIT = G.parent/'clstep/work/crit.py'
++CRIT = G.parent/'clmri/src/tools/vj_step_crit.py'
+ trace, pos, commit = Path(sys.argv[1]).resolve(), int(sys.argv[2]), sys.argv[3]
++arm = int(sys.argv[4]) if len(sys.argv) > 4 else 0
++if pos not in (16, 1200) or arm < 0: raise ValueError('invalid position or arm')
++reports = {}
+ for m in (1, 6):
+-    out = subprocess.run([sys.executable, '-I', '-B', str(CRIT), str(trace), str(m), '--top', '1000'], check=True, capture_output=True, text=True).stdout
++    out = subprocess.run([sys.executable, '-I', '-B', str(CRIT), str(trace), str(m), '--top', '1000', '--pairs', '--arm', str(arm)], check=True, capture_output=True, text=True).stdout
+     assert 'parts add up to' in out, out[:300]
+     f = G/'math_engine/catalogs/critpath'/f'pos{pos}_m{m}.txt'
+-    f.write_text(f'# trace {trace}\n' + out.split('\nper kernel')[0] + '\n')
+-    print(f)
++    reports[f] = f'# trace {trace} arm {arm} build {commit}\n' + out.split('\nper kernel')[0] + '\n'
+ git = lambda *a: subprocess.run(['git', '-C', str(G.parent/'main/src'), *a], check=True, capture_output=True).stdout
+ old = G/'math_engine/catalogs/PROOFS_BEFORE_CRITPATH.txt'
+ have = set(old.read_text().split()) if old.exists() else set()
+ have |= {hashlib.sha256(git('show', f'{commit}:{f}')).hexdigest() for f in git('ls-tree', '-r', '--name-only', commit, 'proofs').decode().split() if f.endswith('/proof.json')}
++for f, text in reports.items():
++    tmp = f.with_suffix('.tmp')
++    tmp.write_text(text)
++    tmp.replace(f)
++    print(f)
+ old.write_text('\n'.join(sorted(have))+'\n')
+--- a/math_engine/engine/critpath.py
++++ b/math_engine/engine/critpath.py
+@@ -31,6 +31,8 @@
+             us, what = float(x[1]), x[2]
+             if what.startswith('kernel '):
+                 key = what.split(' ', 2)[2]
++            elif what.startswith(UNASSIGNED + ' '):
++                key = what
+             else:
+                 key = what if what == UNASSIGNED else what.split()[0].rstrip(':')
+             d[key] = d.get(key, 0.0)+us
+@@ -49,10 +51,20 @@
+                 head = [(int(x[0][1]), int(x[0][0])) for x in h]
+             elif head and all(x.isdigit() for x in c[1:]):
+                 rows[c[0].lower()] = dict(zip(head, map(float, c[1:])))
++    # The original DIAGNOSIS table grouped '[routed]' copy/post packets
++    # with the router. A historical alias must not restore that excess credit.
++    router = rows.get('router and bf16', {})
++    for case, d in out.items():
++        if case in router:
++            router[case] = min(router[case], sum(v for k, v in d.items() if k.startswith('bf16_')))
++        if any(k.startswith(UNASSIGNED + ' ') for k in d):
++            rows.pop('overlapping launches (not assigned)', None)
+     return out, rows
+ 
+ 
+ def matches(block, key):
++    if key.startswith(UNASSIGNED + ' '):
++        return block == UNASSIGNED
+     base = key.replace(' [routed]', '')
+     if block.endswith('*'):
+         return base.startswith(block[:-1])
+@@ -64,7 +76,15 @@
+     measured = {k for d in paths.values() for k in d}
+     named = [b for b in blocks if b.lower() in rows and b not in measured]  # "host" means the entries of the path
+     other = [b for b in blocks if b not in named]
+-    return sum(rows[b.lower()].get(case, 0.0) for b in named) + sum(us for k, us in paths[case].items() if any(matches(b, k) for b in other))
++    def included(key):
++        if key.startswith(UNASSIGNED + ' '):
++            # Start-to-start spans: only the predecessor's busy prefix can be
++            # credited, and only if this part explicitly claims overlap.
++            pred = key[len(UNASSIGNED)+1:].split(' -> ', 1)[0]
++            return (UNASSIGNED in other and key.endswith(' busy') and
++                    any(matches(b, pred) for b in other if b != UNASSIGNED))
++        return any(matches(b, key) for b in other)
++    return sum(rows[b.lower()].get(case, 0.0) for b in named) + sum(us for k, us in paths[case].items() if included(k))
+ 
+ 
+ def judge(impact, data):
+@@ -93,7 +113,7 @@
+     if union == [UNASSIGNED]:
+         errors.append(f'"{UNASSIGNED}" is time crit.py cannot assign; name the kernels too')
+     elif UNASSIGNED in union:
+-        warns.append('part of the credit rests on overlapped time that is not assigned to a kernel: an upper bound only')
++        warns.append('parallel launch credit is an upper bound, not a measured saving; split traces count only the named predecessor busy prefix')
+     r = impact['rows']
+     credit = {}
+     for pos, m in CASES:
+--- a/math_engine/engine/step_model.py
++++ b/math_engine/engine/step_model.py
+@@ -35,12 +35,20 @@
+     return e['probe_us'] if e['probe_us'] is not None else e['forecast_us']
+ 
+ 
++def fitted(whole, kind):
++    # Prefer the observed bundle to synthetic splits by subtraction. Only use
++    # replacements present in this training fold (no look-ahead in backtests).
++    replaced = {old for e in whole for old in e.get('supersedes', ())}
++    return [e for e in whole if e['kind'] == kind and 'not_fitted' not in e
++            and e.get('id') not in replaced]
++
++
+ def factors(whole, pairs, rule=True):
+     """{kind: {probe: (mid, low, high, n), forecast: ...}}. 'probe' scales a kernel probe to the step,
+     'forecast' additionally scales an unmeasured forecast to what the probe will show."""
+     out = {}
+     for k in KINDS:
+-        step = [e['whole_us']/claimed(e) for e in whole if e['kind'] == k and 'not_fitted' not in e]
++        step = [e['whole_us']/claimed(e) for e in fitted(whole, k)]
+         # a few-layer kernel is probed like any other kernel
+         probe = [m/f for _, pk, f, m in pairs if pk == ('kernel' if k == 'kernel_few_layers' else k)]
+         s = (statistics.median(step), min(step), max(step), len(step)) if step else (1.0, 0.0, 1.0, 0)
+@@ -70,7 +78,15 @@
+         kind = q.get('kind') or kind_of(q['op'], n, d)
+         if kind not in KINDS:
+             raise ValueError(f'kind {kind!r} is not one of {KINDS}')
+-        m, lo, hi, seen = f[kind][q.get('basis', 'forecast')]
++        basis = q.get('basis', 'forecast')
++        m, lo, hi, seen = f[kind][basis]
++        # A measured forecast for this operation can only lower generic
++        # credit, never admit a proposal that the class estimate refused.
++        observed = [e['whole_us']/e['forecast_us'] for e in h['whole_step']
++                    if e.get('op') == q['op'] and 'not_fitted' not in e and e.get('forecast_us')]
++        if observed and basis == 'forecast' and d > 0:
++            m = min(m, statistics.median(observed))
++            lo = min(lo, min(observed))
+         launch = q.get('launches', 0)*LAUNCH_US
+         a, b, c = (x*n*d for x in (m, lo, hi))
+         if b > c:
+@@ -105,7 +121,7 @@
+     h = history or load()
+     out = ['kind                n  claimed->step: median (worst..best)   error us (mean |claim-measured|)  bias us']
+     for k in KINDS:
+-        es = [e for e in h['whole_step'] if e['kind'] == k and 'not_fitted' not in e]
++        es = fitted(h['whole_step'], k)
+         if not es:
+             continue
+         r = [e['whole_us']/claimed(e) for e in es]
+--- a/math_engine/tests/test_critpath.py
++++ b/math_engine/tests/test_critpath.py
+@@ -37,6 +37,19 @@
+         self.assertEqual(c.share(self.data, ['down_m6_iq1s [routed]', 'host'], (16, 1)), 140)
+         self.assertEqual(c.share(self.data, ['Host'], (16, 6)), 8)
+ 
++    def test_parallel_credit_needs_matching_predecessor(self):
++        d = self.data[0][16, 1]
++        del d['parallel launch']
++        d['parallel launch dense_q5k_row1 -> hc_mix_m6 busy'] = 120
++        d['parallel launch dense_q5k_row1 -> hc_mix_m6 tail'] = 10
++        d['parallel launch gtt_pub_m6 -> kfd_memcpy_u32 busy'] = 70
++        self.assertEqual(c.share(self.data, ['dense_q5k_row1'], (16, 1)), 800)
++        self.data[0][1200, 1] = d.copy()
++        blocks = ['dense_q5k_row1', 'parallel launch']
++        self.assertEqual(c.share(self.data, blocks, (16, 1)), 920)
++        self.assertEqual(c.share(self.data, ['host', 'parallel launch'], (16, 1)), 40)
++        self.assertTrue(self.judge(part(blocks, 24))[0])
++
+     def test_credit_is_limited(self):
+         e, _, credit = self.judge(part('dense_q5k_row1'))
+         self.assertEqual((e, credit[16, 1]), ([], 400))
+@@ -53,6 +66,15 @@
+                   part('dense_q5k_row1', op='down')):
+             self.assertTrue(self.judge(p)[0], p)
+ 
++    def test_routed_copy_is_not_router_credit(self):
++        table = self.d/'D.md'
++        table.write_text(TABLE + '| router and bf16 | 904 | 1946 | 1432 | 2614 |\n')
++        with (self.d/'pos16_m1.txt').open('a') as f:
++            f.write(' 480.4 us  3.5%  kernel r0 bf16_k4_m6\n'
++                    ' 416.1 us  3.0%  kernel r0 kfd_memcpy_u32 [routed]\n')
++        data = c.load(self.d, table)
++        self.assertEqual(c.share(data, ['router and bf16'], (16, 1)), 480.4)
++
+     def test_missing_path_refuses(self):
+         (self.d/'pos16_m1.txt').unlink()
+         with self.assertRaises(ValueError):
+--- a/math_engine/tests/test_step_model.py
++++ b/math_engine/tests/test_step_model.py
+@@ -4,6 +4,12 @@
+ 
+ 
+ class StepModel(unittest.TestCase):
++    def test_observed_bundle_replaces_inferred_split_in_training_only(self):
++        split = dict(kind='chain', id='split', whole_us=100, forecast_us=200, probe_us=None)
++        bundle = dict(split, id='bundle', whole_us=180, supersedes=['split'])
++        self.assertEqual(s.factors([split], [])['chain']['forecast'][0], .5)
++        self.assertEqual(s.factors([split, bundle], [])['chain']['forecast'][0], .9)
++
+     def test_kinds(self):
+         self.assertEqual(s.kind_of('gate_up', 14, 23), 'kernel_few_layers')
+         self.assertEqual(s.kind_of('dense_q5k_row1', 40, 6), 'kernel_small')
+@@ -27,6 +33,16 @@
+         self.assertLessEqual(a['expected_us'], a['high_us'])
+         self.assertAlmostEqual(b['expected_us']-a['expected_us'], 100*s.LAUNCH_US)
+ 
++    def test_observed_op_never_raises_generic_credit(self):
++        part = dict(op='prebuilt_kavram', layers=40, delta_us=15)
++        entry = dict(kind='chain', op=part['op'], forecast_us=600, whole_us=347.1, probe_us=None)
++        h = dict(whole_step=[entry], probe=[])
++        self.assertAlmostEqual(s.predict([part], h)['expected_us'], 347.1)
++        entry['whole_us'] = 900
++        self.assertEqual(s.predict([part], h)['expected_us'], 600)
++        entry.update(whole_us=100, not_fitted='failed gate')
++        self.assertEqual(s.predict([part], h)['expected_us'], 600)
++
+     def test_bad_kind(self):
+         with self.assertRaises(ValueError):
+             s.predict([dict(op='x', layers=40, delta_us=20, kind='magic')])
+--- a/math_engine/catalogs/STEP_HISTORY.json
++++ b/math_engine/catalogs/STEP_HISTORY.json
+@@ -196,8 +196,86 @@
+    "whole_us": 1330,
+    "noise_us": 200,
+    "source": "w37-ours16-exact 37.28 (3 reps) against ov_26c75802 38.61; probe 20.25 us x 40"
++  },
++  {
++   "id": "flow-chain-pipeline-abba16",
++   "time": "22:50",
++   "kind": "chain",
++   "rows": 1,
++   "pos": 16,
++   "forecast_us": 1400,
++   "probe_us": null,
++   "whole_us": 1640,
++   "noise_us": 570,
++   "supersedes": ["flow-aql-pipeline"],
++   "source": "main/work/cards/cl_flow_16_{1A,2B,3B,4A}.log 41 reps/arm separate grants medians 14.84/13.73/13.81/15.98 ms; half A spread 570 us. Combined 600+800 us forecast; not a same-process promotion test."
++  },
++  {
++   "id": "flow-chain-pipeline-ab1200",
++   "time": "23:20",
++   "kind": "chain",
++   "rows": 1,
++   "pos": 1200,
++   "forecast_us": 1800,
++   "probe_us": null,
++   "whole_us": 1540,
++   "noise_us": 255,
++   "supersedes": ["flow-aql-pipeline-pos1200"],
++   "source": "main/work/cards/cl_flow_1200_{1A,2B}.log 41 reps/arm 18.65/17.11 ms; half larger IQR 255 us. Combined 1000+800 forecast. Separate grants, EXACT only m=6, diagnostic only."
++  },
++  {
++   "id": "iq1-sum-tables-16-m6",
++   "time": "d25 00:04",
++   "kind": "kernel",
++   "rows": 6,
++   "pos": 16,
++   "forecast_us": 3869.3,
++   "probe_us": null,
++   "whole_us": 3130,
++   "noise_us": 520,
++   "source": "clunlock/work/cards/st16-{off,on}.log pl2 S315 41 reps 39.42 [39.14,39.75] vs 36.29 [35.83,36.87] ms; EXACT PASS; half wider IQR. iq1-sum-tables/proof.json GU+Down.",
++   "not_fitted": "Different loads, CPU load 35.2 vs 13.5, no per-expert PATH counts; cannot isolate a switch or establish bit parity."
++  },
++  {
++   "id": "iq1-sum-tables-16-m1",
++   "time": "d25 00:04",
++   "kind": "kernel_small",
++   "rows": 1,
++   "pos": 16,
++   "forecast_us": 270,
++   "probe_us": null,
++   "whole_us": 580,
++   "noise_us": 205,
++   "source": "clunlock/work/cards/st16-{off,on}.log pl2 S315 41 reps 15.43 [15.20,15.61] vs 14.85 [14.81,15.15] ms; EXACT PASS; half wider IQR. clmega/work/FIXES.md forecast rounded.",
++   "not_fitted": "Different loads; CPU load 35.3 vs 15.3. Best samples 14.72 vs 14.71. No M1 speed credit."
++  },
++  {
++   "id": "flow-kavram-16-m1",
++   "time": "d25 00:08",
++   "kind": "chain",
++   "op": "prebuilt_kavram",
++   "rows": 1,
++   "pos": 16,
++   "forecast_us": 600,
++   "probe_us": null,
++   "whole_us": 347.1,
++   "noise_us": 67.5,
++   "source": "flow/work/cards/kavram_ab_p16.log; alternating 40 pairs, off 14.019 [13.965,14.100] on 13.671 [13.632,13.747] ms, bitEq=1 EXACT PASS. Half larger IQR. flow-kavram/proof.json. About 0.56 us saved per estimated 620 prebuilt packets vs booked 0.97; fewer exposed cycles than assumed. Pos1200 pending."
+   }
+  ],
++ "unpriced_whole_step": [
++  {"id":"flow-kavram-16-m6", "rows":6, "pos":16, "whole_us":254.7, "source":"flow/work/cards/kavram_ab_p16.log; 40 pairs 37.329 [37.238,37.573] vs 37.074 [36.980,37.230] ms, bitEq=1 EXACT PASS. No M6 forecast."},
++  {"id":"flow-chain-pipeline-abba16-m6", "rows":6, "pos":16, "whole_us":1970, "source":"main/work/cards/cl_flow_16_{1A,2B,3B,4A}.log 38.51/36.89/37.59/39.91 ms; M6 non-regression only"},
++  {"id":"flow-chain-pipeline-ab1200-m6", "rows":6, "pos":1200, "whole_us":2360, "source":"main/work/cards/cl_flow_1200_{1A,2B}.log 45.69/43.33 ms; M6 non-regression only"}
++ ],
++ "rejected_whole_step": [
++  {"id":"draft2", "source":"cldraft/work/cards/draft2.log", "reason":"96/96 code1 equal, 4.130 tokens/step vs CPU 4.59, next arm prompt commit not contiguous. No complete comparison or speed credit."},
++  {"id":"mega4-p16", "source":"clmega/work/cards/mega4-p16.log r7 44cffe30, clmega/work/pair.py, clmri/work/RANKING.md pre-result estimates", "pos":16, "rows":[1,6], "forecast_us":[1348,3551], "apparent_paired_us":[2619,5505], "reason":"M6 all-on self 0/4 equal; cross-arm 0/5 equal both widths, relL2 1.75e-6 / 4.61e-2. Router failed. No speed credit or model fit."},
++  {"id":"mega4-p1200", "source":"clmega/work/cards/mega4-p1200.log r7 44cffe30, clmega/work/pair.py, clmri/work/RANKING.md pre-result estimates", "pos":1200, "rows":[1,6], "forecast_us":[1954,4634], "apparent_paired_us":[3917,7602], "reason":"0/5 bit-equal across arms for both widths; relL2 5.13e-7 / 6.40e-3. Reference M1 step 0 router failed. No speed credit or model fit."}
++ ],
++ "probe_unfitted": [
++  {"id":"flow-r0-direct-y", "rows":1, "forecast_us_per_layer":4.4, "observed_us_per_layer":2.62, "source":"flow/work/cards/r0y_gpu_probe1.log at 00:05:59; pre-UPDATE97 queued, single card. Parity PASS, rc=0 but FAIL evicted_ms unavailable. Not a whole step or clean probe."}
++ ],
+  "probe": [
+   [
+    "csa-lean2",

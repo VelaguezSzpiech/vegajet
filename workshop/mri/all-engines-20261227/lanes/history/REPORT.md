@@ -1,0 +1,3 @@
+Delivered `/srv/ai/model-history-2026-12-27.md`: dated overview, timeline, model and engine histories, failures, source references, lessons and a searchable evidence register. Checked 336 November manifests, 1,370 card records, 445 decisions, 125 Qwen4 logs and 456 DeepSeek evidence paths through 02:20:08 local time. Recomputed selected rates and flagged conflicts, including the IQ1_M removal and Hy4.1’s rejected INT8 reader.
+
+Missing: undocumented or deleted trials, some independent second sources, exact archive status and later MRI reruns. File-only sightings are not treated as successful inference. No GPU, build, publication or model changes.

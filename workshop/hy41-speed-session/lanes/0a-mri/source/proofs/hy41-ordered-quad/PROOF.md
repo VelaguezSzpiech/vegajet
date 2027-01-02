@@ -1,0 +1,7 @@
+# Full-window quad scratch, no persistent mirror
+
+MEASURED step11b rank0 from 1000: window 16756.40 us over 30 calls, sparse 15221.10 over 12. Count no change outside 512-row windows. This is an alternative to the existing, unmeasured ordered split, not extra credit. Cap attribution at 450 us per step.
+
+Each 256-thread group of scores owns 16 contiguous chronological positions. For head zero only, its four waves also write 4-position half vectors of the first 512 columns, unchanged bits, into dedicated scratch behind the scores. Other heads never write them. Consumer groups are dispatched behind a mandatory barrier. They read 128 aligned half4 vectors per lane instead of 512 half scalars, without reordering FMAs or touching the cache writer. No group polls or waits on another. No extra launch vs split. DERIVED 22*512*(576+512)*2+524288 = 25.03 MB logical traffic plus small score and query planes; 29.7 us equivalent at 842 GB/s without reuse. Expect reuse across heads since window and scratch together ~1.1 MB. ESTIMATE 26 us work and 6 us launches; reject over 32 us or no advantage over pipe. Earlier paired-slice failure held two pools live through a softmax; here no cache data survives across softmax.
+
+Scratch exact maximum 22*512*4+512*512*2 = 569344 bytes, one rank at a time per allocation; score and quad planes disjoint. Check real Q/K and sinks, ring wrap, each scratch element and output vs plain, all AQL barriers and actual card allocations before any admitted trial. NO-CARDS remains.

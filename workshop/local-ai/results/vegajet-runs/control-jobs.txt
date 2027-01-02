@@ -1,0 +1,4 @@
+c1_soak|200|./build-gpu/vegajet soak --seconds 20 --gib 4 --hsaco-dir build-gpu/hsaco
+c2_p2p|200|bash $HOME/local-ai/pcie-gen3-evidence/p2p-under-load-20261123/linksample.sh > $HOME/local-ai/results/vegajet-runs/c2_link_samples.log & LS=$!; ./build-gpu/vegajet soak --p2p --gib 4 --hsaco-dir build-gpu/hsaco; ./build-gpu/vegajet soak --p2p --gib 4 --hsaco-dir build-gpu/hsaco; kill $LS
+c3_ar|200|./build-gpu/vegajet bench --bench-ar --hsaco-dir build-gpu/hsaco
+c4_bench|700|./build-gpu/vegajet bench $MNT/ai-active/LocalAI/models/ornith122b-ad-d4/Ornith-122B-AD-D4.gguf --tp 2 --hsaco-dir build-gpu/hsaco -n 128

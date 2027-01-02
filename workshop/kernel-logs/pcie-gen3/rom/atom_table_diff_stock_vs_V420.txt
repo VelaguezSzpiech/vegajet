@@ -1,0 +1,72 @@
+ROM header A {'rom_hdr_off': 658, 'size': 40, 'fmt': 2, 'crev': 2, 'sig': b'ATOM', 'subsys_vendor': '0x1002', 'subsys_id': '0x834', 'pci_info_off': '0x2bc', 'master_cmd': '0x4dd4', 'master_data': '0x4e7a', 'psp_dir_off': '0x87fa'}
+ROM header B {'rom_hdr_off': 664, 'size': 40, 'fmt': 2, 'crev': 2, 'sig': b'ATOM', 'subsys_vendor': '0x1002', 'subsys_id': '0x81e', 'pci_info_off': '0x2c0', 'master_cmd': '0x9184', 'master_data': '0x922a', 'psp_dir_off': '0xccce'}
+
+### DATA TABLES: idx name | A off size fmt.crev hash | B off size fmt.crev hash | same-content?
+  2 smc_dpm_info                 | 0x090de   308 v4.4 de456b7d87bc          | 0x0d5f2   308 v4.4 de456b7d87bc          | same
+  3 sw_datatable3(StdVESA)       | 0x081b2   200 v2.1 5d4c7b358e4e          | 0x0c554   200 v2.1 5d4c7b358e4e          | same
+  4 firmwareinfo                 | 0x09212    72 v3.2 ab8e572873ab          | 0x0d726    72 v3.2 8cfa24fc0ab9          | content-diff(same size/rev)
+  5 sw_datatable5(Palette)       | 0x0827a    52 v2.1 2f2b2f0fc009          | 0x0c61c    52 v2.1 2f2b2f0fc009          | same
+  6 lcd_info                     | 0x082ae    92 v2.1 dbd013664740          | 0x0c650    92 v2.1 dbd013664740          | same
+  7 sw_datatable7                | 0x085a8   502 v5.3 8bcb52ca2ee0          | 0x0ca7c   502 v5.3 8bcb52ca2ee0          | same
+  8 smu_info                     | 0x0a0e4   144 v3.3 8ba8ddbc0592          | 0x0e5ea   144 v3.3 71a10427e333          | content-diff(same size/rev)
+  9 sw_datatable9                | 0x087e6   449 v2.4 26af51ab5590          | 0x0ccba   433 v2.4 9fe835d68005          | rev-same
+ 11 vram_usagebyfirmware         | 0x0830a    12 v2.1 ca7fb037a8cf          | 0x0c6ac    12 v2.1 ca7fb037a8cf          | same
+ 12 gpio_pin_lut                 | 0x089a8   116 v2.1 279de2d7b3cf          | 0x0ce6c   196 v2.1 2c24af052538          | rev-same
+ 13 sw_datatable13               | 0x08316   116 v1.1 3db280ebe98a          | 0x0c6b8   116 v1.1 3db280ebe98a          | same
+ 14 gfx_info                     | 0x0879e    72 v2.4 7bb57cb2a326          | 0x0cc72    72 v2.4 7bb57cb2a326          | same
+ 15 powerplayinfo                | 0x08a1c  1730 v11.0 26ccc8020935         | 0x0cf30  1730 v11.0 2d1f5dc0778d         | content-diff(same size/rev)
+ 17 sw_datatable17               | 0x0838a    20 v2.1 0372e4ae7ed7          | 0x0c72c    20 v2.1 0372e4ae7ed7          | same
+ 18 sw_datatable18(PPLL_SS)      | 0x0a0bc    40 v2.1 f72812a371e2          | 0x0e5c2    40 v2.1 f72812a371e2          | same
+ 20 sw_datatable20               | 0x0a0a8    20 v2.2 8d1fc8df42b5          | 0x0e5ae    20 v2.2 8d1fc8df42b5          | same
+ 22 displayobjectinfo            | 0x0839e     8 v1.4 8902d64ec1d9          | 0x0c740   313 v1.4 660dc8f3054e          | rev-same
+ 23 indirectioaccess             | 0x083a6     5 v1.1 21d081aeb9e0          | 0x0c87a     5 v1.1 21d081aeb9e0          | same
+ 24 umc_info                     | 0x09e70    68 v3.3 014518560e7e          | 0x0e37a    68 v3.3 014518560e7e          | same
+ 27 dce_info                     | 0x083ac   508 v4.1 b64e3c3c4fe8          | 0x0c880   508 v4.1 b64e3c3c4fe8          | same
+ 28 vram_info                    | 0x0925a  3094 v2.3 180acc3cb1d5          | 0x0d76e  3084 v2.3 5f0858f7f244          | rev-same
+ 32 voltageobject_info           | 0x09eb4   500 v4.2 6eb503b1ea08          | 0x0e3be   496 v4.2 9c34ec3040ff          | rev-same
+
+### COMMAND TABLES: idx name | A off size fmt.crev hash | B off size fmt.crev hash | same-content?
+  0 asic_init                    | 0x04ec4    74 v2.1 8c8c845a72b6          | 0x09274    74 v2.1 8c8c845a72b6          | same
+  4 digxencodercontrol           | 0x0695c   641 v1.5 82830371af33          | 0x0ad06   641 v1.5 82830371af33          | same
+  6 cmd_function6                | 0x04f0e    75 v1.1 d0f8165b52dd          | 0x092be    75 v1.1 d0f8165b52dd          | same
+  9 cmd_function9                | 0x05410   202 v2.1 59fcf793f556          | 0x097c0   202 v2.1 59fcf793f556          | same
+ 11 setmemoryclock               | 0x054da    80 v1.1 03dc97fa33c3          | 0x0988a    80 v1.1 03dc97fa33c3          | same
+ 12 setpixelclock                | 0x0552a  1014 v1.7 8f1c05123a63          | 0x098da   963 v1.7 beac77a6f94a          | rev-same
+ 13 enabledisppowergating        | 0x059a2   235 v2.1 d84aab0e7613          | 0x09d20   235 v2.1 d84aab0e7613          | same
+ 14 cmd_function14               | 0x05a8e    14 v2.1 516c05fec8f1          | 0x09e0c    14 v2.1 516c05fec8f1          | same
+ 16 cmd_function16               | 0x06912    74 v1.3 9ce31610ad39          | 0x0acbc    74 v1.3 9ce31610ad39          | same
+ 18 cmd_function18               | 0x05a9c   238 v1.1 a81581ee4a0e          | 0x09e1a   238 v1.1 a81581ee4a0e          | same
+ 20 cmd_function20               | 0x05b8a   142 v1.2 ce43deeb995d          | 0x09f08   142 v1.2 ce43deeb995d          | same
+ 21 cmd_function21               | 0x04f5a  1031 v2.1 7145d592fbbd          | 0x0930a  1031 v2.1 7145d592fbbd          | same
+ 22 cmd_function22               | 0x05362    88 v2.1 ec4b8a7063b6          | 0x09712    88 v2.1 ec4b8a7063b6          | same
+ 23 cmd_function23               | 0x05920   129 v2.1 7f72fdadcf49          | 0x09c9e   129 v2.1 7f72fdadcf49          | same
+ 24 cmd_function24               | 0x053ba    50 v2.1 0ee968917ef5          | 0x0976a    50 v2.1 0ee968917ef5          | same
+ 26 cmd_function26               | 0x053ec    36 v1.1 10ff31f058a1          | 0x0979c    36 v1.1 10ff31f058a1          | same
+ 33 cmd_function33               | 0x05c18   120 v1.1 b23426741dab          | 0x09f96   120 v1.1 b23426741dab          | same
+ 34 blankcrtc                    | 0x05c90   116 v1.1 d9261aba132b          | 0x0a00e   116 v1.1 d9261aba132b          | same
+ 35 enablecrtc                   | 0x05d04    62 v1.1 4db5d26495af          | 0x0a082    62 v1.1 4db5d26495af          | same
+ 37 cmd_function37               | -                                        | 0x0a0c0    44 v2.1 3c2f5212f47d          | DIFF
+ 41 getsmuclockinfo              | 0x05d42   469 v3.1 10e585fd85a0          | 0x0a0ec   469 v3.1 10e585fd85a0          | same
+ 42 selectcrtc_source            | 0x05f18   198 v1.3 62e89c00db01          | 0x0a2c2   198 v1.3 62e89c00db01          | same
+ 43 cmd_function43               | 0x05fde   424 v1.4 043f288f300c          | 0x0a388   424 v1.4 043f288f300c          | same
+ 44 cmd_function44               | 0x06186    73 v1.1 277e0e9f71f1          | 0x0a530    73 v1.1 277e0e9f71f1          | same
+ 45 cmd_function45               | 0x061d0   149 v1.3 d1d279b3087a          | 0x0a57a   149 v1.3 d1d279b3087a          | same
+ 46 setdceclock                  | 0x07ed0   737 v2.1 d459df0bc8c8          | 0x0c272   737 v2.1 d459df0bc8c8          | same
+ 47 getmemoryclock               | 0x06266    27 v1.1 7516baee041c          | 0x0a610    27 v1.1 7516baee041c          | same
+ 49 setcrtc_usingdtdtiming       | 0x06282   339 v2.3 2c7df16f5cd7          | 0x0a62c   339 v2.3 2c7df16f5cd7          | same
+ 51 cmd_function51               | 0x07b54   457 v2.1 7d6656681493          | 0x0bef6   457 v2.1 7d6656681493          | same
+ 53 cmd_function53               | 0x07da2   302 v3.2 98c4046d15b4          | 0x0c144   302 v3.2 98c4046d15b4          | same
+ 54 processi2cchanneltransaction | 0x063d6   484 v1.1 b5a3342667a1          | 0x0a780   484 v1.1 b5a3342667a1          | same
+ 56 cmd_function56               | 0x065ba    70 v2.2 31dc9c77c930          | 0x0a964    70 v2.2 31dc9c77c930          | same
+ 57 cmd_function57               | 0x06600    10 v1.2 c4779cfde650          | 0x0a9aa    10 v1.2 c4779cfde650          | same
+ 58 cmd_function58               | 0x0660a    10 v1.1 ca59bf6c6473          | 0x0a9b4    10 v1.1 ca59bf6c6473          | same
+ 60 computegpuclockparam         | 0x06614   335 v1.8 23a23fcafb59          | 0x0a9be   335 v1.8 23a23fcafb59          | same
+ 61 cmd_function61               | 0x06764     7 v2.1 1fa09369e6b9          | 0x0ab0e     7 v2.1 1fa09369e6b9          | same
+ 62 cmd_function62               | 0x06bde    41 v1.1 9879485e80e3          | 0x0af88    41 v1.1 9879485e80e3          | same
+ 63 dynamicmemorysettings        | 0x0676c   339 v2.1 02a0a6b2e455          | 0x0ab16   339 v2.1 02a0a6b2e455          | same
+ 64 memorytraining               | 0x068c0    82 v1.2 b1c83f716cf9          | 0x0ac6a    82 v1.2 b1c83f716cf9          | same
+ 69 readefusevalue               | 0x07d1e   131 v3.1 8abc1606e097          | 0x0c0c0   131 v3.1 8abc1606e097          | same
+ 76 dig1transmittercontrol       | 0x06c08   255 v1.6 56798c571851          | 0x0afb2   255 v1.6 56798c571851          | same
+ 77 cmd_function77               | 0x06d08  2971 v2.2 300b98bb6c2b          | 0x0b0b2  2971 v2.2 300b98bb6c2b          | same
+ 78 processauxchanneltransaction | 0x078a4   596 v1.2 b216470f47bf          | 0x0bc4e   588 v1.2 cf73417a77ab          | rev-same
+ 79 cmd_function79               | 0x07af8    92 v1.2 fac4d950a423          | 0x0be9a    92 v1.2 fac4d950a423          | same

@@ -1,0 +1,1 @@
+timeout 1500 python3 -B /srv/dev/projects/hy41-flash/draft2/work/trips/trips.py /srv/dev-bulk/builds/hy41/draft2/trips/dump.txt /srv/dev-bulk/builds/hy41/draft2/eng12/mod /srv/dev-bulk/builds/hy41/draft2/trips/tl > /srv/dev/projects/hy41-flash/draft2/work/trips/trips1.log 2>&1; echo rc=$? >> /srv/dev/projects/hy41-flash/draft2/work/trips/trips1.log

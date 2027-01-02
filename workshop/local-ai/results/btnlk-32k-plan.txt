@@ -1,0 +1,5 @@
+# Bottleneck-table (d476e7) test 7 at 32K: MTP draft count with the whole KV in VRAM
+# (--max-context 32768, no --kv-resident), 32000-token prompt, 96 new tokens, 2 request pairs.
+t7-32k-spec4 | results/btnlk-configs/t7-spec4-32k.json | 32000 | -            | 0 | test 7 at 32K: MTP n=4 (the shipped default, control)
+t7-32k-spec3 | results/btnlk-configs/t7-spec3-32k.json | 32000 | t7-32k-spec4 | 0 | test 7 at 32K: MTP n=3
+t7-32k-spec2 | results/btnlk-configs/t7-spec2-32k.json | 32000 | t7-32k-spec4 | 0 | test 7 at 32K: MTP n=2

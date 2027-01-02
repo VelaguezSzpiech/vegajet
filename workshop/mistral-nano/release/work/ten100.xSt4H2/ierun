@@ -1,0 +1,3 @@
+set -eu
+gpuq explain --cards 0
+gpuq run --cards 0 --power-cap 175 --max-sec 110 --wait 30 --purpose nano-register --desc "Check Q8 small grouped projections on captured Nano layers in alternating baseline pairs." -- python3 -IB ies.py "$1.jsonl" screen >"$1.log" 2>&1

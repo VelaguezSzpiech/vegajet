@@ -1,0 +1,13 @@
+kind,text,tok_s,source,note
+Plain decode,"1,200 tokens",83.0,"comb2, 96 new steps","2026-12-25 21:24, all switches on"
+Plain decode,256K tokens,73.1,"comb2, 96 new steps",context filled with repeated rows; 63.1 before
+Plain decode,1M tokens,68.4,"comb2, 96 new steps",context filled with repeated rows; 54.4 before
+Plain decode,"12K tokens, prose (papers)",69.3,"prose_p12k, 191 tokens",3.4 experts per token from RAM
+Decode with drafts,"12K tokens, prose (papers)",86.4,"prose_p12k, 191 tokens",today's drafts
+Decode with drafts,"12K tokens, prose (papers)",87.7,"prose_p12k, 191 tokens","shorter word choice, not in the test version yet"
+Decode with drafts,"12K tokens, man pages",87.5,"long3_m12k, 191 tokens",plain 76.4
+"Prefill, normal math","1,200 tokens",656.8,"qual3, 4 rounds","shortcut on, last 384 tokens in full"
+"Prefill, normal math","4,032 tokens",800.8,"qual3, one pass",same
+"Prefill, normal math","17,920 tokens",880,"tile20a, 14 blocks","cards only, without cooling breaks and disk; exactness test not passed yet"
+"Prefill, precise 8-bit","1,200 tokens",927.6,"qual3, 4 rounds","off by default, quality not passed yet"
+"Prefill, precise 8-bit","4,032 tokens",1145.5,"qual3, one pass","off by default, quality not passed yet"

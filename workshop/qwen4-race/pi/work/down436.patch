@@ -1,0 +1,144 @@
+--- a/ops/kernels/q4/vj_q4_gemv.hip
++++ b/ops/kernels/q4/vj_q4_gemv.hip
+@@ -525,9 +525,16 @@
+     }
+ }
+ 
+-// The same product for up to 4 input rows per group, weights read once. Grid: (rows, ceil(M / 4)).
+-// Adds up in the order of vj_q4_gemv_m1_q8_4w, so one row and several rows give the same bits.
+-extern "C" __global__ __launch_bounds__(256) void vj_q4_gemv_m4_q8_4w(const GemvKA a) {
++template<uint32_t TM>
++__device__ __forceinline__ void hc_down_tile(const GemvKA& a);
++
++// Four waves per output. K8192 shares the activation across four outputs
++// (1024 threads), other widths keep one output per group (256 threads).
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_gemv_m4_q8_4w(const GemvKA a) {
++    if (a.cols == 8192u) {
++        hc_down_tile<4>(a);
++        return;
++    }
+     __shared__ float s_w[4][4];  // [input row][wave]
+     const uint32_t r = blockIdx.x;
+     const uint32_t m_base = blockIdx.y * 4u;
+@@ -582,15 +589,15 @@
+     }
+ }
+ 
+-// Full-width HC prefill: four groups of four waves per block share
+-// activations. Each thread keeps its two weight vectors across eight
+-// tokens. The K partition, FMA order, wave tree and final four adds are
+-// the same as m1_q8_4w. Grid (ceil(rows/4), ceil(M/8)), K=8192.
+-extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_down_tile8(const GemvKA a) {
++// Four groups of four waves share activation pairs in LDS. Each thread
++// keeps both weight vectors for TM tokens. Preserve the K partition, FMA
++// order, wave tree and final four adds of m1_q8_4w.
++template<uint32_t TM>
++__device__ __forceinline__ void hc_down_tile(const GemvKA& a) {
+     __shared__ uint4 q[2][512];
+-    __shared__ float d[2][256], partial[8][16];
++    __shared__ float d[2][256], partial[TM][16];
+     const uint32_t t = threadIdx.x, wave = Q4_UNIFORM(t >> 6), lane = t & 63u;
+-    const uint32_t row = blockIdx.x * 4u + (wave >> 2), first = blockIdx.y * 8u;
++    const uint32_t row = blockIdx.x * 4u + (wave >> 2), first = blockIdx.y * TM;
+     const uint32_t c = (wave & 3u) * 128u + lane;
+     const Srd sq = make_srd(VJ_GLOBAL_PTR(const void, a.wq), a.rows * 8192u);
+     const Srd sd = make_srd(VJ_GLOBAL_PTR(const void, a.wd), a.rows * 512u);
+@@ -601,15 +608,24 @@
+     const uint4 w1 = buf_ld<uint4, 3>(sq, c*16u+1024u, r*8192u);
+     const uint16_t s0 = buf_ld<uint16_t, 3>(sd, c & ~1u, r*512u);
+     const uint16_t s1 = buf_ld<uint16_t, 3>(sd, (c & ~1u)+64u, r*512u);
++    const uint32_t half = wave >> 3, col = t & 511u;
++    // At most one extra pair for a check: request it before the first
++    // staging barrier, but don't double the LDS footprint.
++    uint4 next{};
++    float next_d = 0.f;
++    if (TM == 4u && first + 2u + half < a.M) {
++        const uint32_t m = first + 2u + half;
++        next = buf_ld<uint4>(sx, col*16u, m*a.x_stride);
++        if (col < 256u) next_d = buf_ld<float>(ss, col*4u, m*(a.x_stride >> 3));
++    }
+     Q4_SCHED_BARRIER();
+ #pragma unroll 1
+-    for (uint32_t i = 0; i < 8u && first+i < a.M; i += 2u) {
++    for (uint32_t i = 0; i < TM && first+i < a.M; i += 2u) {
+         const uint32_t m = first + i;
+-        const uint32_t half = wave >> 3;
+         const uint32_t token = m + (m+half < a.M ? half : 0u);
+-        const uint32_t col = t & 511u;
+-        const uint4 x = buf_ld<uint4>(sx, col*16u, token*a.x_stride);
+-        if (col < 256u) d[half][col] = buf_ld<float>(ss, col*4u, token*(a.x_stride >> 3));
++        const bool prefetched = TM == 4u && i == 2u;
++        const uint4 x = prefetched ? next : buf_ld<uint4>(sx, col*16u, token*a.x_stride);
++        if (col < 256u) d[half][col] = prefetched ? next_d : buf_ld<float>(ss, col*4u, token*(a.x_stride >> 3));
+         q[half][col] = x;
+         __syncthreads();
+         float pair[2];
+@@ -623,7 +639,7 @@
+         __syncthreads();
+     }
+     const uint32_t u = t >> 2, j = (t & 3u) * 4u, out = blockIdx.x*4u + (t & 3u);
+-    if (u < 8u && first+u < a.M && out < a.rows) {
++    if (u < TM && first+u < a.M && out < a.rows) {
+         const float v = apply_epilogue(partial[u][j]+partial[u][j+1]+partial[u][j+2]+partial[u][j+3], a.flags);
+         float* dst = VJ_GLOBAL_PTR(float, a.y) + (first+u)*a.y_stride + out;
+         if (a.flags & kGemvAdd) *dst += v;
+@@ -631,6 +647,10 @@
+     }
+ }
+ 
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_down_tile8(const GemvKA a) {
++    hc_down_tile<8>(a);
++}
++
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_gemv_m1_q4(const GemvKA a) {
+     gemv_m1_q4_body(VJ_GLOBAL_PTR(const void, a.wq), VJ_GLOBAL_PTR(const void, a.wd),
+                     VJ_GLOBAL_PTR(const int8_t, a.xq), VJ_GLOBAL_PTR(const float, a.xd),
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -531,7 +531,9 @@
+             } else if (W.fmt == kWFmtQ8 && W.cols == 8192u && W.rows <= 512u && M >= 8u) {
+                 R.q.dispatch(R.k.hc_down_tile8, ka, barrier, (W.rows+3u)/4u, (M+7u)/8u, 1, 1024);
+             } else if (W.fmt == kWFmtQ8 && W.cols >= 4096u && W.rows <= 512u) {
+-                R.q.dispatch(R.k.gemv_m4_q8_4w, ka, barrier, W.rows, (M + 3u) / 4u, 1, 256);
++                const bool tile = W.cols == 8192u;
++                R.q.dispatch(R.k.gemv_m4_q8_4w, ka, barrier, tile ? (W.rows + 3u) / 4u : W.rows,
++                             (M + 3u) / 4u, 1, tile ? 1024 : 256);
+             } else if (use_m16) {
+                 R.q.dispatch(R.k.gemv_m16_q8, ka, barrier, gx, (M + 15u) / 16u, 1, 1024);
+             } else if (W.fmt == kWFmtQ8 && M > tile4().gemv) {
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -941,8 +941,8 @@
+ }
+ 
+ // Several input rows in one launch give the bits of one launch per row.
+-static void test_emu_mix_down_rows(uint32_t M) {
+-    const uint32_t R = 11u, C = kHcDim, nb = C / 32u;
++static void test_emu_mix_down_rows(uint32_t M, uint32_t C = kHcDim) {
++    const uint32_t R = 11u, nb = C / 32u;
+     auto x = synth_f32(size_t(M) * C, 8400, -1.0f, 1.0f), s = synth_f32(size_t(R) * nb, 8500, 0.001f, 0.01f), wf = synth_f32(size_t(R) * C, 8600, -127.0f, 127.0f);
+     std::vector<int8_t> wq(size_t(R) * C), xq(size_t(M) * C);
+     std::vector<uint16_t> wd(size_t(R) * nb);
+@@ -959,8 +959,11 @@
+         emu::launch(R, 1, 1, 256, [&] { vj_q4_gemv_m1_q8_4w(o); });
+     }
+     k.M = M; k.xq = addr(xq.data()); k.xd = addr(xd.data()); k.y = addr(many.data());
+-    emu::launch(R, (M + 3u) / 4u, 1, 256, [&] { vj_q4_gemv_m4_q8_4w(k); });
++    const bool tile = C == 8192u;
++    emu::launch(tile ? (R + 3u) / 4u : R, (M + 3u) / 4u, 1, tile ? 1024 : 256,
++                [&] { vj_q4_gemv_m4_q8_4w(k); });
+     if (std::memcmp(one.data(), many.data(), one.size() * 4u)) { std::printf("mix down: several rows differ from one row\n"); std::exit(1); }
++    if (!tile) return;
+     std::fill(many.begin(), many.end(), 0.f);
+     emu::launch((R+3)/4, (M+7)/8, 1, 1024, [&] { vj_q4_hc_down_tile8(k); });
+     assert(!std::memcmp(one.data(), many.data(), one.size()*sizeof(float)));
+@@ -1199,7 +1202,8 @@
+     test_q6k_verify_head();
+     test_emu_plan_masks();
+     test_emu_router_fused();
+-    for (uint32_t m : {7u, 16u, 17u, 32u}) test_emu_mix_down_rows(m);
++    test_emu_mix_down_rows(4u, 4096u);
++    for (uint32_t m : {2u, 3u, 4u, 7u, 16u, 17u, 32u}) test_emu_mix_down_rows(m);
+     test_emu_gemv_q8_q4();
+     test_emu_gemv_m4_exact();
+     test_emu_bf16_exact();

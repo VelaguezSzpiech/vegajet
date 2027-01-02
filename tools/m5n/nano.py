@@ -7,14 +7,16 @@
 
 Greedy decoding. Batch shapes can affect close decisions. The server listens on 127.0.0.1 only."""
 import array, functools, argparse, http.server, itertools, json, os, pathlib, signal, subprocess, sys, threading, urllib.request
-import time
+import re, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from m5n_tok import Tekken
 
-MODEL = "/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4"
-TOKENIZER = "/srv/dev-bulk/builds/m5n/engine/work/tekken.json"
+# Direct invocations default to the public checkout layout, like vegajet-run.
+WEIGHTS = pathlib.Path(os.environ.get("VEGAJET_HOME") or HERE.parents[1]) / "weights" / "mistral-nano"
+MODEL = os.environ.get("VEGAJET_NANO_MODEL") or str(WEIGHTS)
+TOKENIZER = os.environ.get("VEGAJET_NANO_TOKENIZER") or str(WEIGHTS / "tekken.json")
 
 
 def text_of(content):
@@ -87,6 +89,25 @@ def prefix_path(binary,model_path,lanes):
     return path
 
 
+def loaded_r5d(ready, overlay_requested):
+    arm = ready.get("nano_r5d")  # stdout READY from the native loader, not a filename/arg
+    if arm not in (None, "off"):
+        if not isinstance(arm, str) or not re.fullmatch(r"(?:0\.85|1\.0):(?:subspace|nearest):[a-f0-9]{64}", arm):
+            raise ValueError("Invalid native Nano R5d identity")
+    if overlay_requested != (arm is not None and arm != "off"):
+        raise ValueError("Requested Nano R5d state differs from the native loader; rebuild or select the correct engine")
+    return arm
+
+
+def check_r5d(q, arm):
+    if arm not in (None, "off") and "nano_r5d" not in q:
+        raise ValueError("This experimental server requires its exact nano_r5d identity")
+    if "nano_r5d" in q and (arm is None or q["nano_r5d"] != arm):
+        raise ValueError("Requested Nano R5d identity differs from the running server")
+    if arm not in (None, "off") and ("concise_scale" in q or q.get("nano_weights", "original") != "original"):
+        raise ValueError("R5d cannot be combined with Concise or alternative weights")
+
+
 class Engine:
     def __init__(self, a):
         cmd = [a.engine, "--gguf", a.model, "--devices", "0,1,2", "--shortlist", "262144", "--serve", "--spec", "mtp",
@@ -130,9 +151,20 @@ class Engine:
         try:
             for line in self.p.stdout:
                 if line.startswith("VJ_M5N_READY "):
+                    ready = json.loads(line.split(" ", 1)[1])
+                    self.r5d = loaded_r5d(ready, bool(os.environ.get("VJ_NANO_R5D_OVERLAY")))
+                    if self.r5d is not None:
+                        if ready.get("lanes") != a.lanes:
+                            raise ValueError("Native lane count differs from requested Nano qualification profile")
+                        if a.profile is not None and ready.get("native_profile") != a.profile:
+                            raise ValueError("Native precision build differs from the requested Nano profile")
                     self.wire = a.independent and json.loads(line.split(" ",1)[1]).get("wire_prefix",False)
                     self.tail_ok = bool(self.archive) and json.loads(line.split(" ",1)[1]).get("tail_ok",False)
                     self.room = json.loads(line.split(" ", 1)[1])["positions"]
+                    if getattr(a, "ctx", None) is not None:
+                        if a.ctx > self.room:
+                            raise SystemExit(f"requested context {a.ctx} exceeds engine capacity {self.room}")
+                        self.room = a.ctx
                     break
             else:
                 raise SystemExit("the engine ended before it was ready")
@@ -242,7 +274,9 @@ def serve(a):
                     return prefix + array.array("I",original(text[cut:]))
             return array.array("I", original(text))
         tok.encode = lambda text: list(cached(text)) if len(text) <= (1048576 if engine.room > 8192 else 32768) else original(text)
-    slots = threading.BoundedSemaphore(48)
+    # Standalone invocations keep their historical waiting room. The unified
+    # launcher requests a strict (possibly smaller) active admission ceiling.
+    slots = threading.BoundedSemaphore(a.max_concurrent_requests or 48)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -261,6 +295,10 @@ def serve(a):
             pass
 
         def send(self, code, body, kind="application/json"):
+            # Attach loaded-weight identity to the model listing just before serialization.
+            if code == 200 and self.path == "/v1/models" and engine.r5d is not None:
+                for item in body["data"]:
+                    item["nano_r5d"] = engine.r5d
             body = body if isinstance(body, bytes) else json.dumps(body).encode()
             self.send_response(code)
             self.send_header("Content-Type", kind)
@@ -275,7 +313,8 @@ def serve(a):
                 # The older eight-chat service advertises the same model and context.
                 # Let clients verify the running profile before sending any text.
                 model = {"id": "mistral-5-nano", "object": "model", "context_length": engine.room,
-                         "lanes": a.lanes, "independent": a.independent, "profile": a.profile}
+                         "lanes": a.lanes, "independent": a.independent, "profile": a.profile,
+                         "max_concurrent_requests": a.max_concurrent_requests or a.lanes}
                 return self.send(200, {"object": "list", "data": [model]})
             self.send(404, {"error": {"message": "unknown path"}})
 
@@ -298,6 +337,7 @@ def serve(a):
                 q = json.loads(self.rfile.read(n))
                 if self.path != "/v1/chat/completions":
                     return self.send(404, {"error": {"message": "unknown path"}})
+                check_r5d(q, engine.r5d)
                 if "nano_profile" in q and q["nano_profile"] != a.profile:
                     raise ValueError("the requested Nano profile differs from the running server")
                 ids = encode(tok, q["messages"], q.get("reasoning_effort") or ("low" if a.swarm else "high"))
@@ -316,6 +356,8 @@ def serve(a):
             out = r["ids"]
             msg = message(tok, out)
             base = {"id": f"nano-{r['id']}", "model": "mistral-5-nano", "created": 0}
+            if engine.r5d is not None:
+                base["nano_r5d"] = engine.r5d
             finish = "stop" if out[-1] == tok.eos else "length"
             usage = {"prompt_tokens": len(ids), "completion_tokens": len(out), "total_tokens": len(ids) + len(out),
                      "prompt_tokens_details": {"cached_tokens": r.get("cached_tokens", 0)}}
@@ -329,6 +371,8 @@ def serve(a):
                         "prefill_ms", "decode_ms", "drafted", "accepted", "sent_ns", "done_ns",
                         "lane", "lanes", "chunk", "k_hist", "steps_by_rows") if k in r}
                 }
+                if engine.r5d is not None:
+                    metrics["nano_r5d"] = engine.r5d
                 sys.stdout.write("NANO_METRICS " + json.dumps(metrics) + "\n")
                 sys.stdout.flush()
             if q.get("stream"):  # the whole answer in one piece, for clients that only stream
@@ -404,6 +448,8 @@ def main():
     v = sub.add_parser("serve")
     v.add_argument("--profile", choices=("q8", "turbo"), help="production launcher label for /v1/models")
     v.add_argument("--lanes", type=int, default=4, choices=range(1, 9))
+    v.add_argument("--max-concurrent-requests", type=int, help="admit at most this many requests; excess returns 503")
+    v.add_argument("--ctx", type=int, help="cap each chat at this many tokens (must fit the engine)")
     v.add_argument("--independent", action="store_true", help="ten private GPU contexts on the packed build")
     v.add_argument("--archive", help="NVMe shared prefix for the ten-lane build")
     v.add_argument("--depth",type=int,choices=(0,1,2,3),default=1)
@@ -423,12 +469,16 @@ def main():
     sub.add_parser("ask").add_argument("text")
     a = p.parse_args()
     if a.what == "serve":
+        if a.ctx is not None and a.ctx <= 0:
+            p.error("--ctx must be positive")
         if not a.depth and not a.independent:
             p.error("raw swarm comparison requires the independent build")
         if a.swarm:
             a.lanes = 10 if a.archive or a.independent else 8
         elif a.lanes > 4:
             p.error("use the swarm launcher for eight lanes")
+        if a.max_concurrent_requests is not None and not 1 <= a.max_concurrent_requests <= a.lanes:
+            p.error("--max-concurrent-requests must fit the number of physical lanes")
         return serve(a)
     if a.what == "ask":
         return show(post(a.port, [{"role": "user", "content": a.text}]))

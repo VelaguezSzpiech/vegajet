@@ -1,0 +1,142 @@
+diff --git a/ops/kernels/q4/q4_abi_xchg.hpp b/ops/kernels/q4/q4_abi_xchg.hpp
+index a8f2f782..d833658c 100644
+--- a/ops/kernels/q4/q4_abi_xchg.hpp
++++ b/ops/kernels/q4/q4_abi_xchg.hpp
+@@ -17,2 +17,12 @@ struct HostInputKA {
+ };
++// Batch the host's rollback publications. Only rejected sequences need
++// convolution copies, so their descriptors come first. One packet per rank.
++constexpr unsigned kBackSlots=32,kBackLayers=32;
++struct BackBatchKA {
++    uint64_t dst[kBackLayers+1], snap[kBackLayers+1]; // linear layers, then optional PLE
++    uint64_t pend;
++    uint32_t sid[kBackSlots], meta[kBackSlots]; // keep in low byte, next ring slot above
++    uint32_t count,cuts,layers,dim;
++};
++static_assert(sizeof(BackBatchKA)+72<=1024);
+ struct EarlyOutputKA {
+diff --git a/ops/kernels/q4/vj_q4_xchg.hip b/ops/kernels/q4/vj_q4_xchg.hip
+index efd07207..18ebdb42 100644
+--- a/ops/kernels/q4/vj_q4_xchg.hip
++++ b/ops/kernels/q4/vj_q4_xchg.hip
+@@ -84,2 +84,37 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4_host_inputs(const HostIn
+ 
++// Fold every rollback of a verification round into one dispatch. Pending
++// counts have one writer per SID. All copies read immutable snapshots;
++// neither they nor the count updates depend on any other group here.
++#if defined(Q4_EMU) || !defined(__HIP_DEVICE_COMPILE__)
++extern "C" __global__ __launch_bounds__(256) void vj_q4_back_batch(const BackBatchKA args) {
++    const auto* a=&args;
++#else
++extern "C" __global__ __launch_bounds__(256) void vj_q4_back_batch(const BackBatchKA) {
++    const auto* a=(const __attribute__((address_space(4))) BackBatchKA*)__builtin_amdgcn_kernarg_segment_ptr();
++#endif
++    const unsigned x=blockIdx.x,y=blockIdx.y,t=threadIdx.x;
++    if (!(x|y) && t<a->count) {
++        uint32_t* p=VJ_GLOBAL_PTR(uint32_t,a->pend)+a->sid[t];
++        const unsigned keep=a->meta[t]&255u;
++        *p=keep>1 ? (keep-1u)|((*p&256u)^256u) : 0u;
++    }
++    if (y>=a->cuts) return;
++    const unsigned groups=a->dim/256, end=groups*a->layers;
++    const bool ple=x>=end;
++    const unsigned layer=ple ? a->layers : x/groups;
++    const unsigned c=(ple ? x-end : x-layer*groups)*256+t;
++    const unsigned dim=ple ? kHcDim : a->dim;
++    const unsigned sid=a->sid[y], meta=a->meta[y];
++    const unsigned len=ple ? kPleConvHist : 3u;
++    const float* src=VJ_GLOBAL_PTR(const float,a->snap[layer])+(uint64_t(sid)*(len+kQ4MaxCheck)+(meta&255u))*dim+c;
++    float* dst=VJ_GLOBAL_PTR(float,a->dst[layer])+uint64_t(sid)*(ple ? len : 4u)*dim+c;
++    if (ple) {
++#pragma unroll
++        for (unsigned j=0;j<kPleConvHist;j++) dst[j*kHcDim]=src[j*kHcDim];
++    } else {
++#pragma unroll
++        for (unsigned j=0;j<3;j++) dst[(((meta>>8)+1+j)&3u)*dim]=src[j*dim];
++    }
++}
++
+ namespace xchg {
+diff --git a/tools/q4/q4_runtime.hpp b/tools/q4/q4_runtime.hpp
+index 790da11d..47548ed0 100644
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -38,3 +38,3 @@ struct KernelSet {
+     vjhsa::Kernel hc_lanes_batch, hc_full8, hc_down_quad4, draft_norm, norm_q8, hc_down_epi, hc_stripe1, hc_up_streams, hc_up_mix_q8, hc_up_mix_q4, hc_up_mix_m4_q8, hc_up_mix_m4_q4, hc_up_mix_m8_q8, hc_up_mix_m8_q4, hc_combine;
+-    vjhsa::Kernel host_inputs;
++    vjhsa::Kernel host_inputs, back_batch;
+     vjhsa::Kernel ple_gate, ple_conv, mtp_add_streams, lm_head_q8, lm_head_q4, lm_head_m4_q8, lm_head_m4_q4, lm_head_m8_q8, lm_head_m8_q4, argmax_final, allreduce;
+@@ -153,2 +153,3 @@ struct KernelSet {
+         rollback_conv = L("vj_q4_hc_ple", "vj_q4_rollback_conv");
++        if (BackBatch::provisioned()) back_batch = L("vj_q4_xchg", "vj_q4_back_batch");
+         ar_row = L("vj_q4_hc_ple", "vj_q4_ar_row");
+@@ -592,2 +593,4 @@ public:
+         shared_inputs.invalidate();
++        bool batched=BackBatch::eligible(chats,prepared);
++        if (batched) for (const auto& R:rs) batched &= BackBatch::fits(R);
+         std::vector<Rollback> cut;
+@@ -599,2 +602,3 @@ public:
+             }
++            if (batched) continue;
+             for (uint32_t r = 0; r < ranks; ++r) rs[r].d_pend_n[c.sid] = pend_after(rs[r].d_pend_n[c.sid], c.keep);
+@@ -602,2 +606,11 @@ public:
+         }
++        if (batched) {
++            for (auto& R:rs) {
++                auto a=BackBatch::pack(chats,R,cfg.has_ple);
++                R.q.dispatch(R.k.back_batch,a,true,BackBatch::groups(a),std::max(1u,a.cuts),1,256,0,true);
++                R.q.submit();
++            }
++            for (auto& R:rs) R.q.wait();
++            return;
++        }
+         if (cut.empty()) return;
+diff --git a/tools/q4/q4_xchg.hpp b/tools/q4/q4_xchg.hpp
+index 65c320ef..7e7b38f0 100644
+--- a/tools/q4/q4_xchg.hpp
++++ b/tools/q4/q4_xchg.hpp
+@@ -109,2 +109,44 @@ struct SharedInputs {
+ 
++// Rearrange only the private descriptors. Repeated slots must retain the
++// original serial host updates, so decline such a batch before changing it.
++struct BackBatch {
++    static bool provisioned() {
++        static const bool have=std::getenv("VJ_Q4_BACK_BATCH")!=nullptr;
++        return have;
++    }
++    template<class Chats> static bool eligible(const Chats& chats,bool prepared) {
++        if (prepared || !provisioned() || chats.size()<4 || chats.size()>kBackSlots) return false;
++        const char* e=std::getenv("VJ_Q4_BACK_BATCH");
++        if (!e || std::strcmp(e,"1")) return false;
++        for (size_t i=0;i<chats.size();i++) for(size_t j=0;j<i;j++)
++            if (chats[i].sid==chats[j].sid) return false;
++        return true;
++    }
++    template<class Rank> static bool fits(const Rank& r) {
++        const unsigned dim=(2*r.w.shard.lin_qk+r.w.shard.lin_v)*kLinHeadDim;
++        return !r.lin_cache.empty() && r.lin_cache.size()<=kBackLayers && dim && !(dim%256);
++    }
++    template<class Chats,class Rank> static BackBatchKA pack(const Chats& chats,const Rank& r,bool ple) {
++        BackBatchKA a{};
++        a.pend=uint64_t(r.d_pend_n);
++        a.count=unsigned(chats.size());
++        a.layers=unsigned(r.lin_cache.size());
++        a.dim=(2*r.w.shard.lin_qk+r.w.shard.lin_v)*kLinHeadDim;
++        for (unsigned i=0;i<a.layers;i++) {
++            a.dst[i]=r.lin_cache[i].conv; a.snap[i]=r.lin_cache[i].conv_snap;
++        }
++        if (ple) { a.dst[a.layers]=r.ple_conv_cache; a.snap[a.layers]=r.ple_conv_snap; }
++        unsigned tail=a.count;
++        for (const auto& c:chats) {
++            unsigned i=c.keep<c.len ? a.cuts++ : --tail;
++            a.sid[i]=c.sid;
++            a.meta[i]=c.keep|(((c.pos0+c.keep)&3u)<<8);
++        }
++        return a;
++    }
++    static unsigned groups(const BackBatchKA& a) {
++        return a.cuts ? std::max(1u,(a.layers*a.dim+(a.dst[a.layers]?kHcDim:0))/256u) : 1;
++    }
++};
++
+ // Fixed for the process. The untagged allocation has exactly one format,

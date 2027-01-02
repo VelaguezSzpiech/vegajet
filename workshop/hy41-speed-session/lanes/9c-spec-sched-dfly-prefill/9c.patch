@@ -1,0 +1,1242 @@
+diff --git a/core/hy41_draft_batch.hpp b/core/hy41_draft_batch.hpp
+index 90d06e1588af712c8f6f9894f5edfa28bb589026..2eeba28d321eca7f79649fc85516d76de0efe569 100644
+--- a/core/hy41_draft_batch.hpp
++++ b/core/hy41_draft_batch.hpp
+@@ -4,6 +4,8 @@
+ #pragma once
+ #include "core/hy41_draft_engine.hpp"
+ #include "ops/kernels/vj_hy41_draft_batch_abi.hpp"
++#include "ops/kernels/vj_hy41_draft_batch_list.hpp"
++#include <cstdlib>
+ #include <span>
+ 
+ namespace vegajet::hy41::draft {
+@@ -19,6 +21,25 @@ public:
+     static_assert(window <= 512 * 8 && extra % 256 == 0 && kDraftStatusBytes == 256);
+     static_assert(kMaxDrafts * 4 <= 256 && kPool == 4 && EngineDraft::kRing % kPool == 0);
+ 
++    static bool full_enabled(bool fused) {
++        const char* flag = std::getenv("HY41_WIDE_DFLY_FULL");
++        if (!flag || !std::strcmp(flag,"0")) return false;
++        if (std::strcmp(flag,"1")) throw std::invalid_argument("HY41_WIDE_DFLY_FULL must be 0 or 1");
++        if (!fused) throw std::invalid_argument("HY41_WIDE_DFLY_FULL requires HY41_WIDE_DFLY_FUSED=1");
++        return true;
++    }
++    struct GridOp { const char *solo, *grid; size_t bytes; uint32_t block; };
++#define HY41_GRID_SHAPE(name,T,threads) {"vj_hy41_draft_" #name, "vj_hy41_draft_batch_" #name, sizeof(T), threads},
++#define HY41_GRID_OP(name,T) HY41_GRID_SHAPE(name,T,256)
++    static constexpr GridOp grid_ops[] = {
++        HY41_BATCH_ALL(HY41_GRID_OP)
++        HY41_GRID_SHAPE(q8w8_1,RowsQ8sKA,512)
++        HY41_GRID_SHAPE(q8w16_1,RowsQ8sKA,1024)
++        HY41_GRID_SHAPE(q8w16_s,DraftGatedKA<RowsQ8sKA>,1024)
++    };
++#undef HY41_GRID_OP
++#undef HY41_GRID_SHAPE
++
+     // Called at model load, before prompt attachment. Slot zero borrows the
+     // solo buffers, including its idle stamp area for a small RoPE window.
+     template<class Get, class Upload>
+@@ -43,9 +64,9 @@ public:
+     // transient row, residue) combinations once, including address checks.
+     // A representative anchor at ring+residue selects the corresponding
+     // contiguous three-row window; no actual ring contents are read here.
+-    void open(const EngineDraft& e, uint32_t row_count, uint64_t result_base, bool fused = false) {
++    void open(const EngineDraft& e, uint32_t row_count, uint64_t result_base, bool fused = false, bool full = false) {
+         if (!width_ || !row_count || row_count > DraftCard::kAnchorRows || !e.ring() ||
+-            !e.sw.q8 || e.sw.rows != rows || !result_base || !plans_.empty() || (fused && !e.sw.hs))
++            !e.sw.q8 || e.sw.rows != rows || !result_base || !plans_.empty() || (fused && !e.sw.hs) || (full && !fused))
+             throw std::invalid_argument("draft batch shape");
+         row_count_ = row_count;
+         plans_.resize(width_ * row_count * kPool);
+@@ -72,6 +93,7 @@ public:
+             }
+         }
+         if (fused) compile_products(e);
++        if (full) compile_grids();
+     }
+ 
+     // All copies, launch packets and results are in the same queues. No
+@@ -119,7 +141,20 @@ public:
+             for (uint32_t c = 0; c < kCards; ++c) {
+                 after = tag;
+                 const auto* products = n>1 && !fused_.empty() ? fused_[n-2].l[c].data() : nullptr;
++                auto* grids = products && !grids_.empty() ? grids_[n-2].l[c].data() : nullptr;
+                 for (size_t j = from; j < to; ++j) {
++                    if (grids && grids[j].groups) {
++                        auto& grid = grids[j];
++                        const auto stride = grid.ka.size()/max_slots;
++                        for (uint32_t s=0; s<n; ++s) {
++                            auto* dst = grid.ka.data()+s*stride;
++                            std::memcpy(dst,plans[s]->l[c][j].ka.data(),stride);
++                            if (ops_[j]==Kind::embed)
++                                std::memcpy(dst+offsetof(DraftEmbedKA,tok),&wave[s].bonus,4);
++                        }
++                        emit(c, 0, grid, true);
++                        continue;
++                    }
+                     if (products && products[j].groups) {
+                         emit(c, 0, products[j], true); // consumes every slot of the previous group
+                         continue;
+@@ -158,11 +193,38 @@ private:
+     static constexpr uint32_t exchanges = 2 * kLayers + 2 * rows;
+     enum class Kind { local, embed, sum, pick, site };
+     std::vector<Kind> ops_;
+-    std::vector<LaunchPlan> plans_, fused_;
++    std::vector<LaunchPlan> plans_, fused_, grids_;
++    // Prove every possible row/residue choice has identical x geometry
++    // and ABI before allocating the fixed 4-slot packets. A group reads
++    // exactly its original checked args; no banked exchange is eligible.
++    void compile_grids() {
++        grids_.resize(width_-1);
++        for (uint32_t c=0;c<kCards;++c) {
++            for (auto& f:grids_) f.l[c].resize(ops_.size());
++            for (size_t j=0;j<ops_.size();++j) {
++                const auto& root=at(0,0,0).l[c][j];
++                for (const auto& op:grid_ops) if (root.kernel==op.solo) {
++                    if (collective(ops_[j]) || !root.groups || root.block!=op.block || max_slots*op.bytes>768)
++                        throw std::logic_error("draft grid shape");
++                    for (const auto& plan:plans_) {
++                        const auto& l=plan.l[c][j];
++                        if (l.kernel!=op.solo || l.groups!=root.groups || l.block!=root.block || l.ka.size()!=op.bytes)
++                            throw std::logic_error("draft grid plan mismatch");
++                    }
++                    for (auto& f:grids_) {
++                        auto& g=f.l[c][j];
++                        g.kernel=op.grid; g.block=root.block; g.groups=root.groups;
++                        g.ka.resize(max_slots*op.bytes);
++                    }
++                    break;
++                }
++            }
++        }
++    }
+     LaunchPlan& at(uint32_t s, uint32_t r, uint32_t i) { return plans_[(s * row_count_ + r) * kPool + i]; }
+     // Prove the compact ABI against every already address-checked solo plan.
+     // Only these products are invariant under (anchor row, pool residue).
+-    // Gated correction products and all exchanges stay in dispatch order.
++    // FULL handles correction products with a separate per-slot ABI.
+     void compile_products(const EngineDraft& e) {
+         fused_.resize(width_-1);
+         for (uint32_t c=0;c<kCards;++c) {
+diff --git a/core/hy41_synth_guard.hpp b/core/hy41_synth_guard.hpp
+index a7b744c8ad8b23470a3278d35689e25d42fffbcc..3c925f4b49837bcae4697428a5e66d420e2e939a 100644
+--- a/core/hy41_synth_guard.hpp
++++ b/core/hy41_synth_guard.hpp
+@@ -40,6 +40,19 @@ class SynthGuard {
+         need(it->second.inbox && p-it->first<it->second.bytes); return it->first;
+     }
+ public:
++    // Only the DraftBatch grid whitelist may use y>1. The underlying
++    // argument spans are checked by EngineDraft::step and compile_grids;
++    // ordinary dispatch() must not accept synthetic draft addresses.
++    template<class Launch, class Registry>
++    static uint32_t draft_height(const Launch& l, uint32_t slots, const Registry& ops) {
++        if (!l.kernel.starts_with("vj_hy41_draft_batch_")) return 1;
++        need(slots>=2 && slots<=4 && l.groups && l.block && l.groups<=UINT32_MAX/l.block);
++        for (const auto& op:ops) if (l.kernel==op.grid) {
++            need(l.block==op.block && l.ka.size()==4*op.bytes && l.ka.size()<=768);
++            return slots;
++        }
++        throw std::runtime_error("unknown draft batch grid");
++    }
+     SynthGuard()=default;
+     explicit SynthGuard(bool dense):dense_layout(dense) {}
+     void add(unsigned c,uint64_t va,uint64_t n,bool inbox=false) {
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index 169c9fde22166e5ac0bf42dfc0c37d73abedc10e..bb07e3c833f453b8edce002353444cf3e473e5d7 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -58,6 +58,33 @@ vj_hy41_draft_mm3lS4 tiled
+ vj_hy41_draft_hs_rows3 tiled
+ vj_hy41_draft_q8_batch stream
+ vj_hy41_draft_hs_batch stream
++# 2D private workspaces; explicit amdgpu_num_vgpr(40) on every entry.
++vj_hy41_draft_batch_q_r3 tiled
++vj_hy41_draft_batch_score_r3 tiled
++vj_hy41_draft_batch_softmax_r3 tiled
++vj_hy41_draft_batch_sum4_r3 tiled
++vj_hy41_draft_batch_value_r3 tiled
++vj_hy41_draft_batch_embed tiled
++vj_hy41_draft_batch_copy tiled
++vj_hy41_draft_batch_normv tiled
++vj_hy41_draft_batch_normSv tiled
++vj_hy41_draft_batch_normFv tiled
++vj_hy41_draft_batch_fuse tiled
++vj_hy41_draft_batch_silu tiled
++vj_hy41_draft_batch_conf tiled
++vj_hy41_draft_batch_q8w8_1 stream
++vj_hy41_draft_batch_q8w16_1 stream
++vj_hy41_draft_batch_q8w16_s stream
++vj_hy41_draft_batch_append tiled
++vj_hy41_draft_batch_hs_bound tiled
++vj_hy41_draft_batch_start tiled
++vj_hy41_draft_batch_qa_append tiled
++vj_hy41_draft_batch_bound_conf tiled
++vj_hy41_draft_batch_results tiled
++vj_hy41_draft_batch_bound_stop tiled
++vj_hy41_draft_batch_bound_wide tiled
++vj_hy41_draft_batch_hs_pick_s tiled
++vj_hy41_draft_batch_hs_pick tiled
+ vj_hy41_draft_hs_bound tiled
+ vj_hy41_draft_hs_pick tiled
+ vj_hy41_draft_site tiled 84
+diff --git a/ops/kernels/vj_hy41_draft_batch_abi.hpp b/ops/kernels/vj_hy41_draft_batch_abi.hpp
+index 151a0031f500a883e914e52896fca3fcacf38f2e..5c58e53aae538d7693c14a0f14a9c6407984f337 100644
+--- a/ops/kernels/vj_hy41_draft_batch_abi.hpp
++++ b/ops/kernels/vj_hy41_draft_batch_abi.hpp
+@@ -4,6 +4,11 @@
+ #include "core/hy41_draft_screen.hpp"
+ 
+ namespace vegajet::hy41 {
++// A 2D grid of independent solo launches: x is unchanged; y selects the
++// checked arguments of one workspace. Never derive cache, anchor or RoPE
++// pointers from a scratch delta. Unused rows are zero, never dispatched.
++template<class Op> struct DraftGridKA { Op slot[4]; };
++
+ // The checked solo product for workspace zero. All x/y buffers are in the
+ // same relative positions in private scratch; no weight or stride changes.
+ template<class Product> struct DraftPairKA {
+diff --git a/ops/kernels/vj_hy41_draft_batch_attn.hip b/ops/kernels/vj_hy41_draft_batch_attn.hip
+new file mode 100644
+index 0000000000000000000000000000000000000000..88bed70f4f05ca87bb61cbc3285da61b9874acd8
+--- /dev/null
++++ b/ops/kernels/vj_hy41_draft_batch_attn.hip
+@@ -0,0 +1,33 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#define HY41_BATCH_ATTN
++#include "ops/kernels/vj_hy41_draft_batch_grid.hiph"
++#include "ops/kernels/vj_hy41_draft_batch_list.hpp"
++// Keep 12 scores rather than 9 half4 keys live. The innermost dot for
++// each (m,k) still traverses dimensions l, l+64, ... in precisely that order.
++__device__ __forceinline__ void grid_score(const AttnDKA& a) {
++    const unsigned chunks=(a.n_pools+3)/4, h=blockIdx.x/chunks;
++    const unsigned e=blockIdx.x%chunks*4+threadIdx.x/64, l=threadIdx.x%64;
++    if (e>=a.n_pools || h>=a.nh || a.M!=3) return;
++    const unsigned pos=gp<const unsigned>(a.pools)[e]*4;
++    auto cache=reinterpret_cast<G<const half4>>(gp<const _Float16>(a.cache)+sparse_at(pos,0));
++    float s[3][4]={};
++#pragma nounroll
++    for (unsigned i=0;i<9;++i) {
++        const half4 key=cache[i*64+l];
++        UNROLL for (unsigned m=0;m<3;++m) {
++            const float x=latent(a)[(3*h+m)*576+i*64+l];
++            UNROLL for (unsigned k=0;k<4;++k) s[m][k]=fmaf(x,float(key[k]),s[m][k]);
++        }
++    }
++    UNROLL for (unsigned m=0;m<3;++m) {
++        UNROLL for (unsigned d=32;d;d/=2)
++            UNROLL for (unsigned k=0;k<4;++k) s[m][k]+=__shfl_xor(s[m][k],d);
++        if (!l) {
++            UNROLL for (unsigned k=0;k<4;++k)
++                gp<float>(a.scores)[((3*h+m)*a.n_pools+e)*4+k]=pos+k<=a.anchor+m?s[m][k]:-INFINITY;
++        }
++    }
++}
++#define vj_hy41_draft_score_r3 grid_score
++HY41_BATCH_ATTENTION(HY41_GRID)
++#undef vj_hy41_draft_score_r3
+diff --git a/ops/kernels/vj_hy41_draft_batch_duo.hip b/ops/kernels/vj_hy41_draft_batch_duo.hip
+new file mode 100644
+index 0000000000000000000000000000000000000000..a46519bddd5a8c5e3e605f60d222b1016d50f495
+--- /dev/null
++++ b/ops/kernels/vj_hy41_draft_batch_duo.hip
+@@ -0,0 +1,14 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#define HY41_BATCH_DUO
++#include "ops/kernels/vj_hy41_draft_batch_grid.hiph"
++#include "ops/kernels/vj_hy41_draft_batch_list.hpp"
++// The same helpers also serve arms without joined launches.
++__device__ __forceinline__ void vj_hy41_draft_append(AppendKA a) { append(a,blockIdx.x); }
++__device__ __forceinline__ void vj_hy41_draft_hs_bound(HsBoundKA a) { bound(a,blockIdx.x); }
++// Select the one result directly in kernarg, not via a private copy of c[].
++__device__ __forceinline__ void grid_results(const DraftResultsKA& a) {
++    if (blockIdx.x<3) copy(a.c[blockIdx.x],0);
++}
++#define vj_hy41_draft_results grid_results
++HY41_BATCH_JOINED(HY41_GRID)
++#undef vj_hy41_draft_results
+diff --git a/ops/kernels/vj_hy41_draft_batch_grid.hiph b/ops/kernels/vj_hy41_draft_batch_grid.hiph
+new file mode 100644
+index 0000000000000000000000000000000000000000..d4343398d52aa44ce425842a0ba94ef7e69564d9
+--- /dev/null
++++ b/ops/kernels/vj_hy41_draft_batch_grid.hiph
+@@ -0,0 +1,59 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Compile the original entry points as inline device functions in these
++// translation units ONLY. This keeps reduction trees, wave intrinsics, LDS
++// lifetimes and all x indexing identical without cloning the solo sources.
++#ifdef HY41_BATCH_PICK
++#include "ops/kernels/vj_hy41_rows_q8s.hiph"
++#else
++#include "ops/kernels/vj_hy41_draft_common.hiph"
++#endif
++#include "ops/kernels/vj_hy41_draft_batch_abi.hpp"
++#if defined(HY41_BATCH_OPS) || defined(HY41_BATCH_PICK)
++#include "core/hy41_draft.hpp"
++// Clang 19 does not give struct Best an AS1 copy constructor/operator=.
++// Keep scalar/vector loads in AS1 and use a flat pointer for Best only.
++template<class T> struct GridPointer { using type = G<T>; };
++template<> struct GridPointer<vegajet::hy41::draft::Best> { using type = vegajet::hy41::draft::Best*; };
++template<> struct GridPointer<const vegajet::hy41::draft::Best> { using type = const vegajet::hy41::draft::Best*; };
++template<class T> using GridG = typename GridPointer<T>::type;
++template<class T> __device__ __forceinline__ GridG<T> grid_gp(uint64_t p) { return reinterpret_cast<GridG<T>>(p); }
++#define G GridG
++#define gp grid_gp
++#endif
++#pragma push_macro("__global__")
++#pragma push_macro("__launch_bounds__")
++#undef __global__
++#undef __launch_bounds__
++#define __global__ __device__ __forceinline__
++#define __launch_bounds__(...)
++#if defined(HY41_BATCH_ATTN)
++#define HY41_DRAFT_SEPARATE_APPEND
++#include "ops/kernels/vj_hy41_draft_split.hip"
++#undef HY41_DRAFT_SEPARATE_APPEND
++#elif defined(HY41_BATCH_OPS)
++#include "ops/kernels/vj_hy41_draft_ops.hip"
++#include "ops/kernels/vj_hy41_draft_ex.hip"
++#elif defined(HY41_BATCH_DUO)
++#include "ops/kernels/vj_hy41_draft_duo.hip"
++#elif defined(HY41_BATCH_PICK)
++// The imported, unused q8w16_s is no longer a kernel in this TU.
++#define amdgpu_num_vgpr(n) always_inline
++#include "ops/kernels/vj_hy41_draft_skip.hip"
++#undef amdgpu_num_vgpr
++#endif
++#undef gp
++#undef G
++#pragma pop_macro("__launch_bounds__")
++#pragma pop_macro("__global__")
++using namespace vegajet::hy41;
++using namespace vegajet::hy41::draft;
++#ifdef HY41_EMU
++#define HY41_GRID_LIMIT
++#else
++#define HY41_GRID_LIMIT __attribute__((amdgpu_num_vgpr(40)))
++#endif
++#define HY41_GRID(name, T) \
++    extern "C" __global__ __launch_bounds__(256) HY41_GRID_LIMIT void \
++    vj_hy41_draft_batch_##name(const DraftGridKA<T> a) { \
++        vj_hy41_draft_##name(a.slot[blockIdx.y]); \
++    }
+diff --git a/ops/kernels/vj_hy41_draft_batch_lc.hip b/ops/kernels/vj_hy41_draft_batch_lc.hip
+new file mode 100644
+index 0000000000000000000000000000000000000000..8aff8b0b9470498c443b2ee16fcdcee55d3625ed
+--- /dev/null
++++ b/ops/kernels/vj_hy41_draft_batch_lc.hip
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// One-row correction products. Retain the solo wave split, FMA order,
++// per-group reduction and stop word, but stage one record rather than two
++// to keep the 1024-thread case free of private memory on gfx906.
++#include "ops/kernels/vj_hy41_rows_q8s.hiph"
++#include "ops/kernels/vj_hy41_draft_batch_abi.hpp"
++#include "core/hy41_draft_skip.hpp"
++using namespace vegajet::hy41;
++using namespace vegajet::hy41::draft;
++#ifdef HY41_EMU
++#define LC_BOUND(t)
++#else
++#define LC_BOUND(t) __launch_bounds__(t,1) __attribute__((amdgpu_num_vgpr(40)))
++#endif
++extern "C" __global__ LC_BOUND(512) void vj_hy41_draft_batch_q8w8_1(const DraftGridKA<RowsQ8sKA> g) {
++    rows_q8s<1,8,3072,false>(g.slot[blockIdx.y]);
++}
++extern "C" __global__ LC_BOUND(1024) void vj_hy41_draft_batch_q8w16_1(const DraftGridKA<RowsQ8sKA> g) {
++    rows_q8s<1,16,3072,false>(g.slot[blockIdx.y]);
++}
++extern "C" __global__ LC_BOUND(1024) void vj_hy41_draft_batch_q8w16_s(const DraftGridKA<DraftGatedKA<RowsQ8sKA>> g) {
++    const auto& a=g.slot[blockIdx.y];
++    if (*gp<const volatile uint32_t>(a.stop)>a.slot) rows_q8s<1,16,3072,false>(a.a);
++}
+diff --git a/ops/kernels/vj_hy41_draft_batch_list.hpp b/ops/kernels/vj_hy41_draft_batch_list.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..3c89b2fd551ce498a426352219551199b9fa494d
+--- /dev/null
++++ b/ops/kernels/vj_hy41_draft_batch_list.hpp
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#pragma once
++// Single source of truth for the device exports and host packet shapes.
++#define HY41_BATCH_ATTENTION(X) \
++    X(q_r3, AttnDKA) X(score_r3, AttnDKA) X(softmax_r3, AttnDKA) \
++    X(sum4_r3, AttnDKA) X(value_r3, AttnDKA)
++#define HY41_BATCH_LOCAL(X) \
++    X(embed, DraftEmbedKA) X(copy, DraftCopyKA) X(normv, NormKA) \
++    X(normSv, NormSKA) X(normFv, NormFKA) X(fuse, FuseKA) X(silu, SiluKA) X(conf, ConfKA)
++#define HY41_BATCH_JOINED(X) \
++    X(append, AppendKA) X(hs_bound, HsBoundKA) X(start, DraftStartKA) X(qa_append, DraftQaAppendKA) \
++    X(bound_conf, DraftBoundConfKA) X(results, DraftResultsKA)
++#define HY41_BATCH_SCREEN(X) \
++    X(bound_stop, DraftStopKA) X(bound_wide, DraftStopKA) X(hs_pick_s, DraftGatedKA<HsPickKA>) X(hs_pick, HsPickKA)
++#define HY41_BATCH_ALL(X) HY41_BATCH_ATTENTION(X) HY41_BATCH_LOCAL(X) HY41_BATCH_JOINED(X) HY41_BATCH_SCREEN(X)
+diff --git a/ops/kernels/vj_hy41_draft_batch_ops.hip b/ops/kernels/vj_hy41_draft_batch_ops.hip
+new file mode 100644
+index 0000000000000000000000000000000000000000..738689316fd0709b2593f36083bfa7002471e554
+--- /dev/null
++++ b/ops/kernels/vj_hy41_draft_batch_ops.hip
+@@ -0,0 +1,5 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#define HY41_BATCH_OPS
++#include "ops/kernels/vj_hy41_draft_batch_grid.hiph"
++#include "ops/kernels/vj_hy41_draft_batch_list.hpp"
++HY41_BATCH_LOCAL(HY41_GRID)
+diff --git a/ops/kernels/vj_hy41_draft_batch_pick.hip b/ops/kernels/vj_hy41_draft_batch_pick.hip
+new file mode 100644
+index 0000000000000000000000000000000000000000..b88ab19615703797e8a33c7946bfcce073a6f72c
+--- /dev/null
++++ b/ops/kernels/vj_hy41_draft_batch_pick.hip
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#define HY41_BATCH_PICK
++#include "ops/kernels/vj_hy41_draft_batch_grid.hiph"
++#include "ops/kernels/vj_hy41_draft_batch_list.hpp"
++
++// Same mask, tie rule, dot and xor tree as pick_rows. Only survivors read
++// the hidden vector. Stream one 128-column strip instead of keeping twelve
++// weight vectors live and reserving 12 KiB LDS for every (often empty) WG.
++__device__ __forceinline__ void grid_pick(const HsPickKA& a) {
++    __shared__ Best red[4];
++    const unsigned lane=threadIdx.x%64, wave=threadIdx.x/64, sub=lane/16, seg=lane%16;
++    const unsigned groups=(a.rows+kHsRowsPerGroup-1)/kHsRowsPerGroup;
++    float thr=-INFINITY;
++    for (unsigned i=lane;i<groups;i+=64) thr=fmaxf(thr,gp<const float>(a.thr)[i]);
++    thr=hs_max64(thr);
++    float value=-INFINITY;
++    unsigned id=~0u;
++    for (unsigned t=blockIdx.x*4+wave;t<a.rows/64;t+=kHsPickGroups*4) {
++        uint64_t mask=hs_mask(!(gp<const float>(a.hi)[t*64+lane]<thr));
++        while (mask) {
++            unsigned v=t*64, have=0;
++            UN for (unsigned i=0;i<4;++i) if (mask) {
++                if (sub==i) v+=unsigned(__builtin_ctzll(mask));
++                mask&=mask-1; ++have;
++            }
++            const auto w=gp<const uint32_t>(a.w)+uint64_t(v)*(kDim/2);
++            float s=0.f;
++#pragma nounroll
++            for (unsigned i=0;i<kDim/32;++i) {
++                const unsigned c=(i/4)*128+seg*8+(i%4)*2;
++                const uint32_t p=w[c/2];
++                const auto x=gp<const float>(a.x)+c;
++                s=fmaf(simd::flt(p<<16),x[0],s);
++                s=fmaf(simd::flt(p&0xffff0000u),x[1],s);
++            }
++            UN for (int d=1;d<16;d*=2) s+=__shfl_xor(s,d,64);
++            if (!seg && sub<have) {
++                const float y=s+gp<const float>(a.c)[v];
++                if (y>value || (y==value && v+a.first<id)) value=y,id=v+a.first;
++            }
++        }
++    }
++    UN for (int d=16;d<64;d*=2) {
++        const float y=__shfl_xor(value,d,64); const unsigned i=__shfl_xor(id,d,64);
++        if (y>value || (y==value && i<id)) value=y,id=i;
++    }
++    if (!lane) red[wave]={value,id};
++    __syncthreads();
++    if (threadIdx.x) return;
++    Best b=red[0];
++    UN for (unsigned i=1;i<4;++i)
++        if (red[i].value>b.value || (red[i].value==b.value && red[i].id<b.id)) b=red[i];
++    gp<Best>(a.part)[blockIdx.x].value=b.value;
++    gp<Best>(a.part)[blockIdx.x].id=b.id;
++}
++__device__ __forceinline__ void grid_pick_s(const DraftGatedKA<HsPickKA>& g) {
++    if (!idle(g.stop,g.slot)) grid_pick(g.a);
++}
++// Keep the wide arm's rotated visit order, including for equal bounds,
++// but consume one 16-lane correction at a time instead of prefetching four.
++__device__ __forceinline__ void grid_bound_wide(const DraftStopKA& k) {
++    const auto& a=k.a.b;
++    const unsigned block=blockIdx.x;
++    if (block>=(a.rows+kHsRowsPerGroup-1)/kHsRowsPerGroup) {
++        bound_stop<true>(k); // original confidence, stop and skipped-token updates
++        return;
++    }
++    if (k.slot && idle(k.stop,k.slot)) return;
++    __shared__ float red[4];
++    const unsigned lane=threadIdx.x%64, wave=threadIdx.x/64, grp=lane/16, seg=lane%16;
++    float n=0.f;
++    UN for (unsigned j=0;j<3;++j) {
++        float x[4];
++        __builtin_memcpy(x,gp<const float>(a.x)+(j*256+threadIdx.x)*4,16);
++        UN for (unsigned i=0;i<4;++i) n=fmaf(x[i],x[i],n);
++    }
++    UN for (int d=1;d<64;d*=2) n+=__shfl_xor(n,d,64);
++    if (!lane) red[wave]=n;
++    __syncthreads();
++    n=sqrtf(red[0]+red[1]+red[2]+red[3])*kHeadNormUp;
++    __syncthreads();
++    const unsigned base=block*kHsRowsPerGroup+wave*64;
++    const unsigned turn=q8s::uniform(block*4+wave)*4;
++    float best=-INFINITY;
++    if (base<a.rows) {
++        float l[8];
++        __builtin_memcpy(l,gp<const float>(a.low)+seg*8,32);
++#pragma nounroll
++        for (unsigned j=0;j<16;++j) {
++            const unsigned v=base+grp+((j+turn)&15)*4;
++            uint32_t q[4];
++            __builtin_memcpy(q,gp<const uint32_t>(a.out)+(uint64_t(v)*16+seg)*4,16);
++            float s=0.f;
++            UN for (unsigned i=0;i<4;++i) {
++                s=fmaf(simd::flt(q[i]<<16),l[2*i],s);
++                s=fmaf(simd::flt(q[i]&0xffff0000u),l[2*i+1],s);
++            }
++            UN for (int d=1;d<16;d*=2) s+=__shfl_xor(s,d,64);
++            if (!seg) {
++                const float b=gp<const float>(a.a)[v];
++                const float e=gp<const float>(a.q+uint64_t(v/64)*kHeadTile+kHeadRecs*kHeadRec+256)[v%64];
++                const float wide=n>=1.e-10f && n<=1.e10f ? n*e : INFINITY;
++                const float d=wide+(fabsf(b)+fabsf(s)+wide)*4.8e-7f, m=b+s;
++                gp<float>(a.c)[v]=s; gp<float>(a.hi)[v]=m+d;
++                best=fmaxf(best,m-d);
++            }
++        }
++    }
++    best=hs_max64(best);
++    if (!lane) red[wave]=best;
++    __syncthreads();
++    if (!threadIdx.x) gp<float>(a.thr)[block]=fmaxf(fmaxf(red[0],red[1]),fmaxf(red[2],red[3]));
++}
++#define vj_hy41_draft_bound_wide grid_bound_wide
++#define vj_hy41_draft_hs_pick grid_pick
++#define vj_hy41_draft_hs_pick_s grid_pick_s
++HY41_BATCH_SCREEN(HY41_GRID)
++#undef vj_hy41_draft_bound_wide
++#undef vj_hy41_draft_hs_pick_s
++#undef vj_hy41_draft_hs_pick
+diff --git a/tests/test_hy41_draft_batch.cpp b/tests/test_hy41_draft_batch.cpp
+index e569e20ba6b6cbb59275eca83987a022fdb674bc..b0806c6a06ff743bbf61b4dbd41d33b3f90ea8c6 100644
+--- a/tests/test_hy41_draft_batch.cpp
++++ b/tests/test_hy41_draft_batch.cpp
+@@ -3,6 +3,7 @@
+ // every kernel and byte submitted by DraftBatch, including result copies.
+ // Synthetic VAs and result payloads; not a claim about device arithmetic.
+ #include "core/hy41_draft_batch.hpp"
++#include "core/hy41_synth_guard.hpp"
+ #include "tools/hy41/slots/serve/wide_spec.hpp"
+ #include <cassert>
+ #include <chrono>
+@@ -15,6 +16,13 @@ using Batch=d::DraftBatch;
+ using Clock=std::chrono::steady_clock;
+ 
+ #ifdef HY41_EMU
++#ifdef HY41_EMU_GRID_HEAD
++// Also link vj_hy41_draft_batch_{duo,pick}.hip compiled as C++ with HY41_EMU.
++#include "tests/hy41_emu.hpp"
++extern "C" void vj_hy41_draft_batch_bound_conf(DraftGridKA<d::DraftBoundConfKA>);
++extern "C" void vj_hy41_draft_batch_hs_pick(DraftGridKA<HsPickKA>);
++extern "C" void vj_hy41_draft_batch_results(DraftGridKA<d::DraftResultsKA>);
++#endif
+ // Link tests/hy41_draft_{q8,skip,site}_emu.cpp. Feed a nonzero synthetic
+ // hidden state to one real 64-token screen tile, joined bound/confidence,
+ // exact BF16 pick and results kernels. Keep the plan's full scratch strides.
+@@ -138,8 +146,8 @@ struct Fixture {
+     struct Buffer { uint64_t va, size; };
+     std::map<std::string,Buffer> buf[4][3];
+     static constexpr uint32_t ctx=far::kRegionTiles*kPool;
+-    bool fused;
+-    Fixture(unsigned arm, bool enable=false):fused(enable) {
++    bool fused, full;
++    Fixture(unsigned arm, bool enable=false):fused(enable),full(Batch::full_enabled(enable)) {
+         std::array<StepBuffers,kCards> b{};
+         std::array<uint64_t,kCards> head{}, box{};
+         for (unsigned c=0;c<3;++c) {
+@@ -173,7 +181,7 @@ struct Fixture {
+             return va==buf[lane[c]][c].at("batch emb_init").va && !off && p==start.data() && n==Batch::embeddings;
+         },start.data());
+         for (auto n:bytes) assert(n==Batch::bytes(4));
+-        batch.open(e,12,uint64_t(out),fused);
++        batch.open(e,12,uint64_t(out),fused,full);
+     }
+     // Independently bind serial kernels to the same private workspaces.
+     // The true-position reference still addresses the ordinary solo ring.
+@@ -253,12 +261,31 @@ struct Fixture {
+             } else assert(!a.src && a.dst==e.c[c].region[wave[s].row][op-1]+kTopPools*far::kTileBytes &&
+                           a.words*4==far::kRoomPools*far::kTileBytes);
+         };
+-        unsigned merged[3]{};
++        unsigned merged[3]{},grids[3]{};
+         auto emit=[&](unsigned c,unsigned s,const d::DraftLaunch& l,bool barrier) {
+             const unsigned i=issued[c]++, j=i/n;
+             assert(copies[c]==n*6 && i%n==s && !waits);
+             auto& plan=refs[s][0].l[c]; assert(j<plan.size());
+             const auto& name=l.kernel;
++            if (name.starts_with("vj_hy41_draft_batch_")) {
++                assert(full && n>1 && !s && barrier && l.block==plan[j].block && l.groups==plan[j].groups);
++                assert(SynthGuard::draft_height(l,n,Batch::grid_ops)==n);
++                const auto bytes=plan[j].ka.size();
++                assert(l.ka.size()==4*bytes && name=="vj_hy41_draft_batch_"+plan[j].kernel.substr(std::strlen("vj_hy41_draft_")));
++                for (unsigned t=0;t<n;++t) {
++                    const auto& one=refs[t][0].l[c][j];
++                    const auto* row=l.ka.data()+t*bytes;
++                    assert(one.groups==l.groups && one.ka.size()==bytes && !std::memcmp(row,one.ka.data(),bytes));
++                    if (j>=plan.size()-(e.sw.duo?1:3)) {
++                        for (size_t p=0;p<bytes;p+=sizeof(d::DraftCopyKA)) {
++                            d::DraftCopyKA op; std::memcpy(&op,row+p,sizeof op);
++                            for (unsigned b=0;b<op.words;++b) std::memcpy((void*)(op.dst+4*b),&memory.at(op.src+4*b),4);
++                        }
++                    }
++                }
++                for (size_t p=bytes*n;p<l.ka.size();++p) assert(!l.ka[p]);
++                issued[c]+=n-1; ++grids[c]; return;
++            }
+             if (name=="vj_hy41_draft_q8_batch" || name=="vj_hy41_draft_hs_batch") {
+                 assert(fused && n>1 && !s && barrier && l.block==512 && l.groups==plan[j].groups*((n+1)/2));
+                 auto expand=[&](auto a) {
+@@ -281,6 +308,7 @@ struct Fixture {
+             const bool site=name=="vj_hy41_draft_site", pick=name.starts_with("vj_hy41_draft_pick");
+             const bool coll=site || pick || name.starts_with("vj_hy41_draft_ar");
+             assert(barrier==(!s || coll));
++            if (full && n>1) assert(coll); // every local stage in these three arms is batched
+             auto expected=plan[j];
+             if (coll) {
+                 const size_t off=site ? offsetof(d::DraftSiteKA,tag) : pick ? offsetof(d::DraftPickKA,tag) : offsetof(d::DraftSumKA,tag);
+@@ -302,6 +330,14 @@ struct Fixture {
+         batch.run(e,wave,uint64_t(staging),staging,out,copy,emit,[](unsigned){},[&](unsigned c){
+             assert(!waits && submits++==c && issued[c]==n*refs[0][0].l[c].size() && tags[c]==n*16);
+             assert(merged[c]==(fused && n>1 ? 26u : 0u));
++            if (full && n>1) {
++                assert(grids[c]+merged[c]+16==refs[0][0].l[c].size());
++                if (!c && wave[0].pos==4095) {
++                    const auto count=refs[0][0].l[c].size();
++                    printf("N=%u site=%d duo=%d packets/card: fused=%zu full=%zu (%u additional grids)\n",
++                        n,e.sw.site,e.sw.duo,n*count-(n-1)*merged[c],n*count-(n-1)*(merged[c]+grids[c]),grids[c]);
++                }
++            } else assert(!grids[c]);
+         },[&](unsigned c){
+             assert(submits==3 && waits++==c);
+             if (fault && c==2) out[2*64+(fault==1 ? 32 : fault==2 ? 0 : 16)]^=1;
+@@ -326,6 +362,55 @@ struct Fixture {
+         batch.run(e,wave,uint64_t(staging),staging,out,[](unsigned,const CopyKA&){},
+             [&](unsigned c,unsigned s,const d::DraftLaunch& l,bool){
+                 if (c) return;
++                if (l.kernel.starts_with("vj_hy41_draft_batch_")) {
++                    const unsigned n=wave.size();
++#ifdef HY41_EMU_GRID_HEAD
++                    // Rebind the actual emitted 2D packets to the same one-tile
++                    // fixture as solo. Only the cross-rank vote is simulated.
++                    if (l.kernel=="vj_hy41_draft_batch_bound_conf") {
++                        DraftGridKA<d::DraftBoundConfKA> g; std::memcpy(&g,l.ka.data(),sizeof g);
++                        for (unsigned t=0;t<n;++t) {
++                            auto& st=state[t]; auto& b=g.slot[t].b; auto& conf=g.slot[t].c;
++                            b.rows=64; b.q=uint64_t(head.packed.data()); b.out=uint64_t(head.corr.data());
++                            b.a=st.local(b.a); b.low=st.local(b.low); b.x=st.local(b.x);
++                            b.c=st.local(b.c); b.hi=st.local(b.hi); b.thr=st.local(b.thr);
++                            conf.w=uint64_t(head.weight); conf.b=uint64_t(&head.bias);
++                            conf.h=st.local(conf.h); conf.low=st.local(conf.low); conf.c=st.local(conf.c);
++                        }
++                        emu::launch(2,n,1,256,[&]{vj_hy41_draft_batch_bound_conf(g);});
++                    } else if (l.kernel=="vj_hy41_draft_batch_hs_pick") {
++                        DraftGridKA<HsPickKA> g; std::memcpy(&g,l.ka.data(),sizeof g);
++                        for (unsigned t=0;t<n;++t) {
++                            auto& st=state[t]; auto& a=g.slot[t];
++                            a.rows=64; a.w=uint64_t(head.w.data()); a.x=st.local(a.x); a.c=st.local(a.c);
++                            a.hi=st.local(a.hi); a.thr=st.local(a.thr); a.part=st.local(a.part);
++                        }
++                        emu::launch(1,n,1,256,[&]{vj_hy41_draft_batch_hs_pick(g);});
++                        for (unsigned t=0;t<n;++t) {
++                            auto& st=state[t]; d::Best best;
++                            std::memcpy(&best,(void*)g.slot[t].part,sizeof best);
++                            assert(st.step<3 && best.id==(wave[t].bonus+st.step)%64);
++                            st.picked[st.step++]=best.id;
++                        }
++                    } else if (l.kernel=="vj_hy41_draft_batch_results") {
++                        DraftGridKA<d::DraftResultsKA> g; std::memcpy(&g,l.ka.data(),sizeof g);
++                        for (unsigned t=0;t<n;++t) {
++                            auto& st=state[t]; auto& a=g.slot[t]; assert(st.step==3);
++                            a.c[0].src=uint64_t(st.picked); a.c[1].src=st.local(a.c[1].src); a.c[2].src=uint64_t(&st.status);
++                        }
++                        emu::launch(3,n,1,256,[&]{vj_hy41_draft_batch_results(g);});
++                    }
++#else
++                    // Legacy three-TU harness: differential on expanded packets.
++                    auto op=l; op.kernel="vj_hy41_draft_"+l.kernel.substr(std::strlen("vj_hy41_draft_batch_"));
++                    const auto bytes=l.ka.size()/4; op.ka.resize(bytes);
++                    for (unsigned t=0;t<n;++t) {
++                        std::memcpy(op.ka.data(),l.ka.data()+t*bytes,bytes);
++                        head.run(state[t],wave[t],op,out+Batch::result_at(t,0));
++                    }
++#endif
++                    return;
++                }
+                 if (l.kernel!="vj_hy41_draft_hs_batch") return head.run(state[s],wave[s],l,out+Batch::result_at(s,0));
+                 DraftHsBatchKA a; std::memcpy(&a,l.ka.data(),sizeof a);
+                 for (unsigned t=0;t<a.slots;++t) {
+@@ -386,8 +471,15 @@ int main(int argc,char**) {
+ #ifdef HY41_EMU
+     numerical_products();
+ #endif
+-    for (bool fused:{false,true}) for (unsigned arm=0;arm<3;++arm) {
+-        Fixture f(arm,fused);
++    unsetenv("HY41_WIDE_DFLY_FULL");
++    assert(!Batch::full_enabled(true));
++    for (auto s:{"","2","01","1"}) {
++        setenv("HY41_WIDE_DFLY_FULL",s,1);
++        try { Batch::full_enabled(*s!='1'); std::abort(); } catch (const std::invalid_argument&) {}
++    }
++    for (unsigned mode=0;mode<3;++mode) for (unsigned arm=0;arm<3;++arm) {
++        setenv("HY41_WIDE_DFLY_FULL",mode==2?"1":"0",1);
++        Fixture f(arm,mode!=0);
+         f.invalid();
+         std::array<Request,4> req{};
+         for (unsigned n=1;n<=4;++n) {
+diff --git a/tests/test_hy41_draft_batch_grid.cpp b/tests/test_hy41_draft_batch_grid.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..1279c481447cba4bad685ecd9320b25a8197e788
+--- /dev/null
++++ b/tests/test_hy41_draft_batch_grid.cpp
+@@ -0,0 +1,150 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Build five times with -DHY41_GRID_TEST=1..5 (one HIP TU per binary,
++// as on device). -DHY41_EMU -O2 -fno-inline keeps the fiber trampoline
++// free of inlined stack objects across its non-returning stack switch.
++#include <cassert>
++#include <cstdio>
++#include <memory>
++#include "core/hy41_draft_check.hpp"
++#if HY41_GRID_TEST == 1
++#include "ops/kernels/vj_hy41_draft_batch_attn.hip"
++#elif HY41_GRID_TEST == 2
++#include "ops/kernels/vj_hy41_draft_batch_ops.hip"
++#elif HY41_GRID_TEST == 3
++#include "ops/kernels/vj_hy41_draft_batch_duo.hip"
++#elif HY41_GRID_TEST == 4
++#include "ops/kernels/vj_hy41_draft_batch_pick.hip"
++#elif HY41_GRID_TEST == 5
++#include "ops/kernels/vj_hy41_draft_batch_lc.hip"
++#include "ops/kernels/vj_hy41_draft_q8.hip"
++#else
++#error Select HY41_GRID_TEST=1..5
++#endif
++namespace d=vegajet::hy41::draft;
++struct alignas(64) State {
++    float x[3*kDim], y[3*kDim], z[3*kDim], u[6*kDim], w[kDim+d::kLcRank], low[d::kLcRank];
++    float rope[3*kRot], scores[3*(kKvRow+4*8)], sink, bias, confidence[3];
++    unsigned pools[8], stop, picked[4], line[12];
++    alignas(16) _Float16 cache[8*4*kKvRow];
++    uint16_t weight[512*256], correction[256*d::kLcRank];
++    unsigned head[4*kHeadTile/4];
++    float hi[256], corr[256], thr;
++#if HY41_GRID_TEST == 5
++    alignas(64) uint32_t lc[96*kQ8sRec/4];
++#endif
++    d::Best best;
++};
++using Arena=std::array<State,4>;
++static auto arena=std::make_unique<Arena>();
++static auto initial=std::make_unique<Arena>();
++static auto serial=std::make_unique<Arena>();
++static unsigned count=0;
++template<class Op, class Make, class Solo, class Grid>
++void check(unsigned gx, Make make, Solo solo, Grid grid, const char* name, unsigned block=256) {
++    DraftGridKA<Op> args{};
++    for (unsigned s=0;s<4;++s) args.slot[s]=make((*arena)[s],s);
++    *initial=*arena;
++    for (unsigned n=2;n<=4;++n) {
++        *arena=*initial;
++        for (unsigned s=0;s<n;++s) emu::launch(gx,1,1,block,[&]{solo(args.slot[s]);});
++        *serial=*arena;
++        *arena=*initial;
++        emu::launch(gx,n,1,block,[&]{grid(args);});
++        // Includes unlaunched slots, masks, padding, signed zeros and bits of FP16.
++        if (std::memcmp(serial.get(),arena.get(),sizeof(Arena))) {
++            std::fprintf(stderr,"mismatch %s N=%u\n",name,n); std::abort();
++        }
++        ++count;
++    }
++}
++#define TEST(name,T,gx,...) check<T>(gx,[](State& a,unsigned s){return T{__VA_ARGS__};},vj_hy41_draft_##name,vj_hy41_draft_batch_##name,#name)
++#define P(field) uint64_t(&a.field)
++int main() {
++    unsigned seed=91;
++    auto sample=[&] {seed=1664525u*seed+1013904223u; return (int(seed>>8)-8388608)*1.234567e-7f;};
++    for (unsigned s=0;s<4;++s) {
++        auto& a=(*arena)[s];
++        auto fill=[&](auto& buf){for(auto& x:buf) x=sample();};
++        fill(a.x); fill(a.y); fill(a.z); fill(a.u); fill(a.low); fill(a.w); fill(a.rope);
++        for (auto& v:a.cache) v=_Float16(sample());
++        for (auto& v:a.weight) v=uint16_t(std::bit_cast<uint32_t>(sample())>>16);
++        for (auto& v:a.correction) v=uint16_t(std::bit_cast<uint32_t>(sample())>>16);
++        for (unsigned j=0;j<8;++j) a.pools[j]=j;
++        a.sink=sample(); a.bias=sample(); a.stop=s==2?1:3; a.picked[0]=s+1;
++        for (unsigned i=0;i<64;++i) {
++            for (unsigned t=0;t<4;++t) a.head[t*kHeadTile/4+kHeadRecs*kHeadRec/4+64+i]=std::bit_cast<unsigned>(0.01f);
++            a.hi[i]=i%7==s?1.f:-1.f;
++        }
++    }
++#if HY41_GRID_TEST == 1
++    // Run successive attention stages on the results of the previous grid.
++    // Distinct pool lengths, last-position masks and rotary rows per slot.
++#define ATTN P(cache),P(pools),P(x),P(weight),P(weight),P(sink),P(rope),P(y),P(scores),P(z),16+4*s,3,1,5+s
++    TEST(q_r3,AttnDKA,32,ATTN);
++    TEST(score_r3,AttnDKA,2,ATTN);
++    for (unsigned s=0;s<4;++s) {
++        const auto& a=(*arena)[s];
++        assert(std::isfinite(a.scores[16+4*s]) && std::isinf(a.scores[17+4*s]));
++    }
++    TEST(softmax_r3,AttnDKA,3,ATTN);
++    TEST(sum4_r3,AttnDKA,32,ATTN);
++    TEST(value_r3,AttnDKA,16,ATTN);
++#elif HY41_GRID_TEST == 2
++    TEST(embed,DraftEmbedKA,12,P(x),P(picked),P(weight),s,0,0,0);
++    TEST(embed,DraftEmbedKA,12,P(x),P(picked),P(weight),0,1,0,0);
++    TEST(copy,DraftCopyKA,12,P(y),P(x),kDim,0);
++    TEST(fuse,FuseKA,36,P(y),P(z),P(w),P(x),P(x[kDim]),3,0);
++    TEST(normv,NormKA,3,P(y),P(z),P(w),P(x),P(u),kDim,3);
++    TEST(normSv,NormSKA,3,P(y),P(w),P(u),kDim,3,2*kDim,0);
++    TEST(normFv,NormFKA,3,P(y),P(z),P(w),P(u),P(x),3,kDim,0,0);
++    TEST(silu,SiluKA,36,P(y),P(z),P(x),3*kDim,0);
++    TEST(conf,ConfKA,1,P(w),P(bias),P(x),P(low),P(confidence));
++#elif HY41_GRID_TEST == 3
++    TEST(append,AppendKA,3,P(cache),P(x),P(w),P(rope),s,3);
++    TEST(hs_bound,HsBoundKA,1,P(head),P(z),P(correction),P(low),P(x),P(corr),P(hi),P(thr),256,0);
++    TEST(start,DraftStartKA,15,{P(u),P(x),kDim,0},{{P(y),0,P(w),P(z),0,kDim,1},
++        {P(y[kDim]),0,P(w),P(z[kDim]),0,kDim,1},{P(y[2*kDim]),0,P(w),P(z[2*kDim]),0,kDim,1}});
++    TEST(qa_append,DraftQaAppendKA,6,{P(y),0,P(w),P(y),0,kQRank,3},{P(cache),P(x),P(w),P(rope),8+s,3});
++    TEST(bound_conf,DraftBoundConfKA,2,{P(head),P(z),P(correction),P(low),P(x),P(corr),P(hi),P(thr),64,0},
++         {P(w),P(bias),P(x),P(low),P(confidence)});
++    TEST(results,DraftResultsKA,3,{{P(line),P(picked),3,0},{P(line[4]),P(confidence),3,0},{P(line[8]),P(stop),1,0}});
++#elif HY41_GRID_TEST == 4
++#define PICK P(weight),P(x),P(corr),P(hi),P(thr),P(best),64,1000*s
++    check<HsPickKA>(1,[](State& a,unsigned s){return HsPickKA{PICK};},
++        [](HsPickKA a){pick_rows(a,blockIdx.x);},vj_hy41_draft_batch_hs_pick,"hs_pick");
++    for (unsigned s=0;s<4;++s) {
++        auto& a=(*arena)[s];
++        assert(a.best.id/1000==s && a.best.id%1000%7==s);
++        a.best={0,42};
++        std::fill_n(a.hi,64,s?1.f:-1.f);
++        if (s==3) std::fill_n(a.weight,64*kDim,0); // tie -> first ID
++    }
++    TEST(hs_pick_s,DraftGatedKA<HsPickKA>,1,{PICK},P(stop),1,0);
++    assert((*arena)[0].best.id==~0u && (*arena)[2].best.id==42 && (*arena)[3].best.id==3000);
++    TEST(bound_stop,DraftStopKA,2,{{P(head),P(z),P(correction),P(low),P(x),P(corr),P(hi),P(thr),64,0},
++        {P(w),P(bias),P(x),P(low),P(confidence)}},P(stop),P(picked),0.f,0);
++    TEST(bound_wide,DraftStopKA,2,{{P(head),P(z),P(correction),P(low),P(x),P(corr),P(hi),P(thr),256,0},
++        {P(w),P(bias),P(x),P(low),P(confidence)}},P(stop),P(picked),0.f,0);
++#elif HY41_GRID_TEST == 5
++    for (auto& a:*arena) for (unsigned i=0;i<96*kQ8sRec/4;++i) {
++        seed=1664525u*seed+1013904223u;
++        a.lc[i]=i%(kQ8sRec/4)<64 ? 0x28002000u+(seed&0x07ff0fffu) : seed;
++    }
++    auto op=[](State& a,unsigned threads) {
++        RowsQ8sKA p{};
++        p.pad=1; p.recs=threads==1024?96:16; p.q=p.recs/(threads/64); p.nseg=1; p.x_step=kDim;
++        p.x=P(u); p.y[0]=P(y); p.w[0]=P(lc); p.y_step[0]=64; p.wg_end[0]=1;
++        p.wg_end[1]=p.wg_end[2]=p.wg_end[3]=~0u;
++        return p;
++    };
++    check<RowsQ8sKA>(1,[&](State& a,unsigned){return op(a,512);},vj_hy41_draft_q8w8_1,vj_hy41_draft_batch_q8w8_1,"lc8",512);
++    check<RowsQ8sKA>(1,[&](State& a,unsigned){return op(a,1024);},vj_hy41_draft_q8w16_1,vj_hy41_draft_batch_q8w16_1,"lc16",1024);
++    for (auto& a:*arena) std::fill_n(a.y,64,1000.f);
++    using Gated=d::DraftGatedKA<RowsQ8sKA>;
++    check<Gated>(1,[&](State& a,unsigned){return Gated{op(a,1024),P(stop),1,0};},
++        [](Gated g){if (*reinterpret_cast<uint32_t*>(g.stop)>g.slot) vj_hy41_draft_q8w16_1(g.a);},
++        vj_hy41_draft_batch_q8w16_s,"lc16_s",1024);
++    assert((*arena)[2].y[0]==1000.f && (*arena)[0].y[0]!=1000.f);
++#endif
++    printf("PASS grid family %u: %u HIP comparisons N=2,3,4, 0 ULP\n",HY41_GRID_TEST,count);
++}
+diff --git a/tests/test_hy41_stream_service.cpp b/tests/test_hy41_stream_service.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e6db8846820c04bfcc0d693bce13b9bd613e049
+--- /dev/null
++++ b/tests/test_hy41_stream_service.cpp
+@@ -0,0 +1,60 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Real READ wire, including a partial following GEN across repeated idle
++// polls. No model, devices or timing thresholds required.
++#include "tools/hy41/slots/serve/stream_service.hpp"
++#include "core/hy41_serve.hpp"
++#include <cassert>
++using namespace vegajet::hy41;
++using namespace vegajet::hy41::slots;
++int main() {
++    // Reproduce the linear pause without any telemetry access, prompt
++    // growth, IO or sleeps. Same parameters as Serve::ease_us().
++    Serve::Brake brake{.up=.2,.down=.1,.most=15,.kick=2,.chip=76,.memory=69,.rest=20};
++    for (unsigned i=1;i<=100;++i)
++        assert(std::abs(brake.step(i*.25,70,75)-std::min(15.,i*.2))<1.e-10);
++    setenv("HY41_TRACE_COMMITTED","2",1);
++    int in[2],out[2];
++    assert(!pipe(in) && !pipe(out));
++    SlotOwner owner(2,131072);
++    StreamWire wire(in[0],out[1]);
++    StreamService server(owner,wire);
++    const std::string id="100000000000", tag(32,'a');
++    constexpr unsigned n=65537;
++    std::string tokens;
++    for (unsigned i=0;i<n;++i) tokens+=" 37";
++    wire.command(owner,"GEN "+id+" 4 0 120025,120000 "+std::to_string(n)+tokens+" off "+tag);
++    server.events();
++    const auto action=owner.next();
++    const auto t=action.rows[0];
++    server.load(action);
++    server.begin(t);
++    const auto* history=owner.request(t.slot).tokens.data();
++    const std::string next="GEN 100000000001 2 0 120025,120000 "+std::to_string(n)+tokens+" off "+std::string(32,'b');
++    size_t sent=0;
++    for (unsigned i=0;i<n;i+=128) {
++        const auto done=std::min(n,i+128);
++        server.progress(t,done);
++        char buf[512];
++        const auto bytes=read(out[0],buf,sizeof buf);
++        assert(bytes>0);
++        const std::string line(buf,bytes);
++        assert(line.starts_with("READ "+id+" "+std::to_string(done)+" "+std::to_string(n)+" "));
++        assert(line.ends_with(" "+tag+"\n") && line.find('\n')==line.size()-1);
++        if (sent<next.size()) {
++            auto k=std::min<size_t>(512,next.size()-sent);
++            assert(write(in[1],next.data()+sent,k)==ssize_t(k));
++            sent+=k;
++        }
++        server.pump();
++        for (int j=0;j<8;++j) server.pump(); // no new bytes: no frame scan
++        assert(!owner.pending() && owner.request(t.slot).tokens.data()==history);
++    }
++    assert(sent==next.size());
++    const std::string stop="\nSTOP "+id+" "+std::string(32,'c')+"\n";
++    assert(write(in[1],stop.data(),stop.size())==ssize_t(stop.size()));
++    server.pump();
++    assert(owner.pending()==1 && owner.request(t.slot).cancelled && owner.front().tokens.size()==n);
++    try { server.progress(t,n); std::abort(); } catch (const std::logic_error&) {}
++    for (int fd:{in[0],in[1],out[0],out[1]}) close(fd);
++    puts("PASS 513 single READ frames, fragmented GEN, repeated idle polls, STOP and frontier checks");
++}
+diff --git a/tests/test_hy41_wide_spec.cpp b/tests/test_hy41_wide_spec.cpp
+index d2be736c98f883e570759349ec5ce389e8c9dbdc..6eae67fbdb452876144aab691f53eac8dfca0dd4 100644
+--- a/tests/test_hy41_wide_spec.cpp
++++ b/tests/test_hy41_wide_spec.cpp
+@@ -446,9 +446,47 @@ void invalid() {
+     a.q(0).tokens.clear();
+     refused([&]{ a.plan(); });
+ }
++void peer_fill() {
++    unsetenv("HY41_WIDE_PEER_FILL");
++    Batch b(2);
++    b.offer[0].conf[0]=0.f;
++    b.offer[1].conf[2]=0.f;
++    b.layout(b.plan(),{0,2});
++    setenv("HY41_WIDE_PEER_FILL","0",1);
++    b.layout(b.plan(),{0,2});
++    setenv("HY41_WIDE_PEER_FILL","1",1);
++    auto p=b.plan();
++    b.layout(p,{3,3}); // triggering peer is last, and also has a weak tail
++    for (auto& r:b.res) r=vote(77);
++    const auto out=b.commit(p);
++    CHECK(out.accepted==0 && out.committed==2 && out.rejected==6);
++    b.offer[1].conf[1]=0.f;
++    b.layout(b.plan(),{0,1}); // narrow stays narrow
++    Batch c(3);
++    for (auto& o:c.offer) o.conf[1]=0.f;
++    c.layout(c.plan(),{3,3,3}); // three k=1 proposals already force wide
++    c.offer[0].d[2]=kVocab;
++    c.offer[1].conf[1]=std::numeric_limits<float>::quiet_NaN();
++    c.q(2).budget=c.q(2).made()+3;
++    c.layout(c.plan(),{2,1,2});
++    c.layout(c.plan(.8f,1),{1,1,1});
++    Batch copy(2);
++    copy.q(0).first=80;
++    copy.q(0).tokens.assign(80,44);
++    std::fill_n(copy.offer[0].d,3,44u);
++    copy.offer[1].conf[0]=0.f;
++    copy.layout(copy.plan(),{3,3});
++    CHECK(!copy.calls[0] && copy.calls[1]==1);
++    for (auto s:{"","2","01"}) {
++        setenv("HY41_WIDE_PEER_FILL",s,1);
++        refused([]{ SlotOwner invalid(3,4096,far::kFar5,12); });
++    }
++    unsetenv("HY41_WIDE_PEER_FILL");
++}
+ } // namespace
+ 
+ int main() {
++    peer_fill();
+     for (uint32_t c : {2,3,4}) std::printf("C=%u: %u mixed passes\n", c, exhaustive(c));
+     limits_and_eos();
+     proposals();
+diff --git a/tools/hy41/slots/serve/native_serve.inc b/tools/hy41/slots/serve/native_serve.inc
+index ce6bd863d9239079b27a8cf9dec3ed771f91bdb4..04eb176e7f36f7c346e530292e0b84980160593e 100644
+--- a/tools/hy41/slots/serve/native_serve.inc
++++ b/tools/hy41/slots/serve/native_serve.inc
+@@ -102,7 +102,10 @@ if (slot_owner) {
+                 // Each padding clear is independent of the rotary transfer
+                 // and other clears; the next slot or first embed waits for all.
+                 [&](uint32_t c,const CopyKA& op) { draft_copy(c,op,op.src!=0); },
+-                [&](uint32_t c,uint32_t,const draft::DraftLaunch& l,bool barrier) { enqueue_draft(c,l,barrier); },
++                [&](uint32_t c,uint32_t,const draft::DraftLaunch& l,bool barrier) {
++                    const auto gy=full_batch ? guard.draft_height(l,uint32_t(wave.size()),draft::DraftBatch::grid_ops) : 1u;
++                    enqueue_draft(c,l,barrier,gy);
++                },
+                 [&](uint32_t c) { dev.ring_doorbell(c); },
+                 [&](uint32_t c) { if (!dev.submit_batch(c)) die("submit of draft batch"); },
+                 [&](uint32_t c) { if (!dev.wait_idle(c)) die("draft batch did not finish on card "+std::to_string(c)); });
+@@ -110,7 +113,7 @@ if (slot_owner) {
+         slots::SlotOwner::WideBatch wide_dfly_batch;
+         slots::SlotOwner::WideFallback wide_dfly;
+         if (batch_slots) {
+-            draft_batch.open(drafter,row_sets,result_host.va+draft_offset,fused_batch);
++            draft_batch.open(drafter,row_sets,result_host.va+draft_offset,fused_batch,full_batch);
+             wide_dfly_batch=[&](std::span<slots::WideDraftRequest> requests) {
+                 // Near and end-of-context anchors get the same empty offer
+                 // as the scalar fallback. Do not disturb scheduler order.
+@@ -188,14 +191,18 @@ if (slot_owner) {
+                     prompt.mri_epoch=action.epoch;
+                     prompt.mri_width=std::max(1u,width);
+                     prompt.mri_mode=prompt.mri_width>1 ? "joint" : "serial";
++                    const auto save_at=prefix.rows_aligned(q.tokens.size());
+                     const auto best=(action.stop_at && resume>=action.stop_at) ? Prompt::kChunkYield
+                         : prompt.read(q.tokens,times,resume,[&](uint32_t done,double) {
+                         server.progress(t,done);
++                        return true;
++                    },action.stop_at,[&](uint32_t done) {
++                        // Preserve the idle-card gate, STOP pump and one-shot
++                        // snapshot after READ, outside the per-READ timer.
+                         pause_slots();
+-                        if (!q.cancelled && done==prefix.rows_aligned(q.tokens.size()))
+-                            prefix.try_save(sid,q.tokens,row0,download);
++                        if (!q.cancelled && done==save_at) prefix.try_save(sid,q.tokens,row0,download);
+                         return !q.cancelled;
+-                    },action.stop_at);
++                    });
+                     if (!weight_order.may(Order::decode)) die("private reader weights not in decode order");
+                     if (best==Prompt::kChunkYield) {
+                         yielded=true;
+diff --git a/tools/hy41/slots/serve/wide_spec.hpp b/tools/hy41/slots/serve/wide_spec.hpp
+index 4d117c593a5b631f0631f1371de29e96fafc9f5a..c72e993018c94e5032f631c34ebcc64875144eca 100644
+--- a/tools/hy41/slots/serve/wide_spec.hpp
++++ b/tools/hy41/slots/serve/wide_spec.hpp
+@@ -18,6 +18,13 @@ namespace vegajet::hy41::slots {
+ inline constexpr uint32_t kWideMaxRows = 12;
+ static_assert(kCards == 3 && kPool == 4);
+ 
++inline bool wide_peer_fill() {
++    const char* s = std::getenv("HY41_WIDE_PEER_FILL");
++    if (!s) return false;
++    if ((*s != '0' && *s != '1') || s[1]) throw std::invalid_argument("HY41_WIDE_PEER_FILL must be 0 or 1");
++    return *s == '1';
++}
++
+ inline uint32_t wide_max_k() {
+     const char* s = std::getenv("HY41_WIDE_MAX_K");
+     if (!s) return 3;
+@@ -79,21 +86,23 @@ struct WideSpecPlan {
+     // while planning, or recycle a home between propose and commit_wide.
+     template<class RequestAt, class DraftAt>
+     static WideSpecPlan propose(std::span<const WideSlot> active, uint32_t context, float spec_conf,
+-                                RequestAt request, DraftAt draft, uint32_t limit = kWideMaxRows, uint32_t max_k = 3) {
++                                RequestAt request, DraftAt draft, uint32_t limit = kWideMaxRows, uint32_t max_k = 3,
++                                bool peer_fill = wide_peer_fill()) {
+         return propose_batch(active, context, spec_conf, request, [&](std::span<WideDraftRequest> wave) {
+             for (auto& r : wave) {
+                 const auto& o = draft(r.m, r.pos, r.bonus);
+                 std::copy_n(o.d, 3, r.offer.d);
+                 std::copy_n(o.conf, 3, r.offer.conf);
+             }
+-        }, limit, max_k);
++        }, limit, max_k, peer_fill);
+     }
+ 
+     // Only copy misses enter the compact wave. Keep scheduler indices on
+     // the requests: the wave index is neither a physical home nor a row.
+     template<class RequestAt, class DraftBatch>
+     static WideSpecPlan propose_batch(std::span<const WideSlot> active, uint32_t context, float spec_conf,
+-                                      RequestAt request, DraftBatch draft, uint32_t limit = kWideMaxRows, uint32_t max_k = 3) {
++                                      RequestAt request, DraftBatch draft, uint32_t limit = kWideMaxRows, uint32_t max_k = 3,
++                                      bool peer_fill = wide_peer_fill()) {
+         if (!max_k || max_k > 3 || (limit != 8 && limit != kWideMaxRows) || active.size() < 2 || active.size() > 4 || context > kMaxContext ||
+             !(spec_conf >= 0 && spec_conf <= 1)) throw std::invalid_argument("invalid wide pass");
+         WideSpecPlan p;
+@@ -133,15 +142,27 @@ struct WideSpecPlan {
+         }
+         const auto wave = std::span(pending).first(n);
+         if (n) draft(wave);
+-        for (const auto& r : wave) {
++        const auto extend = [&](const WideDraftRequest& r, bool relax) {
+             if (r.m >= p.width_) throw std::invalid_argument("invalid wide draft response");
+             auto& [safe, match, d, k] = cand[r.m];
+             const auto& offer = r.offer;
+             while (k < safe && offer.d[k] < kVocab && std::isfinite(offer.conf[k]) &&
+-                   offer.conf[k] >= spec_conf) {
++                   (relax || offer.conf[k] >= spec_conf)) {
+                 d[k] = offer.d[k];
+                 ++k;
+             }
++        };
++        for (const auto& r : wave) extend(r, false);
++        if (peer_fill && n) {
++            // Decide once from the ordinary proposals, not from already
++            // extended peers. Never bridge a missing or invalid draft.
++            uint32_t rows = p.width_;
++            bool wide = false;
++            for (uint32_t m=0; m<p.width_; ++m) {
++                rows += cand[m].k;
++                wide |= cand[m].k >= 2 || cand[m].match >= kCopyMin;
++            }
++            if (wide || rows > 4) for (const auto& r : wave) extend(r, true);
+         }
+         for (uint32_t m = 0; m < p.width_; ++m) {
+             const auto slot = active[m].slot;
+diff --git a/tools/hy41/slots/stream.hpp b/tools/hy41/slots/stream.hpp
+index 3325c7837509878f184151e6ef2395cadfbffa75..a38198a5ffa759d003b2861f06a8b7553acd55f9 100644
+--- a/tools/hy41/slots/stream.hpp
++++ b/tools/hy41/slots/stream.hpp
+@@ -101,7 +101,7 @@ class SlotOwner {
+     uint64_t epoch_ = 0, last_ = 0;
+     bool yield_ = false, poison_ = false;
+     const uint32_t wide_rows_, max_k_;
+-    const bool speculate_;
++    const bool speculate_, peer_fill_;
+     std::optional<WideSpecPlan> wide_;
+     std::array<uint32_t,kWideMaxRows> canonical_{}, transient_{};
+ 
+@@ -153,7 +153,8 @@ public:
+         capacity_(capacity), context_(context), format_(format_for(context, format)),
+         chunk_(setting("HY41_PREFILL_CHUNK",0)),
+         burst_(chunk_ ? std::max(1u,setting("HY41_DECODE_BURST",4)) : 0u),
+-        wide_rows_(wide_rows), max_k_(wide_rows ? wide_max_k() : 3u), speculate_(wide_rows || SpecRows::enabled()) {
++        wide_rows_(wide_rows), max_k_(wide_rows ? wide_max_k() : 3u), speculate_(wide_rows || SpecRows::enabled()),
++        peer_fill_(wide_rows && wide_peer_fill()) {
+         if (wide_rows && wide_rows!=8 && wide_rows!=12) throw std::invalid_argument("invalid wide rows");
+         if (chunk_) chunk_=std::max(batch_rows,chunk_);
+         if (!valid_width(capacity) || !valid_context(context))
+@@ -282,7 +283,7 @@ public:
+                         for (auto& r:wave) r.row=*previous[homes[r.m].slot];
+                         if (batch) batch(wave);
+                         else for (auto& r:wave) r.offer=multi(r.pos,r.bonus,r.row);
+-                    },wide_rows_,max_k_);
++                    },wide_rows_,max_k_,peer_fill_);
+                 uint32_t r=0;
+                 for (auto j:wide_->launch_order()) {
+                     const auto& row=wide_->rows()[j];
+diff --git a/tools/hy41/slots/stream_wire.hpp b/tools/hy41/slots/stream_wire.hpp
+index d627acb3f5a59bc6ffa59d1b8a11fe6f5ccf757a..d2e6704537ac845e9ea4591d5c23389aeb56c10d 100644
+--- a/tools/hy41/slots/stream_wire.hpp
++++ b/tools/hy41/slots/stream_wire.hpp
+@@ -18,6 +18,7 @@ class StreamWire {
+     StreamTags tags_;
+     std::map<uint64_t, std::string> sessions_;
+     std::string input_;
++    size_t scanned_=0; // bytes already known not to contain a newline
+     int in_, out_;
+ 
+     template<class T> static T number(std::string_view s) {
+@@ -96,11 +97,20 @@ public:
+         unsigned messages=0;
+         for (unsigned reads=0; ; ++reads) {
+             size_t end;
+-            while ((end=input_.find('\n'))!=std::string::npos) {
+-                command(owner,std::string_view(input_).substr(0,end));
+-                input_.erase(0,end+1);
+-                if (++messages>=StreamTags::poll_limit) return true;
++            // An incomplete next GEN can be megabytes. Do not rescan it
++            // on every idle-card poll while the current prompt is reading.
++            size_t consumed=0;
++            while (scanned_<input_.size() && (end=input_.find('\n',scanned_))!=std::string::npos) {
++                command(owner,std::string_view(input_).substr(consumed,end-consumed));
++                scanned_=consumed=end+1;
++                if (++messages>=StreamTags::poll_limit) {
++                    input_.erase(0,consumed);
++                    scanned_=0;
++                    return true;
++                }
+             }
++            if (consumed) input_.erase(0,consumed);
++            scanned_=input_.size();
+             if (input_.size()>limit(owner)) throw std::invalid_argument("unbounded private pipe frame");
+             if (reads==8) break;
+             pollfd p{in_,POLLIN,0};
+diff --git a/tools/hy41_engine.cpp b/tools/hy41_engine.cpp
+index ac478414f1e332afdb6b837fd0e55f18dce9ccc0..f38a6a0613ba2f3e2537a516b357bf635cff17d8 100644
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -368,6 +368,11 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     if (fused_flag && std::strcmp(fused_flag,"0") && std::strcmp(fused_flag,"1")) die("HY41_WIDE_DFLY_FUSED must be 0 or 1");
+     const bool fused_batch = fused_flag && *fused_flag=='1';
+     if (fused_batch && !batch_slots) die("HY41_WIDE_DFLY_FUSED requires active HY41_WIDE_DFLY_BATCH=1");
++    bool full_batch=false;
++    if (wide_spec && !cli_no_draft) {
++        try { full_batch=draft::DraftBatch::full_enabled(fused_batch); }
++        catch (const std::invalid_argument& ex) { die(ex.what()); }
++    }
+     if (dfly_enabled || wide_rows) {
+         if (!spec_conf_set) spec_conf = 0.80f;
+         if (!(spec_conf >= 0.f && spec_conf <= 1.f)) die("private --spec-conf must be in [0,1]");
+@@ -634,6 +639,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+             if (fused_batch) {
+                 require("vj_hy41_draft_q8_batch");
+                 require("vj_hy41_draft_hs_batch");
++                if (full_batch) for (const auto& op:draft::DraftBatch::grid_ops) require(op.grid);
+             }
+             require("vj_hy41_split_pick2_rows");
+             require("vj_hy41_rows_list_m12");
+@@ -1060,14 +1066,14 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     draft::EngineDraft::Ready draft_ready[draft::DraftCard::kAnchorRows];
+     struct Drafted { uint32_t a, bonus, d[4]; float conf[4]; double us, build, beside = 0, card[3] = {}; uint32_t empty = 0; bool stamped = false; };   // us from the first doorbell: beside = host work beside the cards done, card = end of each card seen by the host
+     struct DraftTrace { bool on = false; uint32_t runs = 0; std::vector<double> total; std::vector<std::string> names[kCards]; std::vector<std::vector<double>> us[kCards]; } draft_trace;   // @dmri: us[card][launch][step], names with the groups
+-    const auto enqueue_draft = [&](uint32_t c, const draft::DraftLaunch& l, bool barrier) {
++    const auto enqueue_draft = [&](uint32_t c, const draft::DraftLaunch& l, bool barrier, uint32_t gy=1) {
+         in_order(l.kernel.c_str());
+         const kfd::LoadedKernel*& k = draft_kernel[c][l.kernel];
+         if (!k) {
+             const auto name = code_packed[code_form].count(l.kernel) ? l.kernel + code_form : l.kernel;
+             if (!(k = dev.get_kernel(c, name))) die("no kernel " + name);
+         }
+-        if (!dev.enqueue_kernel(c, *k, l.groups * l.block, 1, 1, l.block, 1, 1, l.ka.data(), uint32_t(l.ka.size()), barrier)) die("launch refused: " + l.kernel);
++        if (!dev.enqueue_kernel(c, *k, l.groups * l.block, gy, 1, l.block, 1, 1, l.ka.data(), uint32_t(l.ka.size()), barrier)) die("launch refused: " + l.kernel);
+     };
+     // One draft step on idle cards for the bonus token at position a. All cards must give the same tokens.
+     bool draft_quick = false;                                    // @soon with @k: a card starts behind its first launch, not behind eight
+diff --git a/tools/hy41_prompt.cpp b/tools/hy41_prompt.cpp
+index e07abfca31b01a770af3db4e2e0f68a08f8cbdcd..b71a113f92142580a50c21094c1abc85b5124022 100644
+--- a/tools/hy41_prompt.cpp
++++ b/tools/hy41_prompt.cpp
+@@ -216,7 +216,8 @@ void Prompt::attach(const std::vector<CardWeights>& w, const std::vector<StepBuf
+     p.attached = true;
+ }
+ void Prompt::rearrange(Order to) { p_->rearrange(to); }
+-uint32_t Prompt::read(const std::vector<uint32_t>& tok, Times& t, uint32_t from, const std::function<bool(uint32_t, double)>& progress, uint32_t stop_at) {
++uint32_t Prompt::read(const std::vector<uint32_t>& tok, Times& t, uint32_t from, const std::function<bool(uint32_t, double)>& progress, uint32_t stop_at,
++                      const std::function<bool(uint32_t)>& boundary) {
+     Impl& p = *p_; const uint32_t n = uint32_t(tok.size()), batches = (n + p.N - 1u) / p.N; if (!p.attached || !n || from % 64u || from >= n || batches * p.N > p.h.context) p.stop("a prompt of " + std::to_string(n) + " tokens does not fit"); use_way(p.way);
+     const bool partial = stop_at && stop_at < n;
+     if (partial && (stop_at <= from || stop_at % p.N)) p.stop("invalid prompt chunk boundary");
+@@ -317,11 +318,15 @@ uint32_t Prompt::read(const std::vector<uint32_t>& tok, Times& t, uint32_t from,
+         p.tag = wrapped(x.next); if (p.tag != x.next && more) for (uint32_t c = 0; c < kCards; ++c) p.up(c, p.b[c].inbox, empty.data(), box_bytes(p.N));      // tags start again: idle cards, empty boxes
+         for (uint32_t c = 0; c < kCards; ++c) { uint32_t st = 1; p.down(c, &st, p.b[c].status, 4); if (st) p.stop("card " + std::to_string(c) + ": exchange timed out in batch " + std::to_string(i) + ", status " + std::to_string(st)); if (!more) { p.down(c, &best[c], p.b[c].best, 8); if (!std::isfinite(best[c].v)) p.stop("the best value is not finite"); } }
+         const auto checked = intervals ? Clock::now() : logged;
+-        if (progress && !progress(std::min(n, (i + 1u) * p.N), us(t1, Clock::now()) / 1e3) && more) { p.rearrange(Order::decode, t.card_to_decode_us); return UINT32_MAX; }
++        const auto frontier = std::min(n, (i + 1u) * p.N);
++        const bool reading = !progress || progress(frontier, us(t1, Clock::now()) / 1e3);
++        const auto reported = intervals ? Clock::now() : checked;
++        if ((!reading || (boundary && !boundary(frontier))) && more) { p.rearrange(Order::decode, t.card_to_decode_us); return UINT32_MAX; }
+         if (intervals) {
+-            const auto end = Clock::now();
++            const auto end = boundary ? Clock::now() : reported;
++            pace += us(reported, end);
+             std::fprintf(stderr, "PREINTERVAL batch=%u parts=%zu stamp=%d wall_us=%.2f setup_us=%.2f rows_us=%.2f submit_us=%.2f fence_us=%.2f breathe_us=%.2f log_us=%.2f status_us=%.2f progress_us=%.2f\n",
+-                         i, x.segs.size(), int(timed), us(edge, end), us(edge, b0), rows, submit - rows, fence, pace, us(start, logged), us(logged, checked), us(checked, end));
++                         i, x.segs.size(), int(timed), us(edge, end), us(edge, b0), rows, submit - rows, fence, pace, us(start, logged), us(logged, checked), us(checked, reported));
+             edge = end;  // charge this print to the next setup
+         }
+     }
+diff --git a/tools/hy41_prompt.hpp b/tools/hy41_prompt.hpp
+index f27906bfa261dca41554cdb3ae7298b0d52eb95d..baad1103b7344020e2bfa160fe4d1c05937831e4 100644
+--- a/tools/hy41_prompt.hpp
++++ b/tools/hy41_prompt.hpp
+@@ -53,7 +53,10 @@ public:
+     // A non-final stop_at is an absolute batch boundary. Resume at that
+     // boundary with the same tokens and caches; no rank is available yet.
+     static constexpr uint32_t kChunkYield = UINT32_MAX - 1u;
+-    uint32_t read(const std::vector<uint32_t>& tokens, Times& t, uint32_t from = 0, const std::function<bool(uint32_t, double)>& progress = {}, uint32_t stop_at = 0);
++    // boundary(done): idle-card pacing/service after READ and before deciding
++    // whether to continue. Like inter-part breathers it is charged to breathe_us.
++    uint32_t read(const std::vector<uint32_t>& tokens, Times& t, uint32_t from = 0, const std::function<bool(uint32_t, double)>& progress = {}, uint32_t stop_at = 0,
++                  const std::function<bool(uint32_t)>& boundary = {});
+     // Rows, raw rows and keys that positions 0 to n-1 have written, layer by layer (core/hy41_cache_hash.hpp).
+     std::vector<LayerHash> cache_hash(uint32_t card, uint32_t n);
+     // Hash on the host over the bytes of one part a layer (one piece of the experts, layer 0: d_gate) on the card. Same places, same order: same number.

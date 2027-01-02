@@ -1,0 +1,30 @@
+set -euo pipefail
+umask 077
+cd "$B/spec5"
+d=/srv/dev-bulk/datasets/torchspec/nano-english/track5
+[[ ! -e capture.log && ! -e capture.out && ! -e capture.jsonl && ! -e capture.inputs ]]
+[[ -z $(find "$d" -name '*.cap' -print -quit) ]]
+[[ $(df -B1 --output=avail /srv/ai/work |tail -1) -gt $((12*1024**3)) && $(df -B1 --output=avail /srv/dev-bulk|tail -1) -gt $((6*1024**3)) ]]
+python3 -IB - <<'PY'
+import json
+p=json.load(open('preflight.json'))
+assert p['ok']and p['device']=='cpu'and not p['failed']and p['engine_id']=='nano'
+PY
+grep -qx 'CHECKS PASS' capture/check.log
+grep -qx '21 polls, 0 bad' capture/polls
+cmp "$B/pi-fixture/document.ids" "$A/q8/document.ids"
+(cd capture;sha256sum --quiet -c SHA256SUMS)
+sha256sum "$d"/*.{ids,plan,jsonl} capture/SHA256SUMS prep.py capture-job preflight.json "$P/tools/m5n/fast_ops/"{monitor.py,early-vrmem} "$P/tools/m5n/m5n_spec_capture.inc" ../freq64.ids >capture.inputs
+bash "$B/protect" "before Native MTP data capture"
+gpuq explain --cards 0,1,2 >capture.queue || exit 75
+python3 -IB "$B/ras-check" >capture.pre || exit 75
+python3 -IB "$B/early-vrmem" || exit 75
+rc=0
+gpuq run --cards 0,1,2 --wait 30 --power-cap 175 --max-sec 900 --stop-on-disconnect --purpose nano-spec-data --desc "Replay 27 English histories once for missing native MTP inputs and paired Q8/Concise target logits." -- $HOME/.local/bin/vj heat-guard -- bash "$PWD/capture-job" >capture.log 2>&1 || rc=$?
+gpuq status >capture.post.queue
+if grep -qiE 'TRIPPED|safety latch|HOLD:' capture.post.queue;then exit 75;fi
+python3 -IB "$B/ras-check" >capture.post || exit 75
+bash "$B/protect" "post MTP capture"
+if ((rc)); then tail -8 capture.log;exit "$rc";fi
+[[ $(grep -c '^S5_CAPTURE ' capture.log) == 35 ]]
+tail -4 capture.log

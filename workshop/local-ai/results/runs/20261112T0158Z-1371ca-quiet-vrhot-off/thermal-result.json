@@ -1,0 +1,75 @@
+{
+  "error": null,
+  "reasons": [
+    "test duration complete"
+  ],
+  "load_seconds": 609.483222143,
+  "samples": 600,
+  "requests": [
+    {
+      "request": 0,
+      "seconds": 73.04079682300005,
+      "ttft_s": 62.06869951700003,
+      "content_events": 492
+    },
+    {
+      "request": 1,
+      "seconds": 73.67239100400002,
+      "ttft_s": 62.855086476,
+      "content_events": 490
+    },
+    {
+      "request": 2,
+      "seconds": 73.97970138800008,
+      "ttft_s": 63.144523622000065,
+      "content_events": 486
+    },
+    {
+      "request": 3,
+      "seconds": 76.27602323099995,
+      "ttft_s": 62.9589619379999,
+      "content_events": 484
+    },
+    {
+      "request": 4,
+      "seconds": 82.08819117300004,
+      "ttft_s": 67.02171911899995,
+      "content_events": 484
+    },
+    {
+      "request": 5,
+      "seconds": 107.34292691399992,
+      "ttft_s": 90.9823808409999,
+      "content_events": 480
+    },
+    {
+      "request": 6,
+      "seconds": 110.14377779400002,
+      "ttft_s": 89.78358559599997,
+      "content_events": 486
+    },
+    {
+      "request": 7,
+      "seconds": 10.437388812000108,
+      "ttft_s": null,
+      "content_events": 0
+    }
+  ],
+  "stop_returncode": 0,
+  "peak_temps": [
+    56.0,
+    74.0,
+    60.0,
+    64,
+    61,
+    43
+  ],
+  "rpm_range": [
+    1642,
+    3375
+  ],
+  "duty_range": [
+    45.88235294117647,
+    74.90196078431373
+  ]
+}

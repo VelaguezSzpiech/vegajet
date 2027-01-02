@@ -1,0 +1,1 @@
+PASS: 8 cases, 773 steps, 1737800 launches on 3 cards, 119 used symbols. Checked CSV intervals, ISA join, disassembly counts, step charge conservation (<0.05 us after CSV rounding), parts to plain_us (<0.01 us/token).

@@ -15,6 +15,7 @@ namespace vegajet::m5n {
 class NanoRsLoRA {
     GgufFile file_;
     bool active_ = false;
+    std::string arm_ = "off";
 
     struct Hash {
         std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx{EVP_MD_CTX_new(), EVP_MD_CTX_free};
@@ -51,6 +52,7 @@ public:
     }
     void open(GgufFile& base, const std::string& path) {
         active_ = false;
+        arm_ = "off";
         if (!file_.open(path)) throw std::runtime_error(file_.error());
         const auto scale = value("nano.scale");
         const auto fold = value("nano.fold");
@@ -76,13 +78,17 @@ public:
             if (!p || !q) throw std::runtime_error("cannot read overlay pair: " + name);
             original.add(p, bytes); folded.add(q, bytes); base.release(p, bytes); file_.release(q, bytes);
         }
+        const auto verified_payload = folded.finish();
         if (expected_offset != 247332864 || file_.data_offset() + expected_offset != file_.file_size() ||
-            original.finish() != targets_digest || folded.finish() != value("nano.folded_targets"))
+            original.finish() != targets_digest || verified_payload != value("nano.folded_targets"))
             throw std::runtime_error("Nano base target or overlay payload fingerprint mismatch");
+        // All three components were validated above; expose only this identity, never a path.
+        arm_ = scale + ":" + fold + ":" + verified_payload;
         active_ = true;
         std::fprintf(stderr, "Nano R5d: verified 29 native Q8 replacements (scale %s, fold %s)\n",
                      scale.c_str(), fold.c_str());
     }
+    const std::string& arm() const { return arm_; }
     GgufFile& source(GgufFile& base, const std::string& name) {
         return active_ && file_.tensor(name) ? file_ : base;
     }

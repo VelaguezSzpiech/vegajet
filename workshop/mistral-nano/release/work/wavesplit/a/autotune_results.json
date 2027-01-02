@@ -1,0 +1,45 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "SPLIT": 4,
+        "AUX": 3
+      },
+      "ok": false,
+      "compile_ms": 1491.6,
+      "error": "merge64                                        14   19      0    0   1416    4     0     0  FAIL(flat_ops=4)"
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "SPLIT": 4,
+        "AUX": 0
+      },
+      "ok": false,
+      "compile_ms": 1434.3,
+      "error": "merge64                                        14   19      0    0   1416    4     0     0  FAIL(flat_ops=4)"
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "SPLIT": 2,
+        "AUX": 3
+      },
+      "ok": false,
+      "compile_ms": 1453.5,
+      "error": "merge64                                        11   19      0    0   1348    2     0     0  FAIL(flat_ops=2)"
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "SPLIT": 2,
+        "AUX": 0
+      },
+      "ok": false,
+      "compile_ms": 1695.3,
+      "error": "merge64                                        11   19      0    0   1348    2     0     0  FAIL(flat_ops=2)"
+    }
+  ],
+  "survivors": []
+}

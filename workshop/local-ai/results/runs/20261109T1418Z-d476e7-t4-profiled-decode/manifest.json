@@ -1,0 +1,272 @@
+{
+  "id": "20261109T1418Z-d476e7-t4-profiled-decode",
+  "session": "d476e7",
+  "purpose": "Test 4, missing number: how many kernel dispatches does one decode token cost on the real Strata engine at 4K, and which kernels dominate? rocprofv3 wraps /bin-strata/strata inside the 6.4.4 container",
+  "kind": "probe",
+  "uses_gpu": true,
+  "hypothesis": "If a token costs more than ~1000 launches, the 3.35 us launch floor (bwm4) is a first-order cost and expert-stream fusion is worth building",
+  "baseline_run": null,
+  "model": [
+    "$MNT/d/LocalAI/models/flash-next-coder/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00001-of-00002.gguf"
+  ],
+  "engine": [
+    "$HOME/src/strata-0.2.12/build-gfx906/strata"
+  ],
+  "image": [
+    "sha256:518cb8e6d34c833a4fac0062b9f451254ab550ffbf8bf429109c167710bda52c"
+  ],
+  "configs": [
+    "t4-prof-4k.json"
+  ],
+  "context_tokens": 4095,
+  "flags_note": "--spec 4 --kv int8 --kv-resident 32768, rocprofv3 --kernel-trace, STRATA_MEM=44g",
+  "mode": "started",
+  "status": "done",
+  "started_utc": "2026-11-09T14:18:18Z",
+  "finished_utc": "2026-11-09T14:21:29Z",
+  "duration_s": 191.4,
+  "exit_code": 0,
+  "host": "workstation",
+  "command": "STRATA_PROFILE=1 ./scripts/btnlk_serve.sh start results/btnlk-configs/t4-prof-4k.json; fix0_depth_requests.py --target-tokens 4095 --max-new 64 (x2)",
+  "results": {},
+  "correctness": null,
+  "verdict": "VOID - the container's rocprofv3 produced a 0-byte trace; the working profile is 20261109T1423Z-d476e7-t4-profiled-host",
+  "notes": [],
+  "power_cap_w_at_start": [
+    100.0
+  ],
+  "sampler_pid": 127509,
+  "telemetry_summary": {
+    "samples": 181,
+    "t_s": {
+      "min": 1.0,
+      "median": 95.7,
+      "max": 190.1
+    },
+    "amd0_sclk_mhz": {
+      "min": 913.0,
+      "median": 926.0,
+      "max": 1724.0
+    },
+    "amd0_mclk_mhz": {
+      "min": 350.0,
+      "median": 350.0,
+      "max": 1000.0
+    },
+    "amd0_power_w": {
+      "min": 15.0,
+      "median": 16.0,
+      "max": 133.0
+    },
+    "amd0_cap_w": {
+      "min": 100.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_edge_c": {
+      "min": 38.0,
+      "median": 41.0,
+      "max": 45.0
+    },
+    "amd0_junction_c": {
+      "min": 40.0,
+      "median": 42.0,
+      "max": 55.0
+    },
+    "amd0_mem_c": {
+      "min": 39.0,
+      "median": 42.0,
+      "max": 47.0
+    },
+    "amd0_busy_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd0_vram_used_mib": {
+      "min": 472.03,
+      "median": 6321.2,
+      "max": 30708.97
+    },
+    "amd0_gfx_act_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd0_umc_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 42.0
+    },
+    "fan_it8686.fan1_rpm": {
+      "min": 566.0,
+      "median": 630.0,
+      "max": 771.0
+    },
+    "fan_it8686.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan4_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan5_rpm": {
+      "min": 837.0,
+      "median": 918.0,
+      "max": 1071.0
+    },
+    "fan_it8792.fan1_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan2_rpm": {
+      "min": 0.0,
+      "median": 1128.0,
+      "max": 1973.0
+    },
+    "fan_it8792.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "cpu_mhz_avg": {
+      "min": 3489.0,
+      "median": 3592.0,
+      "max": 3677.0
+    },
+    "cpu_mhz_max": {
+      "min": 3692.68,
+      "median": 3699.18,
+      "max": 4047.48
+    },
+    "cpu_busy_pct": {
+      "min": 4.6,
+      "median": 11.7,
+      "max": 46.0
+    },
+    "cpu_tdie_c": {
+      "min": 46.12,
+      "median": 49.88,
+      "max": 58.5
+    },
+    "ram_used_gib": {
+      "min": 15.0,
+      "median": 39.23,
+      "max": 40.28
+    },
+    "swap_used_gib": {
+      "min": 0.0,
+      "median": 0.26,
+      "max": 0.26
+    },
+    "nvme0n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 787.6
+    },
+    "nvme0n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.1,
+      "max": 193.3
+    },
+    "nvme1n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme1n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme2n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 2624.5
+    },
+    "nvme2n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nv_sm_mhz": {
+      "min": 375.0,
+      "median": 765.0,
+      "max": 1455.0
+    },
+    "nv_mem_mhz": {
+      "min": 810.0,
+      "median": 810.0,
+      "max": 7001.0
+    },
+    "nv_power_w": {
+      "min": 37.15,
+      "median": 40.24,
+      "max": 57.92
+    },
+    "nv_temp_c": {
+      "min": 39.0,
+      "median": 44.0,
+      "max": 62.0
+    },
+    "nv_util_pct": {
+      "min": 7.0,
+      "median": 35.0,
+      "max": 54.0
+    },
+    "nv_mem_used_mib": {
+      "min": 1342.0,
+      "median": 1408.0,
+      "max": 1541.0
+    }
+  }
+}

@@ -1,0 +1,17 @@
+set -eu -o pipefail
+source "$B/unified/env"
+cd "$B/path-c/bench"
+t="$P/ops/kernels/m5n"
+c(){
+ local label=$1 kernel=$2 bytes=$3 src=$4 m=$5;shift 5
+ echo "vj_m5n_$kernel=$bytes" >"$label.abi"
+ bash "$B/unified/compile" "$t/vj_m5n_$src.hip" "$PWD/$label.hsaco" --max-vgpr 40 --kernarg-map "$PWD/$label.abi" -- -DM5N_PACKED -DM5N_LONG_SWARM -DM5N_TEN -DM5N_WIDE30 "-DM5N_GROUP=$m" "$@" -std=gnu++17
+ cp "$label.hsaco" "../gate/work/modules/$label.co"
+}
+for tname in "$@"; do case $tname in
+tail) c tail direct_route 72 route 4 -DM5N_DIRECT_ONLY -DM5N_DIRECT_GROUPED12=1 -DM5N_ROUTE_WAVES=16 -DM5N_TAIL_DIRECT;;
+pick) c pick tail_pick 72 route 4 -DM5N_TAIL_PICK;;
+group4|group8) c "$tname" tail_group 48 route "${tname:5}" -DM5N_TAIL_GROUP;;
+quick) c quick tail_quick 576 quick_row 4 -DM5N_TAIL_QUICK;;
+esac;done
+(cd ../gate/work;python3 -IB "$R/work/irgate.py" "$PWD/modules") |tee ../gate/new.log

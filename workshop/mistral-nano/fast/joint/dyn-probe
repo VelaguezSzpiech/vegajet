@@ -1,0 +1,25 @@
+set -eu
+d="$B/joint/$1/tests";cd "$P";mkdir -p "$d"
+export TMPDIR="$B/joint/$1/tmp" VJ_ALLOW_GPU=0 LD_LIBRARY_PATH=/srv/dev/opt/therock-7.12/lib
+hip=(/srv/dev/opt/therock-7.12/bin/hipcc --offload-arch=gfx906 -fuse-cuid=none -O3 -std=c++17 -I. -Iops/kernels/m5n)
+for kind in route dense; do (
+ if [[ $kind == route ]];then
+  for mode in sim cold;do
+   extra=();if [[ $mode == cold ]];then extra=(-DROUTE_COLD_BENCH);fi
+   bash "$B/verified-build" "$kind-$mode" "${hip[@]}" "${extra[@]}" tests/m5n_route12/probe.hip -o "$d/route-$mode"
+  done
+  for m in {2..12}; do SUMMARY=$d/route$m.json /srv/dev/projects/irongate/sim/forecast "$d/route-sim" "$B/team/route/real12.bin" "$m" >"$d/route$m.log" 2>&1 || { tail -4 "$d/route$m.log";exit 1; };done
+ else
+  for m in 4 8 12 3 2 5 6 7 9 10 11;do
+   for mode in sim cold;do
+    extra=();if [[ $mode == sim ]];then extra=(-DPROBE_ONLY);fi
+    bash "$B/verified-build" "$kind-$mode-$m" "${hip[@]}" "${extra[@]}" -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DONCE_M=$m tests/m5n_once/probe.hip -o "$d/$mode$m"
+   done
+   for s in 4 8;do SUMMARY=$d/dense$m-$s.json /srv/dev/projects/irongate/sim/forecast "$d/sim$m" "$R/work" "$s" real 64 >"$d/dense$m-$s.log" 2>&1 || { tail -4 "$d/dense$m-$s.log";exit 1; };done
+  done
+ fi
+) & eval "pid_$kind=$!";done
+wait "$pid_route";wait "$pid_dense"
+cd "$d"
+sha256sum cold* route-cold >sel.sha256
+grep -hE 'PASS|guards exact' *.log|wc -l

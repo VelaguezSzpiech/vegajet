@@ -1,0 +1,6 @@
+import sys,json
+d=sys.argv[1]
+for v in json.load(open(d+'/autotune_results.json'))['compiled']:
+ if not v['ok']:continue
+ m=v['macros']
+ print(d+'/'+v['id']+'.hsaco', int(v['id'][1:])+int(sys.argv[2]),m['ROWS'],m['SPLIT_K'],m['COLS'])

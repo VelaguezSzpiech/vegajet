@@ -1,0 +1,258 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "M5N_SLABS": 32,
+        "M5N_HISTS": 2
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v000.hsaco",
+      "compile_ms": 1911.0,
+      "vgpr": 21,
+      "lds": 2056,
+      "text": 3272,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "M5N_SLABS": 32,
+        "M5N_HISTS": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v001.hsaco",
+      "compile_ms": 1936.3,
+      "vgpr": 21,
+      "lds": 4112,
+      "text": 3272,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "M5N_SLABS": 32,
+        "M5N_HISTS": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v002.hsaco",
+      "compile_ms": 1906.0,
+      "vgpr": 21,
+      "lds": 8224,
+      "text": 3272,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "M5N_SLABS": 64,
+        "M5N_HISTS": 2
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v003.hsaco",
+      "compile_ms": 1767.8,
+      "vgpr": 21,
+      "lds": 2056,
+      "text": 2344,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v004",
+      "macros": {
+        "M5N_SLABS": 64,
+        "M5N_HISTS": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v004.hsaco",
+      "compile_ms": 1758.2,
+      "vgpr": 21,
+      "lds": 4112,
+      "text": 2344,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v005",
+      "macros": {
+        "M5N_SLABS": 64,
+        "M5N_HISTS": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v005.hsaco",
+      "compile_ms": 1788.6,
+      "vgpr": 21,
+      "lds": 8224,
+      "text": 2344,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v006",
+      "macros": {
+        "M5N_SLABS": 128,
+        "M5N_HISTS": 2
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v006.hsaco",
+      "compile_ms": 1734.0,
+      "vgpr": 22,
+      "lds": 2056,
+      "text": 1840,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v007",
+      "macros": {
+        "M5N_SLABS": 128,
+        "M5N_HISTS": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v007.hsaco",
+      "compile_ms": 1739.5,
+      "vgpr": 22,
+      "lds": 4112,
+      "text": 1840,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v008",
+      "macros": {
+        "M5N_SLABS": 128,
+        "M5N_HISTS": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v008.hsaco",
+      "compile_ms": 1715.6,
+      "vgpr": 22,
+      "lds": 8224,
+      "text": 1840,
+      "x4_per_wait": 0.0
+    }
+  ],
+  "survivors": [
+    {
+      "id": "v003",
+      "macros": {
+        "M5N_SLABS": 64,
+        "M5N_HISTS": 2
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v003.hsaco",
+      "compile_ms": 1767.8,
+      "vgpr": 21,
+      "lds": 2056,
+      "text": 2344,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v004",
+      "macros": {
+        "M5N_SLABS": 64,
+        "M5N_HISTS": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v004.hsaco",
+      "compile_ms": 1758.2,
+      "vgpr": 21,
+      "lds": 4112,
+      "text": 2344,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v005",
+      "macros": {
+        "M5N_SLABS": 64,
+        "M5N_HISTS": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v005.hsaco",
+      "compile_ms": 1788.6,
+      "vgpr": 21,
+      "lds": 8224,
+      "text": 2344,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v000",
+      "macros": {
+        "M5N_SLABS": 32,
+        "M5N_HISTS": 2
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v000.hsaco",
+      "compile_ms": 1911.0,
+      "vgpr": 21,
+      "lds": 2056,
+      "text": 3272,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "M5N_SLABS": 32,
+        "M5N_HISTS": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v001.hsaco",
+      "compile_ms": 1936.3,
+      "vgpr": 21,
+      "lds": 4112,
+      "text": 3272,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "M5N_SLABS": 32,
+        "M5N_HISTS": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v002.hsaco",
+      "compile_ms": 1906.0,
+      "vgpr": 21,
+      "lds": 8224,
+      "text": 3272,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v006",
+      "macros": {
+        "M5N_SLABS": 128,
+        "M5N_HISTS": 2
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v006.hsaco",
+      "compile_ms": 1734.0,
+      "vgpr": 22,
+      "lds": 2056,
+      "text": 1840,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v007",
+      "macros": {
+        "M5N_SLABS": 128,
+        "M5N_HISTS": 4
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v007.hsaco",
+      "compile_ms": 1739.5,
+      "vgpr": 22,
+      "lds": 4112,
+      "text": 1840,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v008",
+      "macros": {
+        "M5N_SLABS": 128,
+        "M5N_HISTS": 8
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/fast/blockradix/shapes/v008.hsaco",
+      "compile_ms": 1715.6,
+      "vgpr": 22,
+      "lds": 8224,
+      "text": 1840,
+      "x4_per_wait": 0.0
+    }
+  ]
+}

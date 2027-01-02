@@ -1,0 +1,77 @@
+{
+ "claim": "The engine finds 1860 kernels per step by name while the cards wait (237 us on the CPU, 48 with a remembered pointer), and code loaded into the L2 ahead of the mixing sites saves 2.2 us per site. Together the whole token gets shorter by about 300 us with the same bits.",
+ "mechanism": "compute_once",
+ "baseline_us": 10334.1,
+ "forecast_us": 10035.0,
+ "inputs": [
+  {
+   "value": 10334.1,
+   "label": "MEASURED",
+   "source": "ffn/work/cards/pack_ab1.log, whole token at 1200 tokens, arm of first12"
+  },
+  {
+   "value": 189,
+   "label": "MEASURED",
+   "source": "ffn/work/lookup.log, CPU loop over the real launch list: 236.8 against 47.9 us per step"
+  },
+  {
+   "value": 187,
+   "label": "MEASURED",
+   "source": "pack_ab1.log stamps: site_attn 767.6 to 662.1, site_ffn 817.0 to 735.7 with tails"
+  },
+  {
+   "value": 110,
+   "label": "ESTIMATE",
+   "source": "187 minus the time the launches in front of the sites lose with a tail; pack_ab1 whole step gave 102 with tails everywhere"
+  }
+ ],
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.299",
+   "--accepted",
+   "4.8",
+   "--target-tok-s",
+   "100"
+  ]
+ ],
+ "impact": {
+  "rows": 1,
+  "parts": [
+   {
+    "op": "kernel lookup",
+    "layers": 1,
+    "delta_us": 189.0,
+    "block": "host"
+   },
+   {
+    "op": "site_ffn",
+    "layers": 42,
+    "delta_us": 1.3,
+    "block": "site_ffn"
+   },
+   {
+    "op": "site_attn",
+    "layers": 42,
+    "delta_us": 1.32,
+    "block": "site_attn"
+   }
+  ],
+  "step_us_saved": 299.0
+ },
+ "refuted_if": "NAME@site is less than 200 us per whole token faster than NAME@old in the same load, or one best logit differs in one bit. NAME alone shows the lookup, NAME@tail the earlier form.",
+ "checks": {
+  "correct": "tests/test_hy41_code_pack.py: every instruction of 31 kernels equal by llvm-objdump except ends and address sums, same targets",
+  "addresses": "same test: every load of every tail computed, inside the code image; weights and buffers untouched"
+ },
+ "cpu_check": {
+  "log": "ffn/work/code-pack.log"
+ }
+}
