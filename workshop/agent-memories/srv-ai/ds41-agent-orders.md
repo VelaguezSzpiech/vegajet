@@ -39,7 +39,7 @@ For the [[ds41-iq1m-engine]]. Full current order: `/srv/dev/projects/ds41-iq1m/T
 - Reports: plain English, one screen, measured speeds, top 3 buckets, yes/no questions. Do not report on other sessions; never pause, drain or kill them.
 
 **Standing limits:**
-- No Claude or GPT models through agy (the user called that use "shit").
+- No Claude or GPT models through agy.
 - `main` stays closed until the user has reviewed `overnight/staging`; lanes never push; no change of numerics without the user.
 - "[quote removed]" (2026-12-24): start no large Claude fleet without being asked.
 

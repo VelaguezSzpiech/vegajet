@@ -1,5 +1,5 @@
 boot_id=<uuid>
-journal_boot=  0 48a35097f7ff43d285e26d818ba3750f Mon 2026-11-23 19:47:49 CET Mon 2026-11-23 22:30:56 CET
+journal_boot=  0 <boot-id> Mon 2026-11-23 19:47:49 CET Mon 2026-11-23 22:30:56 CET
 cmdline=BOOT_IMAGE=/boot/vmlinuz-7.0.0-43-generic root=UUID=<machine-id> ro quiet splash gpu_unlock.targets=<pci-43> pci=realloc=on iommu=pt amdgpu.ppfeaturemask=0xffffffff amdgpu.runpm=0 amdgpu.vm_fragment_size=9 vt.handoff=7
 kernel=7.0.0-43-generic
 ppfeaturemask=0xffffffff
