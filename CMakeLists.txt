@@ -2495,6 +2495,10 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p "test_swarm_router*.py"
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(test_swarm_router PROPERTIES ENVIRONMENT "VJ_MOCK_SERVE=$<TARGET_FILE:vj_mock_serve>")
+    if(UNIX)
+        add_test(NAME test_swarm_plan COMMAND ${Python3_EXECUTABLE} -B -m unittest tests.test_vj_swarm_plan
+                 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    endif()
     add_test(NAME test_regression_gate
              COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p "test_regression_gate*.py"
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
