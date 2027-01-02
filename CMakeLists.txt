@@ -2507,6 +2507,11 @@ if(Python3_FOUND)
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(test_cli_e2e PROPERTIES
              ENVIRONMENT "VEGAJET_BIN=$<TARGET_FILE:vegajet>;VJ_MINI_GGUF=$<TARGET_FILE:vj_mini_gguf>")
+    # Also run public handoff/KB interoperability in the standard offline CTest path.
+    add_test(NAME test_vj_handoff
+             COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -s tests -p test_vj_handoff.py
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    set_tests_properties(test_vj_handoff PROPERTIES LABELS "offline;tooling")
     add_test(NAME test_cli_reference
              COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p "test_cli_reference*.py"
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

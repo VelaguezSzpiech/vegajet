@@ -15,6 +15,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # full history for the git log -p leak audit
+      - name: Test cross-harness handoff CLI
+        run: python3 -m unittest discover -s tests -p test_vj_handoff.py
+      - name: Check PR evidence and next action
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 tools/vj_handoff.py check "$BASE_SHA"
       - name: Install toolchain
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build g++ clang-format-18 clang-tidy-18 python3-numpy
       - name: Configure (CPU only)
