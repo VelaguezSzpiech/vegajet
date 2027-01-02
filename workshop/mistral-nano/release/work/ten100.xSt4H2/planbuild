@@ -1,3 +1,0 @@
-set -eu
-export TMPDIR="$PWD"
-python3 -B /srv/dev-bulk/vj-ds41-swarm/fast_lab/autotune_hsaco.py --offline-only --max-vgpr 48 --hipcc-flag=-DUP=1  --src "$PWD/plan8.hip" --grid '{"GROUP":[4,8]}' --work-dir "$PWD/$1" --jobs 3 --kernarg-map "$PWD/plan8abi" --hipcc-flag=-I"$(realpath ../../src)" --hipcc-flag=-DM5N_LONG_SWARM --hipcc-flag=-DM5N_PACKED

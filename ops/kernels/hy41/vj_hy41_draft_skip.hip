@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Launches of draft slots 1 and 2 that end at once when the slot is not needed, and the launch that decides it (core/hy41_draft_skip.hpp).
 // The bodies are those of vj_hy41_draft_hs_bound, _hs_pick, _conf, _ar_cell, _pick_cell and _q8w16_1, word for word, with the group number as an argument.
-#include "ops/kernels/vj_hy41_rows_q8s.hiph"
+#include "ops/kernels/hy41/vj_hy41_rows_q8s.hiph"
 #include "core/hy41_draft.hpp"
 #include "core/hy41_draft_screen.hpp"
 #include "core/hy41_draft_skip.hpp"

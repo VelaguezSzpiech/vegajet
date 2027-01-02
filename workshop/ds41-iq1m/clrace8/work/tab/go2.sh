@@ -1,2 +1,0 @@
-cd /srv/dev/projects/ds41-iq1m/clrace8/work/tab; rm -f tl.txt.*
-SIM_TL=$PWD/tl.txt ./s.sh ./o2/tab $1 | cut -c1-140; /opt/rocm-6.4.1/lib/llvm/bin/llvm-objdump -d o2/tab2-hip-amdgcn-amd-amdhsa-gfx906.out > o2/tab.dis; for f in tl.txt.*; do case $f in *.${G:-60}) python3 an.py $f o2/tab.dis ${KER:-tab_gu_iq1s_k16}|head -${2:-25};; esac; done; python3 ph.py tl.txt.${G:-60} o2/tab.dis ${KER:-tab_gu_iq1s_k16} | tail -20

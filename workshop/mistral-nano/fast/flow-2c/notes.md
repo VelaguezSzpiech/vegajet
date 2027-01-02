@@ -1,1 +1,0 @@
-Scoring defect: completion-order list compared instead of request ID. Archived first report at wave-2/arrival-order. Source data unchanged. Correct pairing by request plus physical lane under flow-2r.

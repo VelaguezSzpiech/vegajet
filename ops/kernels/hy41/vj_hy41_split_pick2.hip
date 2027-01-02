@@ -3,26 +3,26 @@
 // with vj_hy41_choice512.hiph. Same arguments (SplitPickKA), results, limits and failure path as vj_hy41_split_pick: a wait ends after 0.2 s with status 1,
 // a failed step leaves experts 0..15 of THIS layer with weight 0, and the group decides about leaving once, on a broadcast word.
 // Compile with -ffp-contract=off.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #ifdef HY41_EMU
 #include "tests/hy41_emu_amd.hpp"
 #endif
 #include "core/hy41_split_abi.hpp"
-#include "ops/kernels/vj_hy41_cells.hiph"
-#include "ops/kernels/vj_hy41_choice512.hiph"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_choice512.hiph"
 #ifdef VJ_SPLIT_ROWS
 #include "core/hy41_split_rows_abi.hpp"
 #ifdef VJ_PICK_LIST
 #define VJ_LIST_BODY 1
-#include "ops/kernels/vj_hy41_rows_list.hip"
+#include "ops/kernels/hy41/vj_hy41_rows_list.hip"
 #define VJ_PICK2_NAME vj_hy41_split_pick2_list
 #else
 #define VJ_PICK2_NAME vj_hy41_split_pick2_rows
 #endif
 #endif
 #ifdef VJ_PICK_GLU
-#include "ops/kernels/vj_hy41_walk.hiph"
-#include "ops/kernels/vj_hy41_split_pick_glu_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_walk.hiph"
+#include "ops/kernels/hy41/vj_hy41_split_pick_glu_abi.hpp"
 #define VJ_PICK2_NAME vj_hy41_split_pick_glu
 #endif
 #ifndef VJ_PICK2_NAME

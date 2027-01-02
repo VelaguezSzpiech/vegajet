@@ -2,8 +2,8 @@
 // Hy4.1 Flash: exact FP32 x Q8 products for one row with stationary activations (gfx906).
 // A lane keeps 16 activations for the whole launch and walks down the rows; 16 lanes are a block of 256 weights, a workgroup
 // is one unit of up to VJ_HY_NB blocks. Up to four matrices ("segments") run in one launch. Layout: vj_hy41_q8_abi.hpp.
-#include "ops/kernels/vj_hy41_simd.hiph"
-#include "ops/kernels/vj_hy41_q8_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8_abi.hpp"
 
 #ifndef VJ_HY_NB
 #define VJ_HY_NB 12  // blocks per workgroup: 12 = 3 waves, 24 = 6 waves

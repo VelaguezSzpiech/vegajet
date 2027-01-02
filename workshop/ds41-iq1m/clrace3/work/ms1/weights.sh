@@ -1,7 +1,0 @@
-#!/bin/bash
-# weights.sh : builds and runs test_iq_text_weights on stack1w (repair) and on the same test with the code of stack1 (must fail), then the launch lists of a step stack1g against stack1w
-T=/srv/dev-bulk/builds/ds41-iq1m-clctx; Z=/srv/dev-bulk/builds/ds41-iq1m-clrace3; W=$Z/stack1w; O=$Z/tmp/w; export TMPDIR=$Z/tmp; mkdir -p $O; I="-I$T/gbuild-ship/generated -I. -Iinclude -Itools -I/usr/include/libdrm"; G="nice taskset -c 0-8,12-20 g++ -std=c++17 -fopenmp"
-cd $W; for f in core/ds41_iq1m_kfd_backend core/ds41_iq1m_runtime; do $G -O2 $I -c $f.cpp -o $O/$(basename $f).o 2>&1 | grep -E ' error'; done; cp $T/dec3b/list/rest.a $O/rest.a; cp $Z/stack1f/list/rest.a $O/rest.a; ar r $O/rest.a $O/ds41_iq1m_runtime.o
-$G -O1 -fsyntax-only $I tools/iq_prefill_decode.cpp 2>&1 | grep -E ' error|static assert' ; echo "iq_prefill_decode.cpp: static_assert compiled"
-$G -O1 -fno-access-control $I tests/test_iq_text_weights.cpp $O/ds41_iq1m_kfd_backend.o $O/rest.a -o $O/new -lpthread -ldl 2>&1 | grep -E ' error|undefined'; nice taskset -c 0-8,12-20 $O/new $T/dec3b/mod 2>/dev/null | grep -E "PASS|FAIL|first step"
-cp tests/test_iq_text_weights.cpp $O/; cd $Z/stack1; $G -O1 -fno-access-control $I $O/test_iq_text_weights.cpp $T/dec3b/list/backend.o $Z/stack1f/list/rest.a -o $O/old -lpthread -ldl 2>&1 | grep -E ' error|undefined'; echo "--- the code before"; nice taskset -c 0-8,12-20 $O/old $T/dec3b/mod 2>/dev/null | grep -E "PASS|FAIL|first step"

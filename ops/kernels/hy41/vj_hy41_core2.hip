@@ -10,9 +10,9 @@
 #define VJ_HY_LIN
 #define VJ_HY_QUERY
 #define VJ_HY_NO_ENTRY
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
 #include "core/hy41_lin.hpp"
-#include "ops/kernels/vj_hy41_beside.hip"
+#include "ops/kernels/hy41/vj_hy41_beside.hip"
 namespace {
 #define AHEAD_BAR() __builtin_amdgcn_sched_barrier(0)
 #ifdef HY41_EMU

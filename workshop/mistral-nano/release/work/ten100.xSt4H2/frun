@@ -1,3 +1,0 @@
-set -eu
-gpuq explain --cards 0
-gpuq run --cards 0 --power-cap 175 --max-sec 60 --wait 30 --purpose nano-register --desc "Check exact batched proposal inputs and the two highest scores from each draft vocabulary shard." -- python3 -IB fsample.py "$1.jsonl" screen >"$1.log" 2>&1

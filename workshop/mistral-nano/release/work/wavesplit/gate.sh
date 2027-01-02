@@ -1,1 +1,0 @@
-/srv/dev-bulk/vj-ds41-swarm/fast_lab/compile_hsaco.sh "$PWD/wave.hip" "$PWD/check.hsaco" --max-vgpr 40 --kernarg-map "$PWD/abi.txt" -- -I"$(realpath ../../src)" -DSPLIT=4 -DAUX=3 -DM5N_LONG_SWARM -DM5N_PACKED

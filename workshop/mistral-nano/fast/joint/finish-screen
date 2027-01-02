@@ -1,5 +1,0 @@
-set -eu
-cd "$B"
-bash joint/close-j2 >wave-j2/finished.log
-python3 -IB joint/mri-short.py wave-j2
-bash joint/show-j2

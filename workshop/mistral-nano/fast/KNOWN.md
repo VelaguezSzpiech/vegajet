@@ -1,3 +1,0 @@
-- Round 1 kept `fast` (combined solo conv, recurrence, latent opening, and attention): gain 0.302076, stderr 0.0, 16 s. Evidence: `/srv/dev-bulk/builds/m5n/fast/flow-1/log.jsonl`.
-- `turbo` round 1 was rejected because the candidate was not exact. Evidence: `/srv/dev-bulk/builds/m5n/fast/flow-2c/log.jsonl`.
-- `pathb` round 1 was kept with gain 0.137181, stderr 0.0, 14 s. Evidence: `/srv/dev-bulk/builds/m5n/fast/flow-bpath/log.jsonl`.

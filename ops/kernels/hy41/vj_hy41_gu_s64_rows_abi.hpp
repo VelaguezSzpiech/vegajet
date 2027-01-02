@@ -6,7 +6,7 @@
 #pragma once
 #include <stdint.h>
 #include <cstring>
-#include "ops/kernels/vj_hy41_gu_lut_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_gu_lut_abi.hpp"
 
 namespace vegajet::hy41 {
 

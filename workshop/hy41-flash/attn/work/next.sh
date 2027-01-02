@@ -1,3 +1,0 @@
-#!/bin/bash
-# emulator first, then the module folder: next.sh NAME PROBES...
-cd $(dirname $(readlink -f $0)); n=$1; shift; taskset -c 16-31 ./emu_all.sh "$@"; ./all.sh $n

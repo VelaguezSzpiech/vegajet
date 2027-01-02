@@ -1,2 +1,0 @@
-cd /srv/dev/projects/hy41-flash/split/work/rows; O=/srv/dev-bulk/builds/hy41/split9; export TMPDIR=$O REPS=1 SIM_WORKERS=1 VJ_CODE_VRAM=1 VJ_VRAM_KERNARG=1
-for f in 23:gu36 21:gu24 22:gu10; do export REAL=/srv/dev-bulk/builds/hy41/ffn/rows/${f#*:}.bin; echo "== ${f%:*} old k2"; timeout 850 /srv/dev/projects/irongate/sim/forecast $O/onceprobe /srv/dev-bulk/builds/hy41/draft2/eng9/mod --only ${f%:*} --batch 1 --kmin 2 --kmax 2 2>&1 | grep -E "_rows_[0-9_]+ |rror" | grep -v manifest | cut -c1-120; done

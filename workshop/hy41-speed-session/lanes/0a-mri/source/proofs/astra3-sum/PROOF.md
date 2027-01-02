@@ -1,3 +1,0 @@
-Layer 0 with 32 pools 6.69 us SIMULATED; aim to hide one dependent memory trip (0.7 us x 5 = 3.5 us ESTIMATE, bundle only). Judge best 6.3; no speed booked. Preserve every FMA and stripe sum. DraftProgram mock arena, real draft_code KV history, seeded score rows and validation on partial final pool. No draft stamps in trace8.
-
-va3z = z17 (conditional one-index lookahead, no extra cache rows) + i296/i396/i496 from astra3-in (rotate logical waves by 2g modulo 16). Gates and renamed .text PASS. d6476e8ccf61 five layers x three ranks, 9/32/47/83 pools with NaN masked final positions on odd lengths. Combined gain 12.79/17.26/20.36/29.37 us SIMULATED worst fixed rank; 32 pools primary. Logs sum-all.log, resim-ff.log and va3z.log. No hardware claim.

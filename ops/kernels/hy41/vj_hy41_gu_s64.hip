@@ -9,11 +9,11 @@
 //   - raw_buffer_load_b32/b16 with single 32-bit v_off + scalar s_off (ZERO 64-bit VGPR address adds).
 //   - SoA bank-deconflicted LDS (IQ2_XXS) + zero-LDS 4-op parity signs (IQ2_XXS & IQ3_XXS, 0 MUL32).
 //   - 4 KB HBM channel rotation across (slot, chunk, tile).
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #include "core/ggml_iq_tables.hpp"
-#include "ops/kernels/vj_hy41_gu_lut_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_gu_lut_abi.hpp"
 #ifdef VJ_GU_SL
-#include "ops/kernels/vj_hy41_down_sl_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_down_sl_abi.hpp"
 #endif
 
 #ifndef VJ_HY_FMT

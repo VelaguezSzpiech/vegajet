@@ -1,3 +1,0 @@
-12-25 13:11:07	1	MEASURE	clprefill/work/joint23.tsv	prompt 1200 tokens 2745 ms (2460 with set fa): gate/up Q1_0 k16 307, k8 44, k4 21, k2 18, k1 13 ms on the path
-12-25 13:11:08	1	RANK	gate/up Q1_0 of the prompt	403	150	K16 runs at 4.0 T/s; 8 fma per 8 inputs and row = 8.6 cycles, a table read for 4 tokens 16 cycles = 4 per token
-12-25 13:11:08	1	LOOKUP	UPDATE 45: Q1_0 tables 248 to 90 us in decode, batching reads needed; IQ1_S tables closed (build too dear); block4/rowpair of clprefill were register packings, no tables; no lane tried tables with many rows per table in the prompt

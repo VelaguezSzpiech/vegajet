@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Sum over the cards and the norm behind it, three rows of the draft block in one launch. Layout and roles: core/hy41_draft_site.hpp.
-#include "ops/kernels/vj_hy41_draft_common.hiph"
-#include "ops/kernels/vj_hy41_lines.hiph"
+#include "ops/kernels/hy41/vj_hy41_draft_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_lines.hiph"
 #include "core/hy41_draft_site.hpp"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::draft;

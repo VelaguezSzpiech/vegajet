@@ -1,0 +1,225 @@
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -36,6 +36,10 @@
+ #include "core/hy41_step.hpp"
+ #include "core/hy41_serve.hpp"
+ #include "core/hy41_prefix.hpp"
++#include "tools/hy41/slots/native_batch.hpp"
++#ifndef HY41_WITH_PROMPT
++#error The optional raw batch requires the merged prompt host.
++#endif
+ #include "tools/hy41_determinism.hpp"
+ #include "core/kfd_device.hpp"
+ #include "core/quiesce.hpp"
+@@ -92,31 +96,44 @@
+     double arena = 0; float spec_conf = 0.7f; Serve serve;
+     uint32_t rest_ms = 0;
+     std::vector<Case> cases;
++    std::unique_ptr<slots::RawBatch> raw_batch;
++    uint32_t raw_width = 0;
++    const auto raw_length = [&](const std::string& value) {
++        try { return slots::raw_number(value); }
++        catch (const std::exception& e) { die(e.what()); }
++    };
+ #ifdef HY41_WITH_PROMPT
+     uint32_t prompt_way = 26, prompt_rows = 64, prompt_limit = 512, prompt_rest = 0; bool prompt_hash = false; std::string prompt_mod;      // prompts of at least prompt_limit tokens go through the prefill; a case named sw-.. always, gr-.. never
+ #endif
+     for (int i = 1; i < argc; ++i) {
+         const std::string a = argv[i];
+         const auto next = [&] { if (++i >= argc) die(a + " needs a value"); return std::string(argv[i]); };
+-        if (a == "--cache") { const std::string v = next(); if (v != "q8" && v != "q6" && v != "q5") die("--cache q8, q6 or q5"); cache_form = v == "q8" ? far::kFar8 : v == "q6" ? far::kFar6 : far::kFar5; } else if (a == "--model") model = next(); else if (a == "--table") table = next(); else if (a == "--no-table") no_table = true;
++        if (a == "--independent-raw") {
++            if (i != 1) die("--independent-raw must be the first option");
++            try { raw_width = slots::raw_width(next()); }
++            catch (const std::exception& e) { die(e.what()); }
++        }
++        else if (a == "--cache") { const std::string v = next(); if (v != "q8" && v != "q6" && v != "q5") die("--cache q8, q6 or q5"); cache_form = v == "q8" ? far::kFar8 : v == "q6" ? far::kFar6 : far::kFar5; } else if (a == "--model") model = next(); else if (a == "--table") table = next(); else if (a == "--no-table") no_table = true;
+         else if (a == "--mod") mod = next(); else if (a == "--out") out_dir = next();
+         else if (a == "--case") {
+             std::stringstream s(next()); std::string file, g, list, x; Case c;
+             if (!std::getline(s, c.name, ':') || !std::getline(s, file, ':') || !std::getline(s, g, ':')) die("--case NAME:FILE:GEN:POSITIONS");
+-            c.gen = std::stoul(g);
++            c.gen = raw_width ? raw_length(g) : std::stoul(g);
+             if (std::getline(s, list, ':')) { std::stringstream l(list); while (std::getline(l, x, ',')) c.at.insert(std::stoul(x)); }
+             if (std::getline(s, x)) { if (x.rfind("nudge=", 0) == 0) { c.nudge_at = uint32_t(std::stoul(x.substr(6))); if (c.nudge_at >= kDim) die("nudge=N: N below 3072"); x = "nudge"; } c.nudge = x == "nudge" || x == "nudge+trace"; c.trace = x == "trace" || x == "nudge+trace"; if (!c.nudge && !c.trace) die("the fifth field of --case is nudge, nudge=N (which input value), trace or nudge+trace"); }
+-            if (file.rfind("zeros=", 0) == 0) c.tokens.assign(std::stoul(file.substr(6)), 0u);
++            if (file.rfind("zeros=", 0) == 0) c.tokens.assign(raw_width ? raw_length(file.substr(6)) : std::stoul(file.substr(6)), 0u);
+             else {
+                 FILE* f = std::fopen(file.c_str(), "rb"); if (!f) die("cannot open " + file);
+-                uint32_t t; while (std::fread(&t, 4, 1, f) == 1) { if (t >= kVocab) die("token out of range"); c.tokens.push_back(t); }
++                uint32_t t; while (std::fread(&t, 4, 1, f) == 1) { if (t >= kVocab || (raw_width && c.tokens.size() == kMaxContext)) die("token out of range"); c.tokens.push_back(t); }
++                if (raw_width && (std::ferror(f) || std::ftell(f) != long(c.tokens.size() * sizeof(uint32_t))))
++                    die("partial or unreadable token file");
+                 std::fclose(f);
+             }
+             if (c.tokens.empty()) die("no tokens in " + file);
+             if (!c.at.empty() && out_dir.empty()) die("positions to dump need --out DIR");
+             cases.push_back(c);
+         }
+-        else if (a == "--context") context = std::stoul(next()); else if (a == "--layers") layers = std::stoul(next()); else if (a == "--start-pos") start_pos = std::stoul(next());
++        else if (a == "--context") context = raw_width ? raw_length(next()) : std::stoul(next()); else if (a == "--layers") layers = std::stoul(next()); else if (a == "--start-pos") start_pos = std::stoul(next());
+         else if (a == "--twice") { std::stringstream ws(next()); std::string l; while (std::getline(ws, l, ',')) twice.push_back(uint32_t(std::stoul(l))); }   // layers: in steps of --stamp their products run twice in a row, the second time with weights in L2
+         else if (a == "--stamp") {                       // CASE:FROM:COUNT, stamps these steps of the case in every entry and prints them per entry
+             std::stringstream q(next()); std::string n, f, k;
+@@ -282,6 +299,16 @@
+     if (any_q8s && context > kMirrored && !far_ctx) die("q8s is not enabled for striped context");
+     if (table.empty() == !no_table) die("give --table PART2, or --no-table for runs with zero Engram rows");
+     if (cases.empty() && !serve.on()) die("no --case");
++    if (raw_width) {
++        if (serve.on() || !far_ctx || start_pos || no_table || layers != kLayers || profile ||
++            !stamp_at.empty() || prompt_hash || arms.size() != 1 || order.size() != 1 ||
++            arms[0].k < raw_width || !arms[0].spec || !arms[0].draft8 || arms[0].mri ||
++            arms[0].dmri || arms[0].on.split_q || arms[0].kgate || arms[0].apart)
++            die("independent raw requires one native Q8 draft-resident row arm and plain cases");
++        try { raw_batch = std::make_unique<slots::RawBatch>(raw_width, context, cache_form, cases); }
++        catch (const std::exception& e) { die(e.what()); }
++        std::printf("PRIVATE_MODE slots=%u replicated=1 draft_loaded=1 speculation=0 serving=0\n", raw_width);
++    }
+     // Kernels of the arm in packing order (tools/hy41_icache.py --emit), next kernels only where a mixing site follows.
+     // --code-list FILE[,FILE2[,FILE3]]: FILE for @site, FILE2 for @site2, FILE3 for @site3. Every arm needs the list of exactly its own kernels: one for more kernels cost 170 us a step.
+     std::map<std::string, std::vector<kfd::Device::PackItem>> pack_lists;
+@@ -358,7 +385,8 @@
+     }
+     if (far_ctx) {
+         const uint64_t tiles = key_row((context - 1u) / kPool) + 1u, cache = kSparseLayers * (far::packed_bytes(context, cache_form) + tiles * (kIdxDim * uint64_t(kIndexKeyBytes) + kScreenBytes)) + kSiteRowsMax * (7u * far::kRegionBytes + 4ull * attn::scan_tmp(uint32_t(tiles)));
+-        arena = std::min(30.05, arena + double(cache) / double(kGiB));      // at most 30.2 GiB of a card in use, inboxes and queues included
++        const uint64_t extra = raw_batch ? (raw_width - 1u) * raw_batch->layout.bytes() : 0u;
++        arena = std::min(30.05, arena + double(cache + extra) / double(kGiB));      // at most 30.2 GiB of a card in use, inboxes and queues included
+         std::printf("context %u: packed cache %s, %.3f GiB with its index on every card, arena %.2f GiB\n", context, cache_form == far::kFar8 ? "q8" : cache_form == far::kFar6 ? "q6" : "q5", double(cache) / double(kGiB), arena);
+     }
+     // VJ_VRAM_KERNARG=1 in the environment puts the kernel arguments into card memory: 0.7 to 1.9 us less per launch (MEASURED by lane q8 on one card).
+@@ -421,6 +449,7 @@
+             alloc_step(get_near, kTopPositions, layers, false, false); const uint64_t base = n; n = 0; alloc_step(get_far, context, layers, false, true); far::alloc(get_far, context, cache_form, layers);
+             for (uint32_t c = 0; c < kCards; ++c) room.add(c, "packed cache and selected pools", n - base);
+         }
++        if (raw_batch) raw_batch->charge(room);
+         Prompt::plan(room, prompt_way, context, prompt_rows, cache_form); room.print(); if (!room.check()) die(room.error); prompt_room = std::make_unique<Room>(room);
+     }
+     hy41_heat::check(); prompt.open({&dev, prompt_mod, model, table, context, &loader, prompt_copies, prompt_order, [&](uint32_t c, const char* n, uint64_t bytes) { return prompt_get(c, n, bytes); }, [&](uint32_t c, uint64_t va, uint64_t n, const char* what) { prompt_known(c, va, n, what); }, [&](const std::string& e) { die(e); }}, prompt_way, prompt_rows);
+@@ -679,6 +708,10 @@
+                 q.b.inputs = input_host.va + m * sizeof(StepInputs);
+                 if (on.screen) q.thr = thr0 + m * thr_bytes;
+                 if (far_ctx) q.far = rows.row(far_b, m);
++                if (raw_batch && m && m < raw_width) {
++                    try { raw_batch->bind(q.b, q.far, get_one); }
++                    catch (const std::exception& e) { die(e.what()); }
++                }
+                 row_set[c].push_back(q);
+             }
+         }
+@@ -1125,7 +1158,8 @@
+         if (A.trips && (!own || first) && !trips_patch(plist, layers)) die("@trips: the list has not the expected launches on card " + std::to_string(c));
+         if (A.in16 && (!own || first) && !in16_patch(plist, layers)) die("@in16: not one launch a layer to change on card " + std::to_string(c));
+         if (A.gate1 && (!own || first) && !gate1_patch(plist)) die("@gate1: no Engram mixing of @trips on card " + std::to_string(c));
+-        if (far_row) { far::Buffers fb = row_set[c][m].far; for (uint32_t p = 0; p < kCards; ++p) fb.inbox[p] = peers[p] + far_inbox; if (const std::string e = far::patch(plist, w[c], bs, fb, c, true_pos, m, layers, fused_query); !e.empty()) die("position " + std::to_string(true_pos) + ", card " + std::to_string(c) + ": " + e); }
++        if (far_row) { far::Buffers fb = row_set[c][m].far; for (uint32_t p = 0; p < kCards; ++p) fb.inbox[p] = peers[p] + far_inbox; if (raw_batch) slots::separate_inbox(fb, m);
++            if (const std::string e = far::patch(plist, w[c], bs, fb, c, true_pos, raw_batch ? 0u : m, layers, fused_query); !e.empty()) die("position " + std::to_string(true_pos) + ", card " + std::to_string(c) + ": " + e); }
+     };
+     const auto check_list = [&](uint32_t c, uint32_t pos, const std::vector<Launch>& list, const std::vector<uint8_t>& barrier) {
+         try {
+--- a/tools/hy41_engine_rows.inc
++++ b/tools/hy41_engine_rows.inc
+@@ -22,6 +22,9 @@
+     std::map<std::pair<std::string, int>, Part> parts_k[kCards];
+     uint32_t stamped_k = 0, passes = 0, used_early = 0, noted = 0;
+     std::vector<std::vector<double>> distinct(kCards, std::vector<double>(kLayers));     // @mri: distinct experts per layer, summed over the noted passes
++    // A native independent case has its own absolute position, even when
++    // adjacent global rows are at different points in long conversations.
++    const auto row_pos = [&](uint32_t pos, uint32_t m) { return raw_batch ? raw_batch->pos(m) : pos + m; };
+     // The merged lists of a pass do not depend on its tokens. They are built while the draft step runs, for every number of rows it may ask for, one thread per
+     // card; only from lists that have passed the address check. A pass at another position or tag builds its own.
+     struct Early { bool ok = false, first = false; uint32_t pos = 0, tag = 0, site = 0, epoch = 0, sepoch = 0, et = 0, es = 0, ee = 0, ese = 0; std::vector<RowLaunch> out[kCards]; std::vector<RowLaunch>* list[kCards]{}; };   // list: out, or that of a plan
+@@ -53,7 +56,7 @@
+     };
+     static Early early[kSiteRowsMax + 1u];
+     for (Early& e : early) e.ok = false;
+-    const auto merge_opts = [&](uint32_t c) -> RowsOpts { return {A.lines, A.serial, A.many, A.exp, rows_exp[c], A.attn, rows_closed[c], A.rsplit, A.share, A.few, A.onelist, A.duo, A.relay, one_age >= 500u, A.rmc, A.pair, A.walk, A.touch, A.once, A.rmq, A.ktrips, A.in16, A.on.engram3 ? &en2[c] : nullptr, A.kgate, A.oneplain}; };
++    const auto merge_opts = [&](uint32_t c) -> RowsOpts { return {A.lines, A.serial, A.many, A.exp, rows_exp[c], A.attn, rows_closed[c], A.rsplit, A.share, A.few, A.onelist, A.duo, A.relay, one_age >= 500u, A.rmc, A.pair, A.walk, A.touch, A.once, A.rmq, A.ktrips, A.in16, A.on.engram3 ? &en2[c] : nullptr, A.kgate, A.oneplain, bool(raw_batch)}; };
+     // Merged lists that are kept and patched (core/hy41_rows_patch.hpp); [0]: a pass with one row. Without a plan, or where the form changes with the position, build_early merges as before and counts it.
+     static RowsPlan plans[kCards][4][kSiteRowsMax + 1u];
+     if (plans_of != entry) { for (auto& x : plans) for (auto& y : x) for (RowsPlan& z : y) z.ok = false; plans_of = entry; }
+@@ -116,10 +119,11 @@
+             std::vector<const std::vector<Launch>*> ls;
+             bool fresh_list = false;
+             for (uint32_t m = 0; m < k; ++m) {
++                if (raw_batch && cache_region(row_pos(pos, m)) != region) die("private cache region");
+                 CachedList& cl = first ? lists_1[c][region] : lists_k[c][region][m];
+                 if (!cl.ready) {
+                     std::vector<Placed> plist;
+-                    make_placed(A.on, c, pos + m, plist, m, first);
++                    make_placed(A.on, c, row_pos(pos, m), plist, m, first);
+                     cl.list.clear(), cl.barrier.clear();
+                     for (const Placed& q : plist) cl.list.push_back(q.x), cl.barrier.push_back(q.barrier ? 1u : 0u);
+                     if (A.on.screen && rows_own_thresholds(cl.list, row_set[c][m].thr) != 2u) die("several rows: thresholds of the head");
+@@ -127,8 +131,8 @@
+                     cl.ready = fresh_list = true;
+                 }
+                 uint32_t ct = tag, cn = site_tag_next, ce = attn_epoch_next, cse = attn_sepoch_next;
+-                apply_launch_patch(cl.list, cl.patch, pos + m, ct, cn, ce, cse);
+-                if (fresh_list) check_list(c, pos + m, cl.list, cl.barrier);         // before the boxes move: each row is a legal plain step
++                apply_launch_patch(cl.list, cl.patch, row_pos(pos, m), ct, cn, ce, cse);
++                if (fresh_list) check_list(c, row_pos(pos, m), cl.list, cl.barrier);         // before the boxes move: each row is a legal plain step
+                 et = ct, es = cn, ee = ce, ese = cse;
+                 ls.push_back(&cl.list);
+             }
+@@ -177,19 +181,20 @@
+         for (uint32_t m = 0; m < k; ++m) {
+             if (A.soon) {
+                 decode_q8_row_fast(emb_table + uint64_t(toks[m]) * emb_row, kDim, in[m].embedding);
+-                if (pos + m < kTopPositions) std::memcpy(in[m].rope, rope_at.data() + size_t(pos + m) * kRopeBytes, kRopeBytes);
+-                else { static StepInputs far_rope; fill_rope(far_rope, pos + m); std::memcpy(in[m].rope, far_rope.rope, kRopeBytes); }
++                if (row_pos(pos, m) < kTopPositions) std::memcpy(in[m].rope, rope_at.data() + size_t(row_pos(pos, m)) * kRopeBytes, kRopeBytes);
++                else { static StepInputs far_rope; fill_rope(far_rope, row_pos(pos, m)); std::memcpy(in[m].rope, far_rope.rope, kRopeBytes); }
+                 continue;
+             }
+             decode_q8_row(emb_table + uint64_t(toks[m]) * emb_row, kDim, emb.data());
+             std::memcpy(in[m].embedding, emb.data(), sizeof in[m].embedding);
+-            StepInputs rope; fill_rope(rope, pos + m);
++            StepInputs rope; fill_rope(rope, row_pos(pos, m));
+             std::memcpy(in[m].rope, rope.rope, kRopeBytes);
+         }
+         const auto look_up = [&] {                               // the Engram rows of all tokens: those of layer 1 out of RAM, the others start to be read
+             for (uint32_t m = 0; m < k; ++m) {
+                 uint64_t id[4][16];
+-                engram_ids(loader.meta, toks[m], token_at(int64_t(pos + m) - 1), token_at(int64_t(pos + m) - 2), id);
++                if (raw_batch) engram_ids(loader.meta, toks[m], raw_batch->previous(m, 1), raw_batch->previous(m, 2), id);
++                else engram_ids(loader.meta, toks[m], token_at(int64_t(row_pos(pos, m)) - 1), token_at(int64_t(row_pos(pos, m)) - 2), id);
+                 std::memcpy(&ids[m * 64u], id, sizeof id);
+             }
+             for (uint32_t e = 0; e < 4u; ++e) for (uint32_t m = 0; m < k; ++m) for (uint32_t r = 0; r < 16u; ++r) {
+@@ -371,6 +376,7 @@
+     Row res[kSiteRowsMax];
+     uint32_t pos = 0, from_prompt = 0, reused = 0; bool halt = false; const auto ask0 = Clock::now();
+     const auto cool = [&](bool ease = true) { if (const int q = ease && serve.on() ? Serve::ease_us() : 0) std::this_thread::sleep_for(std::chrono::microseconds(q)); for (bool p = false; Serve::hot(p) && !vj_quiesce_requested(); p = true) std::this_thread::sleep_for(std::chrono::milliseconds(40)); };      // between two passes
++#include "tools/hy41/slots/native_run.inc"
+     const auto rings = [&](bool save) {                          // window rings and raw index rows of the whole model, into host memory and back
+         static std::vector<uint8_t> kept[kCards]; std::vector<std::thread> t; std::string bad[kCards]; const uint64_t w = kWindowRing * uint64_t(kCacheRowBytes), r = kRawRing * 512ull;
+         for (uint32_t c = 0; c < kCards; ++c) { finish(c); kept[c].resize((layers - kSparseLayers) * w + kSparseLayers * r); uint64_t at = 0;
+--- a/core/hy41_rows_step.hpp
++++ b/core/hy41_rows_step.hpp
+@@ -105,7 +105,7 @@
+ struct RowLaunch { Launch x; bool barrier; uint8_t rows; uint8_t row; uint32_t site; };   // rows: how many this launch computes, from `row` on; site: index in the plain list
+ // Buffers of the expert kernels for several rows, one set per card, zero before the first pass.
+ struct RowsExperts { uint64_t list = 0, x = 0, boost = 0, part = 0, done = 0, status = 0, part64 = 0, sync64 = 0; };   // the last two only with gu64
+-struct RowsOpts { bool lines = true, serial = false, dense = false, experts = false; RowsExperts e; bool attn = false; uint64_t closed = 0; bool split = false; bool share = false; bool few = false; bool onelist = false, duo = false, relay = false, relay_one = false, rmc = false, pair = false; uint32_t walk = 0; bool touch = false, once = false, rmq = false, trips = false, in16 = false; const En2Buffers* engram3 = nullptr; bool kgate = false; bool one_mix = false; };   // trips: values, attention input, close, Engram and argmax with fewer trips to memory one after the other (vj_hy41_rkt.hip).   // rmq: Q/K/norm of the attention with one weight read for all rows (vj_hy41_rmq.hip).   // once: expert gate/up decodes each weight once for all rows, one task a group (vj_hy41_gu_s64_rows_*_o).   // touch: ffn_out keeps its activations in level 2 (vj_hy41_rows_lane8t_k#).   // walk: 0 or the matrix rows of a sending group, 16 or 8: router, down and shared gate/up with one pass over the weights for all rows (vj_hy41_split_first_walk.hip).   // pair: expert down IQ4_XS reads the pieces of a cache line together.   // rmc: attention core with 512 threads and shared keys (vj_hy41_rmc.hip).   // onelist: the choice of 16 makes the list of experts as well.   // share: attention input and gate with one weight read for all rows (rows_share); closed: 64 zero bytes on the card for vj_hy41_rm_core
++struct RowsOpts { bool lines = true, serial = false, dense = false, experts = false; RowsExperts e; bool attn = false; uint64_t closed = 0; bool split = false; bool share = false; bool few = false; bool onelist = false, duo = false, relay = false, relay_one = false, rmc = false, pair = false; uint32_t walk = 0; bool touch = false, once = false, rmq = false, trips = false, in16 = false; const En2Buffers* engram3 = nullptr; bool kgate = false; bool one_mix = false; bool independent = false; };   // trips: values, attention input, close, Engram and argmax with fewer trips to memory one after the other (vj_hy41_rkt.hip).   // rmq: Q/K/norm of the attention with one weight read for all rows (vj_hy41_rmq.hip).   // once: expert gate/up decodes each weight once for all rows, one task a group (vj_hy41_gu_s64_rows_*_o).   // touch: ffn_out keeps its activations in level 2 (vj_hy41_rows_lane8t_k#).   // walk: 0 or the matrix rows of a sending group, 16 or 8: router, down and shared gate/up with one pass over the weights for all rows (vj_hy41_split_first_walk.hip).   // pair: expert down IQ4_XS reads the pieces of a cache line together.   // rmc: attention core with 512 threads and shared keys (vj_hy41_rmc.hip).   // onelist: the choice of 16 makes the list of experts as well.   // share: attention input and gate with one weight read for all rows (rows_share); closed: 64 zero bytes on the card for vj_hy41_rm_core
+ template <class T> inline bool rows_get(const Launch& x, T& a) { if (x.bytes != sizeof a) return false; std::memcpy(&a, x.ka, sizeof a); return true; }
+ template <class T> inline Launch rows_put(const Launch& like, const char* kernel, const char* what, uint32_t gx, uint32_t block, const T& a) {
+     static_assert(sizeof a <= sizeof like.ka);
+@@ -622,6 +622,16 @@
+             out.push_back({x, barrier[i] != 0, uint8_t(k), 0, uint32_t(i)});
+             continue;
+         }
++        // The consecutive-position kernels assume one mutable KV. Preserve
++        // scalar semantics at these sites, retaining the shared projections,
++        // dense and MoE kernels as well as the multi-row far query.
++        if (o.independent && (is_lin_core(a.kernel) || !std::strcmp(a.kernel, "vj_hy41_lin_qk") ||
++            !std::strcmp(a.kernel, "vj_hy41_lin_qk_t") ||
++            (far::is_far_kernel(a.kernel) && std::strcmp(a.kernel, "vj_hy41_far_query")))) {
++            for (uint32_t m = 0; m < k; ++m)
++                out.push_back({(*lists[m])[i], true, 1, uint8_t(m), uint32_t(i)});
++            continue;
++        }
+         Launch many[3];
+         if (o.dense && rows_dense(lists, i, many[0])) { if (o.touch) rows_touch(many[0]); out.push_back({many[0], barrier[i] != 0, uint8_t(k), 0, uint32_t(i)}); continue; }
+         if (o.split && k > 1u && rows_split(lists, i, many[0])) { if (o.walk && !std::strcmp(many[0].kernel, "vj_hy41_split_first2_rows") && !split_first_walk(many[0], o.walk)) return fail("router, down and shared gate/up in one pass"); out.push_back({many[0], barrier[i] != 0, uint8_t(k), 0, uint32_t(i)}); continue; }

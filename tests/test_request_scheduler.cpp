@@ -358,7 +358,7 @@ int main() {
         }
         std::printf("  fixed-slot context: raw/drafted output and terminal reason match\n");
     }
-    // Published workshop/replays/real_swarm.jsonl fan-outs and output budgets.
+    // Published vegajet-workshop replays/real_swarm.jsonl fan-outs and output budgets.
     // Synthetic prompts sit right at a small physical cap. These are replay
     // shapes for correctness, not a replay of model content or a throughput test.
     for (const auto& shape : {std::make_pair(10u, 1024u), {16u, 384u}, {24u, 1536u}, {30u, 4096u}}) {

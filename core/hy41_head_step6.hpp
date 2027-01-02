@@ -2,7 +2,7 @@
 // Drop-in integration helper for 6-bit exact screened output matrix v2 (replaces head_step.hpp for synth +screen6).
 #pragma once
 #include "core/hy41_head_step.hpp"
-#include "ops/kernels/vj_hy41_head_abi6.hpp"
+#include "ops/kernels/hy41/vj_hy41_head_abi6.hpp"
 
 namespace vegajet::hy41 {
 struct Head6Side {
