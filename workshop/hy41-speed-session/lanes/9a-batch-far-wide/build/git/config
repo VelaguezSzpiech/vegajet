@@ -1,6 +1,0 @@
-[core]
-	repositoryformatversion = 0
-	filemode = true
-	bare = false
-	logallrefupdates = true
-	worktree = /srv/dev-bulk/builds/hy41/multi-opt/lanes/9a-batch-far-wide/source

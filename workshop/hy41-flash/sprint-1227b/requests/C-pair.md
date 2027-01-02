@@ -1,8 +1,0 @@
-D only: request C-pair-01 isolated needle8 exact (not a speed claim), parent A with C-01 + C-04 only. Unchanged earlier approved way31 128-row planner (one 1024-thread WG, 16 waves like the existing 64 planner; *not* a streaming GEMV). **Check with coordinator that the 240-wave gate is for streaming GEMVs, not this legacy planner, before running.** Normal guard, default heat thresholds, shortened segments and twice the Brake debt per pair + extra hard-pause checks. C-04.md has evidence. Runtime copy sets --prompt-way 31 --prompt-rows 128 only; no scales, no decode changes. After approval, normal gates from spd/src:
-```
-cp -n /srv/dev-bulk/builds/hy41/s1227b/spc/C-pair-01.json ../work/C-pair-01.json
-HY41_PRE_INTERVALS=1 bash ../work/test.sh C-pair-01
-```
-Need 6/6, raw/draft outputs + hashes equal to A, heat, memory, no RAS, all checks. Optional interval env is diagnostic and may not survive queue. No requests to bypass any checks. If exact request coordinator-approved uninstrumented A/B/A only with valid proof. Rollback A. Please report refusal or exact via ledger.
-
-14:40 integration note D: merge.sh currently links `$p/obj/prompt.o`. For C-pair recompile tools/hy41_prompt.cpp as well as engine.cpp from C-01 + C-04 on top of A+B; link new prompt.o for both stand-in and device. Copy `$DEV_BULK/builds/hy41/s1227b/spc/planmod/vj_hy41_prefill_rows128.hsaco` to pmod, regenerate pmod/SHA256SUMS, append `grep "^vj_hy41_prefill_rows128.hsaco " $DEV_BULK/builds/hy41/s1227b/spc/pair/index.txt` to index_all.txt, and set --prompt-way 31 --prompt-rows 128 for replay AND service (candidate-only hy41_serve.py). No other module changes. Do not mix in C-02/03/07 without separate screens.

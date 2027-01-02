@@ -7,7 +7,7 @@ The adapter is intended to change reasoning length and time to a *correct*
 answer, not necessarily decode tokens/s. No MI50 speed, quality or task-time
 improvement is established by this PR.
 
-**Do not confuse R5d with the workstation’s already deployed [Concise](../../workshop/mistral-nano/SWARM.md#concise-and-alternative-weights) adapter.** Concise is a per-request, thinking-only residual on specific Fast/staged services. This experiment is a fixed whole-trunk Q8 fold, including non-thinking tokens. The workshop’s time-to-answer gains belong to Concise, not R5d. Neither arm changes the golden swarm default.
+**Do not confuse R5d with the workstation’s already deployed [Concise](https://github.com/VelaguezSzpiech/vegajet-workshop/blob/main/mistral-nano/SWARM.md#concise-and-alternative-weights) adapter.** Concise is a per-request, thinking-only residual on specific Fast/staged services. This experiment is a fixed whole-trunk Q8 fold, including non-thinking tokens. The workshop’s time-to-answer gains belong to Concise, not R5d. Neither arm changes the golden swarm default.
 
 ## Build the overlay off-GPU
 
@@ -187,7 +187,7 @@ The candidate always consumes the reference continuation, even on disagreement. 
 * Recompiled both overlays from genuine public inputs and byte-compared with the prior versions: unchanged. At each scale the native loader verified 29 replacements, 1,046 untouched tensors and all 87 TP matrix slices. Flipping one payload bit failed the digest gate.
 * `tests/nano_rslora_wave64.py` sampled four real rows at every site for each of the three arms (87 cases); deterministic input vectors, not owner prompt activations. The CPU source-level wave64 Q8 dot matched an independent NumPy quantized-activation reference to max absolute error 4.48e-8. IronGate `36ea91f6280f` also executed the repository’s **shipped, model-independent** `vj_gemv_q8_fused.hsaco` on all 87 cases; maximum paired simulated timing difference was 0.0 µs. This is one sampled kernel shape per site, not a 0% end-to-end forecast. No new decode kernel exists.
 * IronGate self-test: 45 value and 3 barrier checks; all 59 bundled whole-kernel timing replays passed, mean error 6.6%, worst 27.9%. General Iron Rule suite: 120 passed, 9 skipped. Matching LLVM 21 compile-only HIP-shim objects for base and draft were byte-identical; that shim is not a functional oracle and an execution attempt failed output parity. The reported compiled-kernel replay above uses the real shipped object, not the shim object.
-* The [published on-rig Nano MRI](../../workshop/mri/all-engines-20261227/nano/SUMMARY.md) measured one step at 600/8K and **200 W**, and explicitly reports acceptance-dependent variation. It is not a sustained 175 W, 8/10×250K R5d baseline. No measured improvement is claimed.
+* The [published on-rig Nano MRI](https://github.com/VelaguezSzpiech/vegajet-workshop/blob/main/mri/all-engines-20261227/nano/SUMMARY.md) measured one step at 600/8K and **200 W**, and explicitly reports acceptance-dependent variation. It is not a sustained 175 W, 8/10×250K R5d baseline. No measured improvement is claimed.
 
 ### Repeat the host integration tests
 

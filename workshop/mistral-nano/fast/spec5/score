@@ -1,8 +1,0 @@
-#!/bin/bash
-set -euo pipefail
-export VJ_ALLOW_GPU=0 OPENBLAS_NUM_THREADS=1
-cd /srv/dev-bulk/builds/m5n/fast/spec5
-sha256sum --quiet -c pre.sha256
-python3 -IB analyze.py |tee analyze.log
-vj suite score nano --profile both --single-corpus "$PWD/single.jsonl" --swarm-corpus "$PWD/swarm.jsonl" --arm first --arm test --arm last --runner "python3 -IB $PWD/replay.py" --out "$PWD/suite.jsonl" >summary.log
-tail -10 summary.log

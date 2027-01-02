@@ -1,7 +1,0 @@
-set -eu
-cd "$B/joint/slim"; export TMPDIR="$PWD/tmp" VJ_ALLOW_GPU=0 LD_LIBRARY_PATH=/srv/dev/opt/therock-7.12/lib
-m=$1; k=$2
-test -x bin/sim$m && grep -q '^11 of 11 functions' iron.log && grep -q "PASS M$m K$k " cpu.log
-SUMMARY="$PWD/$m-$k.json" /srv/dev/projects/irongate/sim/forecast "$PWD/bin/sim$m" "$R/work" "$k" real 256 > "$m-$k.log" 2>&1 || { tail -5 "$m-$k.log";exit 1; }
-grep -q 'CPU/stock/slim+guards exact' "$m-$k.log"
-grep slim_down4 "$m-$k.log"

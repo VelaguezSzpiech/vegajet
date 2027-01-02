@@ -1,9 +1,0 @@
-set -eu
-name="$1"
-bash "$B/newbench" "$@"
-cd "$B/$name"
-cp "$B/gates/work/port/"*.co .
-sha256sum vj_m5n_engine long20_*.co >SHA256SUMS
-sha256sum --quiet -c SHA256SUMS
-cd "$P"; python3 -B tests/m5n_fast_emu/poll_check.py "$B/$name"/*.co
-(git ls-files --modified; git ls-files 'ops/kernels/m5n/*' 'tools/m5n/*' | grep -E '\.(cpp|hpp|inc|hip|hiph|sh)$'; git ls-files -o --exclude-standard ops/kernels/m5n tools/m5n) | sort -u | xargs sha256sum > "$B/$name.sources"

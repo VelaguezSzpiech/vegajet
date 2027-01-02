@@ -1,7 +1,0 @@
-{
- "id":"hy41-rmp", "context":8192,
- "changes":[{"op":"kv_read","before_us":93.50531,"after_us":75.50531,
- "before":{"label":"MEASURED","source":"mri/1227/passes_all.csv 8K drafts M4 card0 attention stamp groups incl gate over 42 layers: (2013.6 sparse + 1913.6 window)/42. The index_store suffix is stale; store=0 on the sparse cores."},
- "after":{"label":"DERIVED","source":"Keep 30 window groups and full MRI residual. Subtract 12*floor(0.75*min(155.12-69.83,151.26-64.81))/42=18 us averaged over 42 layers. spb/work/rmp-sim.log standalone M4; reserve 25% of simulator delta for cache/overlap. No other launch credit."},"launches_saved":0}],
- "refuted_if":"Any different token, logit hash, latent or gate bit; 8K paired plain four-row pass saving below 756 us versus query-only. No raw or deep claim."
-}

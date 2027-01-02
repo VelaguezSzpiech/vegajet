@@ -1,5 +1,0 @@
-#!/bin/bash
-# Ends as soon as a lane has a new briefing, card request, trial or a finished/blocked status; prints what changed. Max 3 h.
-cd /srv/dev/projects/ds41-iq1m; L="flow attn csa experts xdown astra dspark dshead dsdense dsmoe"; s=main/work/.watch
-f(){ echo "cardruns $((($(wc -l < CARD-LOG.tsv)-$(cat main/work/.runs))/12))"; grep -hc . main/work/INBOX.md 2>/dev/null | sed "s/^/main INBOX /"; tail -n +2 CARD-LOG.tsv | grep -E "rc=75" | cut -c1-140; for l in $L; do for x in UNDERSTANDING.md CARD.md; do [ -s $l/work/$x ] && echo "$l $x $(sha256sum < $l/work/$x | cut -c1-12)"; done; grep -hE '^(DONE|BLOCKED)' $l/work/STATUS 2>/dev/null | sed "s/^/$l STATUS /"; n=$(grep -c SENT-BACK $l/work/rounds.log 2>/dev/null); echo "$l sentback ${n:-0}"; done; }
-sleep 10; f > $s; for i in $(seq 360); do f > $s.new; if ! cmp -s $s $s.new; then sleep 60; f > $s.new; diff $s $s.new | grep '^>'; mv $s.new $s; echo "last runs:"; tail -n 10 CARD-LOG.tsv | cut -c1-190; exit; fi; sleep 30; done; echo "nothing new in 3 h"

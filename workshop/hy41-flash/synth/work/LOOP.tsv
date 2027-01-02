@@ -1,4 +1,0 @@
-12-25 13:33:17	1	RESULT	real27slide	0	0	VJ_VA_SLIDE: start 0x111000000000, six texts (144 positions, all logits) byte-equal to real26a, all tokens equal, speed unchanged. Trace part empty: --stamp had no effect on steps recorded ahead, fixed
-12-25 14:07:09	1	RESULT	real29nudge	0	0	stopped by the heat guard after 43 of 48 nudges; en, de, code, tool, zero complete and passed the rule for gu64 (slide/verdict5.log), own waits for nudges 4 to 8
-12-25 14:15:11	1	RESULT	real29own	0	0	cancelled in the queue by the coordinator, nothing ran; follows as real29own2
-12-25 14:53:01	1	RESULT	real29own2	0	0	exactness run: gu64 passes the rule on the sixth text (ratio 1.00), all six pass; gu64 is the base since 14:28

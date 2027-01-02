@@ -1,3 +1,0 @@
-set -eu
-gpuq explain --cards 0,1,2
-gpuq run --cards 0,1,2 --power-cap 175 --max-sec 60 --wait 30 --purpose nano-register --desc "Measure whether overlapping transfers with the following Nano layer speeds ten chats with identical outputs." -- python3 -IB x2mon.py "$1.jsonl" live >"$1.log" 2>&1
