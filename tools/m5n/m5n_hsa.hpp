@@ -24,7 +24,12 @@
 #include "core/ds41_tag_mri.hpp"
 #endif
 
+// Common HSA run layer of the Qwen4 and Nano engines (merge of both copies of tools/m5n/m5n_hsa.hpp).
+// M5N_TAGS and M5N_COW work as before (Nano only).
 namespace vjhsa {
+
+// later - earlier, in ticks. As doubles: a launch can end before the one in front of it, and unsigned that would wrap to a huge time.
+inline double tick_diff(uint64_t later, uint64_t earlier) { return double(later) - double(earlier); }
 
 // Gives the cards back before the process ends (System::release). Without it their memory goes when the kernel cleans up after
 // the process, which can be seconds later. Only the thread that owns the cards may call it: another one could free memory
@@ -36,7 +41,7 @@ inline std::thread::id cards_owner;
     std::exit(code);
 }
 [[noreturn]] inline void die(const std::string& m) {
-    std::fprintf(stderr, "vj_m5n_engine: %s\n", m.c_str());
+    std::fprintf(stderr, "vegajet: %s\n", m.c_str());
     quit(1);
 }
 inline void check(hsa_status_t s, const char* what) {
@@ -222,7 +227,14 @@ struct Queue {
     }
 #endif
     bool profile = false;
-    struct Timed { const Kernel* k; hsa_signal_t s; bool barrier; uint32_t wgs; };
+    struct Timed { const Kernel* k; hsa_signal_t s; bool barrier; uint32_t wgs; int layer; const char* stage; };
+    // Where the recorder is (only read with --profile): every launch adds its busy time, without overlap, to its layer, stage and kernel.
+    int at_layer = -1;
+    const char* at_stage = "";
+    void at(int layer, const char* stage) { at_layer = layer, at_stage = stage; }
+    struct Detail { uint64_t n = 0; double us = 0; uint32_t order = 0; };
+    bool detail_on = false;
+    std::map<std::string, Detail> detail;  // "layer stage kernel/groups"
     std::vector<Timed> timed;
     bool fence_all = false;  // --fence-all: agent fences on every packet (serialises the kernels of a stage)
     // Critical path (--profile): a stage is a barrier packet and the packets that run beside it. Its time counts for the
@@ -387,7 +399,7 @@ struct Queue {
             if (free_signals.empty()) check(hsa_signal_create(1, 0, nullptr, &s), "signal");
             else { s = free_signals.back(); free_signals.pop_back(); hsa_signal_store_relaxed(s, 1); }
             p->completion_signal = s;
-            timed.push_back({&k, s, barrier, gx * gy * gz});
+            timed.push_back({&k, s, barrier, gx * gy * gz, at_layer, at_stage});
         }
         const int scope = system_scope ? HSA_FENCE_SCOPE_SYSTEM : HSA_FENCE_SCOPE_AGENT;
         // A fence on every packet makes the command processor run packets one after another even without the barrier
@@ -456,12 +468,14 @@ struct Queue {
             if (!last) return;
             auto& e = path[last->name + "/" + std::to_string(last_wgs)];
             ++e.first, ++stages;
-            e.second += (double(e0) - double(s0)) * us;
-            if (prev_end) idle_us += (double(s0) - double(prev_end)) * us, span_us += (double(e0) - double(prev_end)) * us;
-            else span_us += (double(e0) - double(s0)) * us;
+            e.second += tick_diff(e0, s0) * us;
+            if (prev_end) idle_us += (double(s0) - double(prev_end)) * us, span_us += tick_diff(e0, prev_end) * us;
+            else span_us += tick_diff(e0, s0) * us;
             prev_end = e0;
         };
-        for (auto& [k, s, barrier, wgs] : timed) {
+        uint64_t busy = 0;
+        uint32_t order = 0;
+        for (auto& [k, s, barrier, wgs, layer, stage] : timed) {
             hsa_amd_profiling_dispatch_time_t t{};
             check(hsa_amd_profiling_get_dispatch_time(sys->gpus[dev], s, &t), "dispatch time");
             if (barrier || !last) close(), s0 = t.start, e0 = t.end, last = k, last_wgs = wgs;
@@ -469,7 +483,14 @@ struct Queue {
             if (t.end > e0) e0 = t.end, last = k, last_wgs = wgs;
             auto& e = times[k->name + "/" + std::to_string(wgs)];
             ++e.first;
-            e.second += (double(t.end) - double(t.start)) * sys->tick_ns * 1e-3;
+            e.second += tick_diff(t.end, t.start) * sys->tick_ns * 1e-3;
+            if (detail_on) {
+                auto& d = detail[std::to_string(layer) + " " + stage + " " + k->name + "/" + std::to_string(wgs)];
+                if (!d.n++) d.order = order;
+                const uint64_t from = std::max(busy, uint64_t(t.start));
+                if (t.end > from) d.us += double(t.end - from) * us;
+                busy = std::max(busy, uint64_t(t.end)), ++order;
+            }
             free_signals.push_back(s);
         }
         close();
