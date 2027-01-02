@@ -1,5 +1,0 @@
-set -eu
-source /srv/dev-bulk/builds/m5n/fast/unified/env
-cd "$B/unified"
-python3 -B offline-only.py --src "$P/ops/kernels/m5n/vj_m5n_wide8.hip" --grid '{"ONCE_M":[4]}' --kernarg-map "$B/path-b/tile/s8/tmp/abi" --offline-only --max-vgpr 40 --work-dir "$PWD/test" --hipcc-flag=-DM5N_PACKED --hipcc-flag=-DM5N_LONG_SWARM --hipcc-flag=-DM5N_TEN --hipcc-flag=-DM5N_WIDE30 --hipcc-flag=-std=gnu++17
-test -s test/v000.hsaco

@@ -1,8 +1,0 @@
-[Unit]
-Description=Watchdog: restart the model installer only when it is genuinely stalled
-
-[Service]
-Type=oneshot
-ExecStart=/srv/ai/work/install-models-watchdog.sh
-Nice=15
-IOSchedulingClass=idle

@@ -1,9 +1,0 @@
-{
- "claim":"Window only: reuse cache registers for block-weighted latent sums. Test recovery of half the measured values+wait interval, not a promotion.",
- "baseline_us":2620, "forecast_us":2241.96,
- "inputs":[{"value":62.38,"label":"MEASURED","source":"attn/work/cards/n3.log first window object 0 incl stamps"},{"value":9,"label":"DERIVED","source":"(120158-89464)/1700/2 cycles to us rounded down; threshold"},{"value":49,"label":"ESTIMATE","source":"hy41-window-v1/PROOF.md v4 schedule"}],
- "iron_rule":[["prove","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--proposal","p.json"]],
- "impact":{"rows":1,"parts":[{"op":"kv_read","block":"attend","layers":30,"delta_us":9}],"step_us_saved":270},
- "refuted_if":"less than 9 us paired saving, above 55 us absolute or any mismatch",
- "checks":{"correct":"hy41_window_probe vs double, real blocks","addresses":"guard pages and explicit window scratch bounds"},"cpu_check":{"log":"attn/work/window4.log"}
-}

@@ -1,3 +1,0 @@
-=== STRICT GATE: /srv/dev-bulk/builds/m5n/release/work/reg1/d16-1.hsaco ===
-kernel                                       VGPR SGPR    LDS  SCR   TEXT FLAT MUL32 BFE64  STATUS
-direct                                         53   62  22592    0   4776    0     5     0  FAIL(vgpr=53>48)

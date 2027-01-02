@@ -1,9 +1,0 @@
-set -eu
-D=/srv/dev/opt/therock-7.12
-export P=/srv/dev/projects/m5n-fast B=/srv/dev-bulk/builds/m5n/fast PATH="$D/lib/llvm/bin:$PATH" VJ_ALLOW_GPU=0 TMPDIR="$PWD/tmp"
-printf 'solo4=640\nsolo8=640\nsolo_down=640\n' >tmp/abi
-bash "$B/verified-build" 'bsolo compiler' "$D/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$P" -I"$P/ops/kernels/m5n" -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -x hip solo.hip -o tmp/solo.bundle
-bash "$B/verified-build" 'bsolo unpack' clang-offload-bundler --type=o --unbundle --input=tmp/solo.bundle --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output=tmp/solo.co
-llvm-objdump -d --mcpu=gfx906 tmp/solo.co >tmp/solo.isa
-python3 -B "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src solo.hip --kernarg-map tmp/abi --require-abi-set tmp/solo.co
-/opt/rocm/llvm/bin/llvm-readelf -S tmp/solo.co |grep '\.text '

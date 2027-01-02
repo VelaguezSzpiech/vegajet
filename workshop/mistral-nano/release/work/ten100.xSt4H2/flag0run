@@ -1,3 +1,0 @@
-set -eu
-gpuq explain --cards 0
-gpuq run --cards 0 --power-cap 175 --max-sec 60 --wait 30 --purpose nano-register --desc "Compare fused Q8 projection and tagged 3-stripe epilogue on local uncached output with the captured reference." -- python3 -IB flag0sample.py "$1.jsonl" screen >"$1.log" 2>&1

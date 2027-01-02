@@ -1,2 +1,0 @@
-#!/bin/sh
-exec $HOME/.hermes/hermes-agent/.hermes/bin/hermes -p vegajet "$@"

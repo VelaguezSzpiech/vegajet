@@ -1,8 +1,0 @@
-#!/bin/bash
-set -euo pipefail
-cd "$(dirname "$0")"
-export S=/srv/dev-bulk/builds/m5n/release/src T=/srv/dev-bulk/builds/m5n/release/src/tools/m5n TMPDIR="$PWD"
-./compile shared16 selector.hip -DM5N_PACKED >shared16.log 2>&1 & h=$!
-./compile shared32 selector.hip -DM5N_PACKED -DIDX_SHARDS=32 >shared32.log 2>&1 & n=$!
-wait "$h"
-wait "$n"

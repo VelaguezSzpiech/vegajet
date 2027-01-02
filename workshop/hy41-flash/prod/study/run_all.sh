@@ -1,3 +1,0 @@
-#!/bin/bash
-# run_all.sh   all cache formats side by side: 768 tokens of real text, logits at 128 positions from 256 on, normal CPU arithmetic (the same for every format)
-MEM=10G /srv/dev/projects/hy41-flash/heavy.sh /srv/dev-bulk/builds/hy41/prod/study/cacheqs /srv/ai/work/hy4.1-flash-iq3_s-xylolabs/Hy4.1-flash-IQ3_S-00001-of-00002.gguf /srv/dev-bulk/builds/hy41/prod/study 128 8 /srv/dev/projects/hy41-flash/ref/work/golden/long.i32 ${N:-768} ${FROM:-256} 4 base,8x8,7x8,6x8,5x8,4x8 > /srv/dev/projects/hy41-flash/prod/study/all.log 2>&1; echo "rc=$?" >> /srv/dev/projects/hy41-flash/prod/study/all.log

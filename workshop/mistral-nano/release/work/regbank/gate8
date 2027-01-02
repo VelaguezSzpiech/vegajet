@@ -1,4 +1,0 @@
-=== STRICT GATE: long20_vj_m5n_reg8.co ===
-kernel                                       VGPR SGPR    LDS  SCR   TEXT FLAT MUL32 BFE64  STATUS
-direct                                         27   36  10240    0   1744    0     0     0  PASS(<=40 6-wave)
-ep                                             10   14      0    0    908    0     0     0  PASS(<=40 6-wave)

@@ -1,5 +1,0 @@
-Implement the following C++20 function in expert.hpp. No nesting omp parallelism in your function. I parallelize expert batches.
-namespace cpumass {
-void one_expert(const uint8_t* w1,const uint8_t* w2,const float* z, int n, float* out);
-}
-w1 and w2 already point to ONE contiguous expert in published GGUF type 39. 4096x768 up, 768x4096 down. Float z[n][768] unquantized inputs. Return float out[n][3][768] local rank contributions, before routing weights and fp16 exchange. n can be 1..640. Exact ABI, published TP split rank0 1376 rank1 1376 rank2 1344 (verify). No weights copy larger than 2 experts. AVX2/FMA/F16C. Use real activations and heldout tensor probes from B/joint/csafe and B/agents/latentprobe, scalar oracle and compare. Check bit accuracy with -ffp-contract=off, active explicit fmaf sites still fused. Aim >1e9 MAC/s on one core. No accuracy or model claims. Model file /srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4/*.gguf.

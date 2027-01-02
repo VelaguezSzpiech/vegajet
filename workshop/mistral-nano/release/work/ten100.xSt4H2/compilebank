@@ -1,3 +1,0 @@
-set -eu
-python3 -B bankrun.py
-xargs -P4 -n1 bash -c 'bash bankmod "$1" >"../n32bank/$1.gate" 2>&1 || { echo "FAILED $1"; tail -9 "../n32bank/$1.gate";exit 1; }; tail -1 "../n32bank/$1.gate"' _ < bankmods

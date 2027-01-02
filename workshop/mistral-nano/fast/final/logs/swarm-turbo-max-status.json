@@ -1,1 +1,0 @@
-{"id": "mistral-5-nano", "profile": "swarm-turbo-max", "lanes": 10, "context_length": 250880, "weights": "heretic", "concise": {"alias": "swarm-turbo-max-concise", "default_scale": 0.85, "scale": 0.85, "think_only": true, "fingerprint": "96f2893034c59200"}}

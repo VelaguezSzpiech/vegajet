@@ -1,7 +1,0 @@
-set -eu
-cd "$B"
-for pair in row_mix_i8:row_mix latent_i8:latent_i8 i8down4:compact i8down8:compact;do
- n=${pair%:*}; f=${pair#*:}
- p=long20_vj_m5n_$n.co
- python3 -B "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src "$P/ops/kernels/m5n/vj_m5n_$f.hip" --kernarg-map "$P/tools/m5n/compact_abi.txt" "$R/work/n32sparse-i8/$p" || echo "failed $p"
-done

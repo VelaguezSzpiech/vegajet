@@ -1,7 +1,0 @@
-12-28 20:50:00	d6476e8ccf61	mean error on kernels 7.28 %, bias -2.1 %, worst 69 %, stored runs up to 45 MB (noted by hand from the run before vj existed)
-12-28 22:00:00	d6476e8ccf61	kernels 7.38 % (bias -2.19, worst 69) single instructions 4.02, first run with the case qwen4 mix
-12-29 02:09:33	d6476e8ccf61	kernels 7.38 % (bias -2.19, worst 69) single instructions 4.02 by family: half A 8.87 half B 7.62 {}
-12-29 02:57:11	d6476e8ccf61	kernels 7.38 % (bias -2.19, worst 69) single instructions 4.02 by family: half A 8.87 half B 7.62 {}
-12-29 03:22:49	d6476e8ccf61	kernels 7.38 % (bias -2.19, worst 69) single instructions 4.02 by family: half A 8.87 half B 7.62 {}
-12-29 03:23:21	d6476e8ccf61	kernels 7.38 % (bias -2.19, worst 69) single instructions 4.02 by family: half A 8.87 half B 7.62 {}
-12-29 13:32:11	d6476e8ccf61	kernels 7.38 % (bias -2.19, worst 69) single instructions 4.02 by family: half A 8.87 half B 7.62 {}

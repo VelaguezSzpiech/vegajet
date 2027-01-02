@@ -1,5 +1,0 @@
-set -eu
-cd "$B/team"
-bash lane w4 & a=$!
-bash lane compact & b=$!
-wait "$a";wait "$b"

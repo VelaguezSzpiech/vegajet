@@ -1,9 +1,0 @@
-DRY_RUN arm=baseline depth=4096 mem=54GiB cap=100W dpm=auto
-env: LD_LIBRARY_PATH=$HOME/rocm-7.2.1-v5/lib:$HOME/src/llama-build/bin HSA_OVERRIDE_GFX_VERSION=9.0.6 GGML_VK_VISIBLE_DEVICES=0
-argv: -m $MNT/d/LocalAI/models/ornith122b-iq3xxs-b/Ornith-1.5-122B-IQ3_XXS-B-00001-of-00002.gguf -ngl 99 -c 12288 -fa on -ub 2048 -b 4096 --jinja -np 1 --host 127.0.0.1 --port 8102 -t 16 --n-cpu-moe 22
-prompt: $HOME/local-ai/results/prompts/depth-4096.txt
-===
-DRY_RUN arm=vulkan depth=4096 mem=54GiB cap=100W dpm=auto
-env: LD_LIBRARY_PATH=$HOME/rocm-7.2.1-v5/lib:$HOME/src/llama-build/bin HSA_OVERRIDE_GFX_VERSION=9.0.6 GGML_VK_VISIBLE_DEVICES=0
-argv: -m $MNT/d/LocalAI/models/ornith122b-iq3xxs-b/Ornith-1.5-122B-IQ3_XXS-B-00001-of-00002.gguf -ngl 99 -c 12288 -fa on -ub 2048 -b 4096 --jinja -np 1 --host 127.0.0.1 --port 8102 -dev ROCm0,Vulkan0 -ts 0.999,0.001 -ot blk\.[0-4]\.ffn_(gate|up|down)_exps\.weight=Vulkan0 --n-cpu-moe 22
-prompt: $HOME/local-ai/results/prompts/depth-4096.txt

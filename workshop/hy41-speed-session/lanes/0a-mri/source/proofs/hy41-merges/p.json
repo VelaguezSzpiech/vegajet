@@ -1,8 +1,0 @@
-{
- "id":"hy41-merges", "context":8192,
- "changes":[{"op":"index_scan","before_us":107.276,"after_us":75.146,
- "before":{"label":"MEASURED","source":"Choice/merge substage only: 8K drafts M4 mri/1227/passes_all.csv card 0 index_merge sum 1287.32 us / 12 stamped layers (4 far_merge launches per group, launch_lists.csv)."},
- "after":{"label":"DERIVED","source":"107.276 - (2 x 22.52 - 12.91) us = 75.146. Sim d6476e8ccf61 with ready cells. Credit just two of four native launch durations, retaining two for overlap/polling, plus full measured residual; no extra launch credit."},
- "launches_saved":0}],
- "refuted_if":"Any output mismatch, raw regression or 8K verify4 under 386 us better in a paired comparison; local cell simulation does not reproduce peer timing."
-}

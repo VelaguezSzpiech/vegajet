@@ -1,9 +1,0 @@
-from pathlib import Path
-import json,sys
-sys.path.insert(0,'/srv/dev/projects/m5n-fast/tools/m5n')
-from fast_report import parse,stats,Tekken,TOKENIZER
-tok=Tekken(TOKENIZER);manifest=json.loads(Path('pi-fixture/manifest.json').read_text())
-for a in parse(Path(sys.argv[1])):
- if a['op']!='recall' or 'total'not in a:continue
- for x in stats(a,tok,manifest):
-  print(a['stop'],a['variant'],a['c'],x['i']+1,x['expected'],x['visible_text'].strip()[:130],x['correct'],x['ordered'])

@@ -1,6 +1,0 @@
-set -eu
-source /srv/dev-bulk/builds/m5n/fast/unified/env
-cd "$B/agents/cquick"
-export TMPDIR="$PWD/tmp"
-echo 'vj_m5n_tail_quick=576' > abi
-bash "$B/unified/compile" "$PWD/quick.hip" "$PWD/quick.hsaco" --max-vgpr 40 --kernarg-map "$PWD/abi" -- -DM5N_PACKED -DM5N_LONG_SWARM -DM5N_TEN -DM5N_WIDE30 -DM5N_GROUP=4 -std=gnu++17

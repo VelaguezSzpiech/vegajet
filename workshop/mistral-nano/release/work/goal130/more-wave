@@ -1,8 +1,0 @@
-set -eu
-W=$(dirname "$(realpath "$0")")
-cd "$W/../ten100.xSt4H2"
-export W
-test ! -e "$W/$1.log"
-gpuq explain --cards 0,1,2
-gpuq run --cards 0,1,2 --power-cap 175 --max-sec 480 --wait 120 --stop-on-disconnect --purpose nano-256 --desc "$2" -- bash "$W/more-check" "$W/$1.jsonl" fast "$3" > "$W/$1.log" 2>&1
-tail -n 4 "$W/$1.log"

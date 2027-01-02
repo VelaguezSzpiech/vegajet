@@ -1,2 +1,0 @@
-oa-waves1	12-25 00:16	Queue cancelled before launch at 00:16:35 alongside four jobs. Old wrapper logged rc=1; log ends gpuq: cancelled, no HIP output. Rechecked preflight on CPU, no kernel fix or timing.
-oa-waves2	12-25 00:18	Coordinator explicitly cancelled the unrun occupancy diagnostic per UPDATE 99. No program launch or timing. Dropped, no resubmission.

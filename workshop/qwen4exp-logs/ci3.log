@@ -1,6 +1,0 @@
-PASS patches                     0.0s  no --patch given (skipped)
-PASS opt                        56.8s  100% tests passed, 0 tests failed out of 272; 0 warnings (known ones allowed)
-PASS san                       115.6s  100% tests passed, 0 tests failed out of 271; 0 warnings (known ones allowed)
-PASS selftests                   0.5s  6 tool self-tests
-PASS privacy                     3.0s  PRIVACY AUDIT: PASS
-CI cpu-only: PASS (5 stage(s), 0 failing)

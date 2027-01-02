@@ -1,3 +1,0 @@
-set -eu
-gpuq explain --cards 0
-gpuq run --cards 0 --power-cap 175 --max-sec 120 --wait 30 --purpose nano-register --desc "Compare bandwidth and outputs of split reduction and interleaved tiles on captured Nano layers." -- python3 -IB splsample.py "$1.jsonl" screen >"$1.log" 2>&1

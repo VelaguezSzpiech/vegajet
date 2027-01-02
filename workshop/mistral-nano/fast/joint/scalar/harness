@@ -1,4 +1,0 @@
-set -eu
-D=/srv/dev/opt/therock-7.12
-export TMPDIR="$PWD/tmp" VJ_ALLOW_GPU=0
-bash "$B/verified-build" scalarprobe g++ -std=c++20 -O3 -ffp-contract=off -fno-strict-aliasing -D__HIP_PLATFORM_AMD__ -DM5N_LONG_SWARM -DM5N_TEN -DM5N_WIDE30 -I../stageone/test -I"$P" -I"$D/include" probe.cpp "$P/core/gguf_reader.cpp" -L"$D/lib" -Wl,-rpath,"$D/lib" -lamdhip64 -o probe
