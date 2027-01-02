@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Exercise the documented CLI with actual commits and merge bases, without a GPU."""
+import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -89,6 +91,58 @@ class Handoffs(unittest.TestCase):
         for marker in ("cpu/fail: Exit 7", "cpu/pass: Exit 0", "cpu/blocked: Could not launch"):
             self.assertIn(marker, report)
         self.assertNotIn("SystemExit", report)
+
+    def test_committed_utc_spellings_are_equivalent_but_time_cannot_reverse(self):
+        self.record()
+        self.cli("handoff", "trial", "Run the next step")
+        journal = self.root / "docs/kb/handoffs/trial.jsonl"
+        rows = [json.loads(line) for line in journal.read_text().splitlines()]
+        # Same instant opaquely encoded by three different harness events.
+        for row, zone in zip(rows, ("Z", "+00:00", "Z")):
+            row["at"] = "2027-01-01T10:00:00" + zone
+        def write_rows():
+            journal.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            self.commit()
+        write_rows()
+        self.cli("check", self.base)
+        rows[1]["at"] = "2027-01-01T09:59:59+00:00"
+        write_rows()
+        self.cli("check", self.base, ok=False)
+        rows[1]["at"] = "2027-01-01T10:00:00+01:00"
+        write_rows()
+        self.cli("check", self.base, ok=False)
+
+    def test_published_handoffs_use_one_search_without_copying_private_state(self):
+        self.record()
+        self.cli("result", "trial", "Calibration missing", "--scope", "simulation",
+                 "--outcome", "blocked", "--evidence", "fixturetrace")
+        self.cli("handoff", "trial", "Collect a paired calibration")
+        kb = self.root / "tools/kb"
+        kb.mkdir(parents=True)
+        shutil.copyfile(TOOL, kb.parent / TOOL.name)
+        query = kb / "search.py"
+        shutil.copyfile(TOOL.parent / "kb/search.py", query)
+        dataset = kb / "kb.jsonl"
+        curated = '{"title":"fixturetrace old note", "kind":"win", "engine":"hy41"}\n'
+        dataset.write_text(curated)
+        (self.root / "state").mkdir()
+        (self.root / "state/raw.txt").write_text("dontindexthis")
+        def search(*args, ok=True):
+            proc = subprocess.run([sys.executable, str(query), *args], cwd=self.root,
+                                  text=True, capture_output=True)
+            self.assertEqual(proc.returncode == 0, ok, (proc.stdout, proc.stderr))
+            return proc.stdout
+        self.assertNotIn("[handoff]", search("fixturetrace"))
+        together = search("fixturetrace", "--include-handoffs")
+        for marker in ("[handoff] repo:", "simulation/blocked", "1 pass, 1 blocked", "Next: Collect", "[win] hy41:",
+                       "source: docs/kb/handoffs/trial.jsonl"):
+            self.assertIn(marker, together)
+        self.assertNotIn("[win]", search("fixturetrace", "--kind", "handoff"))
+        self.assertNotIn("[handoff]", search("fixturetrace", "--engine", "hy41", "--include-handoffs"))
+        self.assertIn("0 result(s)", search("dontindexthis", "--include-handoffs"))
+        self.assertEqual(dataset.read_text(), curated)
+        (self.root / "docs/kb/handoffs/trial.jsonl").write_text('{"invalid":true}\n')
+        search("fixturetrace", "--include-handoffs", ok=False)
 
     def test_bad_ids_and_records(self):
         self.cli("begin", "../escape", "bad ID", ok=False)

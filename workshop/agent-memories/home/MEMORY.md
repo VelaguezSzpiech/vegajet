@@ -1,0 +1,8 @@
+- [VegaJet campaign self-healing](vegajet-campaign-self-healing.md) — owner lifted fault halt 2026-12-12; watchdog timer + vj-gpu-health
+- [VegaJet offline kernel gating](vegajet-offline-kernel-gating.md) — local vj_hsaco_gate build, readelf path, CPU-emu parity harness
+- [llama.cpp CPU reference: no repack](llama-cpu-reference-no-repack.md) — GGML_CPU_REPACK=OFF to avoid OOM; bailingmoe3 MROPE = NEOX
+- [Ling epoff kernarg bug](vegajet-ling-epoff-kernarg-bug.md) — F3/W01 garbage root cause; fixed offline 2026-12-14 (w01_parity_fix.patch), 85.9 tok/s invalid
+- [Ling launch accounting](vegajet-ling-launch-accounting.md) — 202 = KDA 70 + MoE 120 + MLA 7 + dense 4 + head (167 with opt-in KDA_FULL); shared clamp flag lost in rewrite
+- [Ling pre+gu fusion](vegajet-ling-pre-gu-fusion.md) — VJ_LING_FUSE_FFN_PRE_GU 202→162 launches, offline only 2026-12-15; reusable concurrent CPU parity harness
+- [Ling M-token verify harness](vegajet-ling-verify-m-harness.md) — offline parity/engine checks in vj-swarm-v3/opus-v3-mtp-w4-batched/verify; ODR + emulator traps
+- [MI50 guard telemetry evidence](mi50-guard-telemetry-evidence.md) — per-card CSVs + TRIPPED records in ~/local-ai/run; offline clock-pin analysis scripts

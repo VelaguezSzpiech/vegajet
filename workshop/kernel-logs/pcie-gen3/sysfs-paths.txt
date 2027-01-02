@@ -1,0 +1,6 @@
+<pci-45> -> /sys/devices/pci0000:40/<pci-40>/<pci-43>/<pci-44>/<pci-45>
+<pci-48> -> /sys/devices/pci0000:40/<pci-40>/<pci-46>/<pci-47>/<pci-48>
+<pci-43> -> /sys/devices/pci0000:40/<pci-40>/<pci-43>
+<pci-44> -> /sys/devices/pci0000:40/<pci-40>/<pci-43>/<pci-44>
+<pci-46> -> /sys/devices/pci0000:40/<pci-40>/<pci-46>
+<pci-47> -> /sys/devices/pci0000:40/<pci-40>/<pci-46>/<pci-47>

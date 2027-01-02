@@ -1,0 +1,158 @@
+diff --git a/cmake/hsaco_manifest.cmake b/cmake/hsaco_manifest.cmake
+index 0f1dead6..8322b3c7 100644
+--- a/cmake/hsaco_manifest.cmake
++++ b/cmake/hsaco_manifest.cmake
+@@ -822,11 +822,17 @@ vj_hsaco_register(NAME vj_ds41_tile_bf16_5120_k8 SRC ops/kernels/vj_ds41_iq1m_ti
+ vj_hsaco_register(NAME vj_ds41_tile_bf16_1280 SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=30 -DVJ_TG_OP=2 -DVJ_TG_K=16 -DVJ_TG_XS=1296 -DVJ_TG_NAME=vj_ds41_tile_bf16_1280)
+ vj_hsaco_register(NAME vj_ds41_tile_bf16_512 SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=30 -DVJ_TG_OP=2 -DVJ_TG_K=16 -DVJ_TG_XS=512 -DVJ_TG_NAME=vj_ds41_tile_bf16_512)
+ vj_hsaco_register(NAME vj_ds41_tile_q5k_1280 SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=1005 -DVJ_TG_OP=2 -DVJ_TG_K=16 -DVJ_TG_XS=1296 -DVJ_TG_NAME=vj_ds41_tile_q5k_1280)
++vj_hsaco_register(NAME vj_ds41_tile_q5k_1280_w4 SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=1005 -DVJ_TG_OP=2 -DVJ_TG_K=16 -DVJ_TG_XS=1296 -DVJ_TG_DB_HALF=4 -DVJ_TG_NAME=vj_ds41_tile_q5k_1280_w4)
+ vj_hsaco_register(NAME vj_ds41_tile_q5k_3072 SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=1005 -DVJ_TG_OP=2 -DVJ_TG_K=16 -DVJ_TG_XS=3088 -DVJ_TG_NAME=vj_ds41_tile_q5k_3072)
++vj_hsaco_register(NAME vj_ds41_tile_q5k_3072_w4 SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=1005 -DVJ_TG_OP=2 -DVJ_TG_K=16 -DVJ_TG_XS=3088 -DVJ_TG_DB_HALF=4 -DVJ_TG_NAME=vj_ds41_tile_q5k_3072_w4)
+ vj_hsaco_register(NAME vj_ds41_tile_q5k_3072_cut SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=1005 -DVJ_TG_OP=3 -DVJ_TG_K=16 -DVJ_TG_XS=3088 -DVJ_TG_NAME=vj_ds41_tile_q5k_3072_cut)
++vj_hsaco_register(NAME vj_ds41_tile_q5k_3072_cut_w4 SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=1005 -DVJ_TG_OP=3 -DVJ_TG_K=16 -DVJ_TG_XS=3088 -DVJ_TG_DB_HALF=4 -DVJ_TG_NAME=vj_ds41_tile_q5k_3072_cut_w4)
+ vj_hsaco_register(NAME vj_ds41_tile_q5k_4096 SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=1005 -DVJ_TG_OP=2 -DVJ_TG_K=16 -DVJ_TG_XS=4112 -DVJ_TG_NAME=vj_ds41_tile_q5k_4096)
++vj_hsaco_register(NAME vj_ds41_tile_q5k_4096_w4 SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=1005 -DVJ_TG_OP=2 -DVJ_TG_K=16 -DVJ_TG_XS=4112 -DVJ_TG_DB_HALF=4 -DVJ_TG_NAME=vj_ds41_tile_q5k_4096_w4)
+ vj_hsaco_register(NAME vj_ds41_tile_q5k_2048 SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=1005 -DVJ_TG_OP=2 -DVJ_TG_K=16 -DVJ_TG_XS=2064 -DVJ_TG_NAME=vj_ds41_tile_q5k_2048)
++vj_hsaco_register(NAME vj_ds41_tile_q5k_2048_w4 SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=1005 -DVJ_TG_OP=2 -DVJ_TG_K=16 -DVJ_TG_XS=2064 -DVJ_TG_DB_HALF=4 -DVJ_TG_NAME=vj_ds41_tile_q5k_2048_w4)
+ vj_hsaco_register(NAME vj_ds41_tile_q5k_2048_cut SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=1005 -DVJ_TG_OP=3 -DVJ_TG_K=16 -DVJ_TG_XS=2064 -DVJ_TG_NAME=vj_ds41_tile_q5k_2048_cut)
++vj_hsaco_register(NAME vj_ds41_tile_q5k_2048_cut_w4 SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=1005 -DVJ_TG_OP=3 -DVJ_TG_K=16 -DVJ_TG_XS=2064 -DVJ_TG_DB_HALF=4 -DVJ_TG_NAME=vj_ds41_tile_q5k_2048_cut_w4)
+ vj_hsaco_register(NAME vj_ds41_tile_q5k_5120 SRC ops/kernels/vj_ds41_iq1m_tile_gemm.hip LANE ds41_step0 FLAGS -DVJ_TG_TYPE=1005 -DVJ_TG_OP=2 -DVJ_TG_K=16 -DVJ_TG_XS=5120 -DVJ_TG_NAME=vj_ds41_tile_q5k_5120)
+ vj_hsaco_register(NAME vj_ds41_iq1m_bf16_m6 SRC ops/kernels/vj_ds41_iq1m_bf16_m6.hip LANE ds41_step0)
+ vj_hsaco_register(NAME vj_ds41_iq1m_post_m6 SRC ops/kernels/vj_ds41_iq1m_post_m6.hip LANE ds41_step0 FLAGS -ffp-contract=off)
+diff --git a/core/ds41_iq1m_tile.hpp b/core/ds41_iq1m_tile.hpp
+index a91d654a..a8d37171 100644
+--- a/core/ds41_iq1m_tile.hpp
++++ b/core/ds41_iq1m_tile.hpp
+@@ -71,7 +71,7 @@ struct PrefillKfd::Tile {
+     }
+     static unsigned gemm_lanes(unsigned type) { return (type==19 || type==29 || type==16 || type==17)?128u:64u; }
+     unsigned first[4]{},rows=0;
+-    uint32_t stamp_epoch=0; bool bf_eight=false;
++    uint32_t stamp_epoch=0; bool bf_eight=false,four_ahead=false;
+     unsigned ahead=0; uint64_t ahead_launches=0; // kernels that fetch their inputs ahead: 1 gate/up, 2 Down as well
+     uint64_t launches=0; bool profile=false; std::map<std::string,std::array<double,2>> spent; // one launch at a time: diagnosis only
+     uint64_t m(unsigned r,uint64_t o) const { return mem[r].va+o; }
+@@ -86,7 +86,7 @@ struct PrefillKfd::Tile {
+ 
+     template<class B> bool open(B& b,const std::string& dir,unsigned cap,const Sizes& base,const Sizes& slab,std::string* err) {
+         if (ready || !at.set(cap)) return false;
+-        static const char* const mods[]={"ops","hc","score","value","keys","gu_q5k_k16","dn_q5k_k16","q8_5120","bf16_5120","bf16_1280","bf16_512","q5k_1280","q5k_3072","q5k_4096","q5k_2048","q5k_5120","gu_q1_0_k16_a","gu_q1_0_k8_a","gu_iq1s_k16_a","gu_iq1s_k8_a","gu_iq2xs_k16_a","gu_iq2xs_k8_a","gu_q5k_k16_a","dn_q1_0_k16_a","dn_q1_0_k8_a","dn_iq1s_k16_a","dn_iq1s_k8_a","dn_iq1m_k16_a","dn_iq1m_k8_a","dn_iq2xs_k16_a","dn_iq2xs_k8_a","dn_iq2xxs_k16_a","dn_iq2xxs_k8_a","gu_q1_0_mix","gu_iq1s_mix","gu_iq2xs_mix","q5k_3072_cut","q5k_2048_cut","bf16_5120_k8"};
++        static const char* const mods[]={"ops","hc","score","value","keys","gu_q5k_k16","dn_q5k_k16","q8_5120","bf16_5120","bf16_1280","bf16_512","q5k_1280","q5k_3072","q5k_4096","q5k_2048","q5k_5120","gu_q1_0_k16_a","gu_q1_0_k8_a","gu_iq1s_k16_a","gu_iq1s_k8_a","gu_iq2xs_k16_a","gu_iq2xs_k8_a","gu_q5k_k16_a","dn_q1_0_k16_a","dn_q1_0_k8_a","dn_iq1s_k16_a","dn_iq1s_k8_a","dn_iq1m_k16_a","dn_iq1m_k8_a","dn_iq2xs_k16_a","dn_iq2xs_k8_a","dn_iq2xxs_k16_a","dn_iq2xxs_k8_a","gu_q1_0_mix","gu_iq1s_mix","gu_iq2xs_mix","q5k_3072_cut","q5k_2048_cut","bf16_5120_k8","q5k_1280_w4","q5k_2048_w4","q5k_3072_w4","q5k_4096_w4","q5k_3072_cut_w4","q5k_2048_cut_w4"};
+         for (unsigned r=0;r<3;r++) {
+             for (auto* n:mods) if (!b.dev_.load_hsaco(r,dir+"/vj_ds41_tile_"+n+".hsaco",err)) return false;
+             for (const char* t:{"gu_q1_0","gu_iq1s","gu_iq2xs","dn_q1_0","dn_iq1s","dn_iq1m","dn_iq2xs","dn_iq2xxs"}) for (const char* k:{"_k16","_k8","_k4","_k2","_k1"})
+@@ -188,13 +188,15 @@ struct PrefillKfd::Tile {
+         bool wait=true; for (unsigned s=0;s<3;s++) if (s!=r) { if (!copy(b,r,m(r,at.junk),mail[s].va+at.mail-16,16,wait)) return false; }
+         return true;
+     }
++    // The dense Q5_K products of attention with the inputs of 4 instead of 2 tokens loaded ahead: same sums, fewer waits.
++    const char* w4(const char* name) const { return four_ahead && !std::strncmp(name,"q5k_",4) && std::strcmp(name,"q5k_5120") ? "_w4":""; }
+     template<class B> bool dense(B& b,unsigned r,const char* name,uint64_t w,unsigned type,unsigned nr,unsigned nc,uint64_t x,unsigned xs,uint64_t y,unsigned ys,unsigned n,bool wait=true,unsigned gz=1,unsigned gx=0,unsigned gy=0) {
+         const unsigned t=up16(n),lanes=gemm_lanes(type); if (!t) return true;
+         if (!w || !in(r,w,uint64_t(gz)*nr*ggml_row_bytes(type,nc)) || !in(r,x,(uint64_t(gz-1)*gx+uint64_t(t-1)*xs+nc)*4) || !in(r,y,(uint64_t(gz-1)*gy+uint64_t(t-1)*ys+nr)*4)) return false;
+         vegajet::ds41_iq1m_tile::DenseArgs a{w,x,y,nr,nc,ys,gx,gy,vegajet::ds41_iq1m_tile::kMagic};
+         // The narrow BF16 matrices fill a fifth of the card with 16 tokens per group; 8 per group are twice the groups and half as long.
+         const bool eight=bf_eight && !std::strcmp(name,"bf16_5120");
+-        return launch(b,r,std::string("vj_ds41_tile_")+name+(eight?"_k8":""),(nr+lanes-1)/lanes,t/(eight?8:16),gz,lanes,a,wait);
++        return launch(b,r,std::string("vj_ds41_tile_")+name+(eight?"_k8":w4(name)),(nr+lanes-1)/lanes,t/(eight?8:16),gz,lanes,a,wait);
+     }
+     // Jobs of one kernel; the table lies at `table` on the card, `list` is the host copy.
+     template<class B> bool jobs(B& b,unsigned r,const std::string& name,unsigned K,const Job* list,unsigned n,uint64_t table,uint64_t x,uint64_t xs,uint64_t y,uint64_t ys,unsigned type,bool wait) {
+@@ -248,7 +250,7 @@ struct PrefillKfd::Tile {
+         if (!w || cut[0]%16 || cut[1]%16 || cut[0]>cut[1] || cut[1]>t || !in(r,w,uint64_t(nr)*ggml_row_bytes(type,nc)) || !in(r,x,(uint64_t(t-1)*xs+nc)*4)) return false;
+         for (unsigned i=0;i<3;i++) if (to[i+1]>to[i] && !in(r,y[i],(uint64_t(up16(to[i+1]-to[i])-1)*ys+nr)*4)) return false;
+         vegajet::ds41_iq1m_tile::DenseCutArgs a{w,x,{y[0],y[1],y[2]},nr,nc,ys,{cut[0]/16,cut[1]/16},vegajet::ds41_iq1m_tile::kMagic};
+-        return launch(b,r,std::string("vj_ds41_tile_")+name,(nr+lanes-1)/lanes,t/16,1,lanes,a,wait);
++        return launch(b,r,std::string("vj_ds41_tile_")+name+w4(name),(nr+lanes-1)/lanes,t/16,1,lanes,a,wait);
+     }
+     template<class B> bool act(B& b,unsigned r,uint64_t gate,uint64_t up,uint64_t out,unsigned n,float clamp) {
+         Op a{}; a.p[0]=gate; a.p[1]=up; a.p[2]=out; a.u[0]=n; a.eps=clamp; return op(b,r,"act",a,1,n);
+diff --git a/core/kernarg_pointers.inc b/core/kernarg_pointers.inc
+index 04bf73d8..6c71bd6d 100644
+--- a/core/kernarg_pointers.inc
++++ b/core/kernarg_pointers.inc
+@@ -254,11 +254,17 @@
+ {"vj_ds41_tile_post", 80u, 0x3full},
+ {"vj_ds41_tile_prep", 80u, 0x3full},
+ {"vj_ds41_tile_q5k_1280", 48u, 0x7ull},
++{"vj_ds41_tile_q5k_1280_w4", 48u, 0x7ull},
+ {"vj_ds41_tile_q5k_2048", 48u, 0x7ull},
+ {"vj_ds41_tile_q5k_2048_cut", 64u, 0x1full},
++{"vj_ds41_tile_q5k_2048_cut_w4", 64u, 0x1full},
++{"vj_ds41_tile_q5k_2048_w4", 48u, 0x7ull},
+ {"vj_ds41_tile_q5k_3072", 48u, 0x7ull},
+ {"vj_ds41_tile_q5k_3072_cut", 64u, 0x1full},
++{"vj_ds41_tile_q5k_3072_cut_w4", 64u, 0x1full},
++{"vj_ds41_tile_q5k_3072_w4", 48u, 0x7ull},
+ {"vj_ds41_tile_q5k_4096", 48u, 0x7ull},
++{"vj_ds41_tile_q5k_4096_w4", 48u, 0x7ull},
+ {"vj_ds41_tile_q5k_5120", 48u, 0x7ull},
+ {"vj_ds41_tile_q8_5120", 48u, 0x7ull},
+ {"vj_ds41_tile_query", 80u, 0x3full},
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index 4ecfdda6..41d3d66b 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -830,11 +830,17 @@ vj_ds41_tile_bf16_5120_k8 tiled
+ vj_ds41_tile_bf16_1280 tiled
+ vj_ds41_tile_bf16_512 tiled
+ vj_ds41_tile_q5k_1280 tiled
++vj_ds41_tile_q5k_1280_w4 tiled
+ vj_ds41_tile_q5k_3072 tiled
++vj_ds41_tile_q5k_3072_w4 tiled
+ vj_ds41_tile_q5k_3072_cut tiled
++vj_ds41_tile_q5k_3072_cut_w4 tiled
+ vj_ds41_tile_q5k_4096 tiled
++vj_ds41_tile_q5k_4096_w4 tiled
+ vj_ds41_tile_q5k_2048 tiled
++vj_ds41_tile_q5k_2048_w4 tiled
+ vj_ds41_tile_q5k_2048_cut tiled
++vj_ds41_tile_q5k_2048_cut_w4 tiled
+ vj_ds41_tile_q5k_5120 tiled
+ vj_ds41_tile_post tiled
+ vj_ds41_tile_engram tiled
+diff --git a/tests/test_iq_tile_bounds.cpp b/tests/test_iq_tile_bounds.cpp
+index 20fcd349..30e7d294 100644
+--- a/tests/test_iq_tile_bounds.cpp
++++ b/tests/test_iq_tile_bounds.cpp
+@@ -156,7 +156,7 @@ int main() {
+         }
+         // Also test pipe=true across all edge cases for cap=1280 (n=1, 15, 16, 17, 193, 513, 1200, 1280).
+         if (cap==1280) for (const unsigned mode:{0u,1u,2u,3u,4u,5u}) { // 4: last layer without the early start and without host_ahead, 5: fewer launch ends
+-            t.pipe=true; t.trace=mode==3; t.early=mode>0 && mode<4; t.host_ahead=mode==2 || mode==3; t.host_threads=mode>1?4:0; t.mix_gu=t.one_push=t.card.bf_eight=mode==5;
++            t.pipe=true; t.trace=mode==3; t.early=mode>0 && mode<4; t.host_ahead=mode==2 || mode==3; t.host_threads=mode>1?4:0; t.mix_gu=t.one_push=t.card.bf_eight=t.card.four_ahead=mode==5;
+             for (unsigned pos0:{0u,1u,127u,1023u,5001u}) for (unsigned n:{1u,15u,16u,17u,193u,513u,1199u,1200u,1201u,1280u}) {
+                 if (pos0+n>TileLayout::key_rows) continue;
+                 e.seq_pos_=pos0; b.kv_cursor_=uint64_t(pos0)*40;
+@@ -183,7 +183,7 @@ int main() {
+             if (e.seq_pos_!=2400 || b.kv_cursor_!=96000) return 1;
+             if ((b.dev_.mixed>0)!=(mode==5) || (b.dev_.cuts>0)!=(mode==5)) { std::printf("FAIL joined launches in mode %u\n",mode); return 1; }
+             if (t.last_only_used!=(mode>1?1u:0u)) { std::printf("FAIL last layer of two tiles\n"); return 1; }
+-            t.pipe=false; t.early=false; t.last_only=false; t.host_ahead=false; t.mix_gu=t.one_push=t.card.bf_eight=false; t.host_threads=0; t.trace=false; window_trace=WindowTrace{};
++            t.pipe=false; t.early=false; t.last_only=false; t.host_ahead=false; t.mix_gu=t.one_push=t.card.bf_eight=t.card.four_ahead=false; t.host_threads=0; t.trace=false; window_trace=WindowTrace{};
+         }
+         launches+=t.card.launches; words+=b.dev_.words; ranges+=b.dev_.ranges; most_slots=std::max(most_slots,b.dev_.max_slots); std::printf("tile of %u rows: private %.0f MB, mailbox %.0f MB per card, most cold shards held %d\n",cap,at.bytes/1e6,at.mail/1e6,e.tier_.most);
+     }
+diff --git a/tools/iq_tile_prefill.cpp b/tools/iq_tile_prefill.cpp
+index fe6b5f3b..a3b2cb99 100644
+--- a/tools/iq_tile_prefill.cpp
++++ b/tools/iq_tile_prefill.cpp
+@@ -76,7 +76,7 @@ int main(int argc,char** argv) {
+     // 4 host work beside the cards, 8 gate/up of a wave in one launch, 10 output product of a strip in one launch, 20 BF16 with 8 tokens per group.
+     std::vector<unsigned> sets; if (const char* v=std::getenv("VJ_IQ_TILE_ARMS")) for (const auto& q:list(v)) sets.push_back(unsigned(std::strtoul(q.c_str(),nullptr,16)));
+     const bool last_ab=!sets.empty(); if (sets.size()==1 || sets.size()>4 || (last_ab && sets[0])) { std::fprintf(stderr,"VJ_IQ_TILE_ARMS: 2 to 4 sets, the first one 0\n"); return 2; }
+-    for (unsigned v:sets) if (v>0x3f) { std::fprintf(stderr,"VJ_IQ_TILE_ARMS: unknown switch\n"); return 2; }
++    for (unsigned v:sets) if (v>0x7f) { std::fprintf(stderr,"VJ_IQ_TILE_ARMS: unknown switch\n"); return 2; }
+     const bool ahead_ab=std::getenv("VJ_IQ_TILE_AHEAD_AB") && !std::strcmp(std::getenv("VJ_IQ_TILE_AHEAD_AB"),"1");
+     const bool overlap_ab=std::getenv("VJ_IQ_TILE_OVERLAP_AB") && !std::strcmp(std::getenv("VJ_IQ_TILE_OVERLAP_AB"),"1");
+     const bool pipe_on=std::getenv("VJ_IQ_TILE_PIPE") && !std::strcmp(std::getenv("VJ_IQ_TILE_PIPE"),"1");
+@@ -170,7 +170,7 @@ int main(int argc,char** argv) {
+                         const bool plain=(ahead_ab || host_ab || early_ab || last_ab) && !round && !arm; // untimed reference: the old order without overlap
+                         const unsigned width=plain?1024u:(ahead_ab || host_ab || early_ab || last_ab)?tile:overlap_ab?1024u:(pipe_ab?(arm?tile:1024u):(512u<<arm));
+                         std::this_thread::sleep_for(std::chrono::seconds(rest));
+-                        e.reset_sequence(); window_trace=WindowTrace{}; step.trace=!round; step.pipe=((ahead_ab || host_ab || early_ab || last_ab) && !plain)||((pipe_ab || overlap_ab)?(arm==1):pipe_on); step.card.ahead=ahead_ab?arm:0; step.host_threads=host_ab && !arm?0:4; const unsigned set=last_ab?sets[arm]:0u; step.early=(early_ab && arm && !plain) || (set&1); step.last_only_used=0; step.host_ahead=set&4; step.mix_gu=set&8; step.one_push=set&16; step.card.bf_eight=set&32; step.card.ahead_launches=0;
++                        e.reset_sequence(); window_trace=WindowTrace{}; step.trace=!round; step.pipe=((ahead_ab || host_ab || early_ab || last_ab) && !plain)||((pipe_ab || overlap_ab)?(arm==1):pipe_on); step.card.ahead=ahead_ab?arm:0; step.host_threads=host_ab && !arm?0:4; const unsigned set=last_ab?sets[arm]:0u; step.early=(early_ab && arm && !plain) || (set&1); step.last_only_used=0; step.host_ahead=set&4; step.mix_gu=set&8; step.one_push=set&16; step.card.bf_eight=set&32; step.card.four_ahead=set&64; step.card.ahead_launches=0;
+                         std::vector<float> last;
+                         auto save=[&](unsigned p,const std::vector<float>& row){ if (p+1==n) last=row; return true; };
+                         PrefillEngine::Times timing{};

@@ -1,0 +1,4 @@
+set -eu
+gpuq verify
+source model
+exec ./fanbench "${model[0]}"

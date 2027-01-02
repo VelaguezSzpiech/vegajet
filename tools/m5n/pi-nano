@@ -11,4 +11,4 @@ if [[ ${1:-} == --long ]]; then
   extra=(-e /srv/dev-bulk/builds/m5n/nano-budget.js)
 fi
 export PI_CODING_AGENT_DIR="$HOME/.pi/$profile"
-exec pi -p --model nano-local/mistral-5-nano --no-tools --no-context-files --no-skills --no-extensions "${extra[@]}" --no-mcp --system-prompt 'You are a prose assistant. Give the requested answer directly.' "$@"
+exec pi -p --model nano-local/mistral-5-nano --no-tools --no-context-files --no-skills --no-extensions "${extra[@]}" --no-mcp --system-prompt 'Choose your own approach to the goal. Question assumptions when evidence warrants it, adapt to setbacks and flag important uncertainty. Respect explicit constraints and the requested output format.' "$@"

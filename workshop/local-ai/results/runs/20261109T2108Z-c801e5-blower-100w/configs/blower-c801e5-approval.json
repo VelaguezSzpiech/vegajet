@@ -1,0 +1,6 @@
+{
+  "run_id": "20261109T2108Z-c801e5-blower-100w",
+  "approval": "User selected Run bounded diagnostic: archive old latch; 3-minute Flash-Next cooling diagnostic at 100 W; stop on temperature or clock trouble.",
+  "fan": "User replaced 140 mm fan with blower on same connector; existing curve unchanged",
+  "comparison": "No matched old-fan Strata thermal baseline identified; absolute thermal smoke, not causal A/B."
+}

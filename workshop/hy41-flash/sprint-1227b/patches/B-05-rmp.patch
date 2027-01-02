@@ -1,0 +1,389 @@
+From 4446b5bcba29f1181abb4a10e7998f9fd7d34538 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 15:41:27 +0100
+Subject: [PATCH] Batch sparse verification over private per-row KV regions and
+ a shared gate
+
+---
+ core/hy41_rows_patch.hpp     |   7 ++-
+ core/hy41_rows_step.hpp      |  66 ++++++++++++++++++++-
+ ops/kernels/hsaco_gates.txt  |   3 +
+ ops/kernels/vj_hy41_rmc.hip  |   5 +-
+ ops/kernels/vj_hy41_rmp.hip  |  33 +++++++++++
+ tests/test_hy41_rmp.cpp      | 112 +++++++++++++++++++++++++++++++++++
+ tests/test_hy41_rmp_plan.cpp |  46 ++++++++++++++
+ 7 files changed, 269 insertions(+), 3 deletions(-)
+ create mode 100644 ops/kernels/vj_hy41_rmp.hip
+ create mode 100644 tests/test_hy41_rmp.cpp
+ create mode 100644 tests/test_hy41_rmp_plan.cpp
+
+diff --git a/core/hy41_rows_patch.hpp b/core/hy41_rows_patch.hpp
+index fd258898..4e094ec8 100644
+--- a/core/hy41_rows_patch.hpp
++++ b/core/hy41_rows_patch.hpp
+@@ -17,10 +17,15 @@ class RowsPlan {
+     bool rmc_ = false;
+     static uint32_t word(const Launch& x, uint32_t w) { uint32_t v; std::memcpy(&v, x.ka + 4u * w, 4); return v; }
+     static uint32_t half(const Launch& x, uint32_t w) { uint16_t v; std::memcpy(&v, x.ka + 2u * w, 2); return v; }
+-    static bool is_core(const char* s) { return !std::strcmp(s, "vj_hy41_rm_core") || !std::strncmp(s, "vj_hy41_rmk_core_k", 18) || !std::strncmp(s, "vj_hy41_rmc_sp_k", 16) || !std::strncmp(s, "vj_hy41_rmc_win_k", 17); }
++    static bool is_core(const char* s) { return is_rmp(s) || !std::strcmp(s, "vj_hy41_rm_core") || !std::strncmp(s, "vj_hy41_rmk_core_k", 18) || !std::strncmp(s, "vj_hy41_rmc_sp_k", 16) || !std::strncmp(s, "vj_hy41_rmc_win_k", 17); }
+     static bool core(Launch& x, const Launch& from, uint32_t k, bool rmc) {
+         RmCoreKA c; BesideKA b;
+         if (!rows_get(x, c) || !rows_get(from, b)) return false;
++        if (is_rmp(x.kernel)) {
++            c.a = b; c.a.pad = k;
++            if (!rmc || !rmp_fits(c,k) || x.gx != rmp_groups(c,k)) return false;
++            std::memcpy(x.ka,&c,sizeof c); return true;
++        }
+         const uint64_t gw = c.a.gate_w, gy = c.a.gate_y; const uint32_t gt = c.a.gate_tiles;      // @kgate has moved the first gate groups into another launch
+         c.a = b, c.a.pad = k, c.a.gate_w = gw, c.a.gate_y = gy, c.a.gate_tiles = gt;
+         const bool compact = !std::strncmp(x.kernel, "vj_hy41_rmc_", 12);
+diff --git a/core/hy41_rows_step.hpp b/core/hy41_rows_step.hpp
+index a96c0142..92c866a8 100644
+--- a/core/hy41_rows_step.hpp
++++ b/core/hy41_rows_step.hpp
+@@ -20,6 +20,7 @@
+ #include "ops/kernels/vj_hy41_rows_abi.hpp"
+ #include "ops/kernels/vj_hy41_rows_list_abi.hpp"
+ #include <cstring>
++#include <cstdlib>
+ #include <map>
+ #include <string>
+ #include <vector>
+@@ -181,6 +182,57 @@ template <class KA, class Many, class Fill> inline bool rows_rm_as(const std::ve
+     out = rows_put(a, kernel, a.what, k, a.block, r), out.gy = a.gx;
+     return true;
+ }
++// Far attention has one private region per row, not the shared KV assumed by
++// rm_core. The 256-byte RmCoreKA has room for its stride in `unused`.
++inline bool is_rmp(const char* name) { return !std::strncmp(name, "vj_hy41_rmp_k", 13); }
++inline const char* rmp_name(uint32_t k) {
++    static constexpr const char* names[] = {"", "", "vj_hy41_rmp_k2", "vj_hy41_rmp_k3", "vj_hy41_rmp_k4"};
++    return k <= 4 ? names[k] : "";
++}
++inline bool rmp_fits(const RmCoreKA& r, uint32_t k) {
++    const BesideKA& a = r.a;
++    return k >= 2 && k <= 4 && a.pad == k && a.sparse == 1 && !a.store && !a.sel && !r.closed &&
++           a.pos >= kTopPositions-kPool && a.pos < kTopPositions && a.n == a.pos+1 && !a.first &&
++           a.sub == 4 && a.blocks == 128 && a.rows == 32 && a.chunks == 3 && a.core == 96 &&
++           (a.nh == 10 || a.nh == 11) && a.gate_tiles == 4*a.nh && r.x == kDim/16 &&
++           r.unused == far::kRegionBytes/64 && r.qh >= a.nh*kLinRow/16 && r.lat >= a.nh*kKvRank/16 &&
++           r.gate_y >= a.gate_tiles*4 && r.tmp >= kBesideTmpBytes/64 && r.done >= kBesideDoneBytes/64;
++}
++inline uint32_t rmp_groups(const RmCoreKA& r, uint32_t k) {
++    return k*64 + rmc_gate_groups(r.a.gate_tiles,k,true,4);
++}
++inline BesideKA rmp_row(const RmCoreKA& r, uint32_t m) {
++    BesideKA b = r.a;
++    b.pad = 0;
++    // Crossing a pool boundary wraps the causal tail, never the region stride.
++    rm_plan(b, far::near_pos(b.pos+m));
++    for (unsigned role=0; role<3; ++role) rm_role(b,r,m,role);
++    rm_shift(b.cache,r.unused,m);
++    return b;
++}
++inline bool rows_private(const std::vector<const std::vector<Launch>*>& l, size_t i, Launch& out) {
++    const uint32_t k = uint32_t(l.size());
++    if (k < 2 || k > 4) return false;
++    BesideKA q[4];
++    for (uint32_t m=0; m<k; ++m) {
++        const Launch& x = (*l[m])[i];
++        if (std::strcmp(x.kernel,"vj_hy41_lin_beside") || !rows_get(x,q[m]) || x.block != 256 || x.gy != 1 ||
++            !q[m].sparse || q[m].store || x.gx != q[m].core+q[m].gate_tiles) return false;
++    }
++    RmCoreKA r{}; r.a=q[0]; r.a.pad=k;
++    const auto stride = [&](uint64_t BesideKA::*field) { return uint32_t((q[1].*field-q[0].*field)/64); };
++    r.qh=stride(&BesideKA::qh); r.lat=stride(&BesideKA::lat); r.unused=stride(&BesideKA::cache);
++    r.tmp=stride(&BesideKA::tmp); r.done=stride(&BesideKA::done); r.x=stride(&BesideKA::x);
++    r.gate_y=stride(&BesideKA::gate_y); r.ik=stride(&BesideKA::ik); r.pool_rope=stride(&BesideKA::pool_rope);
++    if (!rmp_fits(r,k)) return false;
++    for (uint32_t m=0; m<k; ++m) {
++        const auto back = rmp_row(r,m);
++        if (std::memcmp(&back,&q[m],sizeof back)) return false;
++    }
++    const Launch& x = (*l[0])[i];
++    out = rows_put(x,rmp_name(k),x.what,rmp_groups(r,k),512,r);
++    return true;
++}
+ #define VJ_ROWS_STEP(f) r.f = step([](const auto& z) { return z.f; })
+ inline bool rows_attn(const std::vector<const std::vector<Launch>*>& l, size_t i, uint64_t closed, Launch& out) {
+     const uint32_t k = uint32_t(l.size());
+@@ -344,9 +396,17 @@ template <class Need> inline bool rows_more_spans(const Launch& x, Need need) {
+ }
+ // Row m of a merged attention launch as the one-row launch it stands for: the address check runs on these. closed: the counter's address of rm_core, else 0.
+ inline bool rows_few_row(const Launch& x, uint32_t k, uint32_t m, Launch& one);
+-inline bool rows_has_one(const Launch& x) { return rows_is_trips(x) || !std::strncmp(x.kernel, "vj_hy41_rk_", 11) || !std::strncmp(x.kernel, "vj_hy41_rm_", 11) || !std::strncmp(x.kernel, "vj_hy41_rmk_", 12) || !std::strncmp(x.kernel, "vj_hy41_rmc_", 12) || !std::strncmp(x.kernel, "vj_hy41_rmq_", 12) || !std::strncmp(x.kernel, "vj_hy41_rmi_", 12) || !std::strcmp(x.kernel, "vj_hy41_split_first2_rows") || split_first_is_walk(x) || !std::strcmp(x.kernel, "vj_hy41_split_pick2_rows") || !std::strcmp(x.kernel, "vj_hy41_split_pick2_list"); }
++inline bool rows_has_one(const Launch& x) { return is_rmp(x.kernel) || rows_is_trips(x) || !std::strncmp(x.kernel, "vj_hy41_rk_", 11) || !std::strncmp(x.kernel, "vj_hy41_rm_", 11) || !std::strncmp(x.kernel, "vj_hy41_rmk_", 12) || !std::strncmp(x.kernel, "vj_hy41_rmc_", 12) || !std::strncmp(x.kernel, "vj_hy41_rmq_", 12) || !std::strncmp(x.kernel, "vj_hy41_rmi_", 12) || !std::strcmp(x.kernel, "vj_hy41_split_first2_rows") || split_first_is_walk(x) || !std::strcmp(x.kernel, "vj_hy41_split_pick2_rows") || !std::strcmp(x.kernel, "vj_hy41_split_pick2_list"); }
+ inline bool rows_attn_row(const Launch& merged, uint32_t k_rows, uint32_t m, Launch& one, uint64_t& closed) {
+     Launch x = merged;
++    if (is_rmp(x.kernel)) {
++        RmCoreKA r;
++        if (m >= k_rows || !rows_get(x,r) || !rmp_fits(r,k_rows) || std::strcmp(x.kernel,rmp_name(k_rows)) ||
++            x.gx != rmp_groups(r,k_rows) || x.gy != 1 || x.block != 512) return false;
++        const auto b = rmp_row(r,m);
++        one = rows_put(x,"vj_hy41_lin_beside",x.what,b.core+b.gate_tiles,256,b); closed=0;
++        return true;
++    }
+     if (rows_is_trips(x) && !rows_untrips(x)) return false;
+     if (!rows_unshare(x, k_rows)) return false;
+     if (split_first_is_walk(x) && !split_first_unwalk(x)) return false;
+@@ -565,6 +625,10 @@ inline bool rows_merge(const std::vector<const std::vector<Launch>*>& lists, con
+         Launch many[3];
+         if (o.dense && rows_dense(lists, i, many[0])) { if (o.touch) rows_touch(many[0]); out.push_back({many[0], barrier[i] != 0, uint8_t(k), 0, uint32_t(i)}); continue; }
+         if (o.split && k > 1u && rows_split(lists, i, many[0])) { if (o.walk && !std::strcmp(many[0].kernel, "vj_hy41_split_first2_rows") && !split_first_walk(many[0], o.walk)) return fail("router, down and shared gate/up in one pass"); out.push_back({many[0], barrier[i] != 0, uint8_t(k), 0, uint32_t(i)}); continue; }
++        static const bool private_kv = [] { const char* v = std::getenv("VJ_HY41_RMP"); return v && !std::strcmp(v,"1"); }();
++        if (private_kv && o.attn && o.rmc && !std::strcmp(a.kernel,"vj_hy41_lin_beside") && rows_private(lists,i,many[0])) {
++            out.push_back({many[0], barrier[i] != 0, uint8_t(k), 0, uint32_t(i)}); continue;
++        }
+         if (o.attn && rows_attn(lists, i, o.closed, many[0])) { if (o.rmc) rows_rmc(many[0], k); if (o.rmq) rows_rmq(many[0], k); if (o.in16) rows_rmi(many[0], k); if (o.share) rows_share(many[0], k); if (o.trips) rows_trips(many[0], lists, i);
+             if (o.kgate && !std::strncmp(many[0].kernel, "vj_hy41_rmc_win_", 16) && !rows_early_gate(out, many[0], k)) return fail("@kgate: unexpected window pair");
+             out.push_back({many[0], barrier[i] != 0, uint8_t(k), 0, uint32_t(i)}); continue; }
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index a2b1f0af..5d99387b 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1769,6 +1769,9 @@ vj_hy41_rk_screen_k4 stream
+ vj_hy41_rmc_sp_k2 stream
+ vj_hy41_rmc_sp_k3 stream
+ vj_hy41_rmc_sp_k4 stream
++vj_hy41_rmp_k2 stream
++vj_hy41_rmp_k3 stream
++vj_hy41_rmp_k4 stream
+ vj_hy41_rmc_win_k2 stream
+ vj_hy41_rmc_win_k3 stream
+ vj_hy41_rmc_win_k4 stream
+diff --git a/ops/kernels/vj_hy41_rmc.hip b/ops/kernels/vj_hy41_rmc.hip
+index 50f00622..66490a3d 100644
+--- a/ops/kernels/vj_hy41_rmc.hip
++++ b/ops/kernels/vj_hy41_rmc.hip
+@@ -398,7 +398,8 @@ __device__ __forceinline__ float win_val_1d(const Four* lds, uint32_t off, uint3
+ 
+ // Sparse full-LDS core: 1 head/wave, preloaded Q9, single-burst u0/u1/u2 KV load, persistent work-unit loop (<= 180 groups, ZERO wave-2 spillover!).
+ template <uint32_t K> __device__ __forceinline__ void core_sparse_512(const RmCoreKA& rm_k, uint32_t rank, uint32_t nc_launch, Four* lds) {
+-    constexpr uint32_t H = K == 2u ? 4u : 2u;
++    // K=1: a separate selected far-cache region for each token, eight heads per group.
++    constexpr uint32_t H = K == 1u ? 8u : K == 2u ? 4u : 2u;
+     const uint32_t nh = rm_k.a.nh, chunks = (nh + H - 1u) / H;
+     const uint32_t lane = threadIdx.x & 63u, wave = q8s::uniform(threadIdx.x >> 6);
+     const uint32_t row_idx = q8s::uniform(wave / H), h_in = q8s::uniform(wave % H);
+@@ -718,6 +719,8 @@ static_assert(4u * kKvRow * sizeof(Four) == 18432u && 5u * 512u * sizeof(Four) =
+             if (role == 1u) gate_role_512<K, false>(rm_k, arg, reinterpret_cast<float*>(lds)); \
+             else core_window_512<K>(rm_k, arg, nc, lds); \
+         } }
++#ifndef VJ_HY_RMC_BODY_ONLY
+ RMC_K(2)
+ RMC_K(3)
+ RMC_K(4)
++#endif
+diff --git a/ops/kernels/vj_hy41_rmp.hip b/ops/kernels/vj_hy41_rmp.hip
+new file mode 100644
+index 00000000..4fa64898
+--- /dev/null
++++ b/ops/kernels/vj_hy41_rmp.hip
+@@ -0,0 +1,33 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Far sparse verification. Each token sees a private region: 511 selected pools
++// in rank order, then its causal prefix of the current pool. Gate weights are
++// shared across tokens, KV and all reduction buffers are not. As for RMC,
++// compile with -ffp-contract=off -mllvm -disable-machine-licm.
++#define VJ_HY_RMC_BODY_ONLY
++#include "ops/kernels/vj_hy41_rmc.hip"
++#include "core/hy41_far.hpp"
++using namespace vegajet::hy41;
++
++// 10 or 11 heads per card: two chunks of 8. As in lin_beside, 32 partial
++// sums of four 16-position blocks each. Every head folds its own 32 in order.
++#ifdef HY41_EMU
++#define RMP_REGS
++#else
++#define RMP_REGS __attribute__((amdgpu_num_vgpr(40)))
++#endif
++#define RMP_K(K) \
++extern "C" __global__ __launch_bounds__(512, 3) RMP_REGS void vj_hy41_rmp_k##K(RmCoreKA args) { \
++    RMC_ARGS(RmCoreKA, args); __shared__ Four lds[4u*kKvRow]; \
++    const uint32_t g = q8s::uniform(blockIdx.x); \
++    const uint32_t ng = rmc_gate_groups(rm_k.a.gate_tiles,K,true,4); \
++    if (g < ng) { gate_role_512<K,true>(rm_k,g,reinterpret_cast<float*>(lds)); return; } \
++    const uint32_t m = (g-ng)/64; \
++    RmCoreKA one = rm_k; \
++    rm_role(one.a,rm_k,m,0); \
++    rm_shift(one.a.cache,rm_k.unused,m); \
++    one.a.pos = far::near_pos(rm_k.a.pos+m); \
++    core_sparse_512<1>(one,(g-ng)%64,64,lds); \
++}
++RMP_K(2)
++RMP_K(3)
++RMP_K(4)
+diff --git a/tests/test_hy41_rmp.cpp b/tests/test_hy41_rmp.cpp
+new file mode 100644
+index 00000000..6300dc49
+--- /dev/null
++++ b/tests/test_hy41_rmp.cpp
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Width, heads, initial pool phase. HY41_EMU: CPU SIMT. Otherwise use only
++// under the CPU forecast shim, with the input hsaco directory as arg 4.
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <random>
++#include <string>
++#include <vector>
++#include "core/hy41_far.hpp"
++#include "core/hy41_rm.hpp"
++#ifdef HY41_RMP_REAL
++#include "tools/hy41_beside_fixture.hpp"
++#endif
++#ifdef HY41_EMU
++#include "ops/kernels/vj_hy41_rmp.hip"
++#else
++#include <hip/hip_runtime.h>
++#define OK(op) do { if ((op)!=hipSuccess) {fprintf(stderr,"FAIL %s\n",#op); exit(2);} } while(0)
++#endif
++using namespace vegajet::hy41;
++using Vec = std::vector<uint32_t>;
++struct Buffer {
++    Vec data; uint64_t va;
++    explicit Buffer(size_t bytes) : data(bytes/4+128,0xa5ad0ff5) {
++#ifdef HY41_EMU
++        va=uint64_t(data.data());
++#else
++        void* p; OK(hipMalloc(&p,data.size()*4)); va=uint64_t(p);
++#endif
++    }
++    uint64_t put() {
++#ifndef HY41_EMU
++        OK(hipMemcpyHtoD((hipDeviceptr_t)va,data.data(),data.size()*4));
++#endif
++        return va+256;
++    }
++    Vec read() {
++#ifdef HY41_EMU
++        return data;
++#else
++        Vec v(data.size()); OK(hipMemcpyDtoH(v.data(),(hipDeviceptr_t)va,v.size()*4)); return v;
++#endif
++    }
++};
++#ifndef HY41_EMU
++template<class KA> void run(const char* root,const char* file,const std::string& name,KA a,unsigned groups,unsigned threads) {
++    hipModule_t m; hipFunction_t f; const std::string path=std::string(root)+"/vj_hy41_"+file+".hsaco";
++    OK(hipModuleLoad(&m,path.c_str())); OK(hipModuleGetFunction(&f,m,name.c_str())); size_t n=sizeof a;
++    void* ex[]={HIP_LAUNCH_PARAM_BUFFER_POINTER,&a,HIP_LAUNCH_PARAM_BUFFER_SIZE,&n,HIP_LAUNCH_PARAM_END};
++    OK(hipModuleLaunchKernel(f,groups,1,1,threads,1,1,0,nullptr,nullptr,ex)); OK(hipDeviceSynchronize());
++}
++#endif
++int main(int argc,char** argv) {
++    if (argc<4) return 2;
++#ifndef HY41_EMU
++    if (!getenv("FAKEKFD_FD") || argc!=5) return 2;
++#endif
++    const unsigned k=atoi(argv[1]), h=atoi(argv[2]), phase=atoi(argv[3]);
++    if (k<2 || k>4 || h<10 || h>11 || phase>=4) return 2;
++    std::mt19937 gen(731+k*100+h*4+phase); std::normal_distribution<float> nd;
++    const unsigned tiles=h*4; constexpr unsigned qstride=12*kLinRow*4, lstride=12*kKvRank*4, gstride=12*256*4;
++    Buffer x(k*kDim*4), q(k*qstride), cache(k*far::kRegionBytes), sinks(64), weights(tiles*48*kQ8sRec);
++    for (Buffer* b:{&x,&q,&sinks}) for (auto& i:b->data) { float f=nd(gen)*.25f; memcpy(&i,&f,4); }
++    for (auto& i:cache.data) { _Float16 f[2]={_Float16(nd(gen)),_Float16(nd(gen))}; memcpy(&i,f,4); }
++    for (size_t j=64;j<weights.data.size()-64;++j) weights.data[j]=(j-64)%(kQ8sRec/4)<64 ? 0x21002000u : gen();
++#ifdef HY41_RMP_REAL
++    const auto cols=value_cols(1,h==10 ? 2 : phase%2);
++    const size_t step=kDim/32*34;
++    auto raw=File().get(1,"attn_gate.weight",kQ8_0,cols.begin*step,cols.count*step);
++    q8s_pack(reinterpret_cast<uint8_t*>(weights.data.data()+64),raw.data(),cols.count,kDim);
++    printf("Real gate layer 1 rows [%u,%u)\n",cols.begin,cols.end());
++#endif
++    RmCoreKA r{}; auto& a=r.a;
++    a.qh=q.put(); a.cache=cache.put(); a.sinks=sinks.put(); a.x=x.put(); a.gate_w=weights.put(); a.gate_tiles=tiles;
++    a.nh=h; a.chunks=(h+3)/4; a.sparse=1; a.pad=k; rm_plan(a,2044+phase);
++    r.qh=qstride/64; r.unused=far::kRegionBytes/64; r.x=kDim/16; r.lat=lstride/64; r.gate_y=gstride/64; r.tmp=kBesideTmpBytes/64; r.done=kBesideDoneBytes/64;
++    const auto compute=[&](bool merged) {
++        Buffer tmp(k*kBesideTmpBytes), lat(k*lstride), gate(k*gstride), done(k*kBesideDoneBytes);
++        std::fill(done.data.begin()+64,done.data.end()-64,0);
++        a.tmp=tmp.put(); a.lat=lat.put(); a.gate_y=gate.put(); a.done=done.put();
++        if (!merged) for (unsigned m=0;m<k;++m) {
++            BesideKA b=a; b.pad=0; b.qh+=m*qstride; b.cache+=m*far::kRegionBytes; b.x+=m*kDim*4;
++            b.tmp+=m*kBesideTmpBytes; b.done+=m*kBesideDoneBytes; b.lat+=m*lstride; b.gate_y+=m*gstride;
++            b.pos=2044+(phase+m)%4; b.n=b.pos+1;
++#ifdef HY41_EMU
++            emu::launch(b.core+tiles,1,1,256,[&]{
++                __shared__ Four lds[4*kKvRow]; const unsigned g=blockIdx.x;
++                if (g<b.core) core_role(b,g,lds); else gate_role(b,g-b.core,reinterpret_cast<float*>(lds));
++            });
++#else
++            run(argv[4],"lin","vj_hy41_lin_beside",b,b.core+tiles,256);
++#endif
++        } else {
++            const unsigned gx=64*k+rmc_gate_groups(tiles,k,true,4);
++#ifdef HY41_EMU
++            emu::launch(gx,1,1,512,[&]{ (k==2?vj_hy41_rmp_k2:k==3?vj_hy41_rmp_k3:vj_hy41_rmp_k4)(r); });
++#else
++            run(argv[4],"rmp","vj_hy41_rmp_k"+std::to_string(k),r,gx,512);
++#endif
++        }
++        return std::vector<Vec>{lat.read(),gate.read(),tmp.read(),done.read()};
++    };
++    const auto ref=compute(false), test=compute(true);
++    for (unsigned i=0;i<ref.size();++i) if(ref[i]!=test[i]) {
++        size_t j=std::mismatch(ref[i].begin(),ref[i].end(),test[i].begin()).first-ref[i].begin();
++        printf("FAIL field %u word %zu ref %08x got %08x\n",i,j,ref[i][j],test[i][j]); return 1;
++    }
++    printf("PASS M=%u nh=%u phase=%u private KV, lat/gate/tmp/done + guards byte exact\n",k,h,phase);
++    fflush(stdout); std::_Exit(0);
++}
+diff --git a/tests/test_hy41_rmp_plan.cpp b/tests/test_hy41_rmp_plan.cpp
+new file mode 100644
+index 00000000..65bf1ea2
+--- /dev/null
++++ b/tests/test_hy41_rmp_plan.cpp
+@@ -0,0 +1,46 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Host-only proof that batching preserves the exact per-row address plan.
++#include "core/hy41_rows_patch.hpp"
++#include <cassert>
++#include <cstdio>
++using namespace vegajet::hy41;
++int main() {
++    unsigned n=0;
++    for (unsigned k=2; k<=4; ++k) for (unsigned h:{10,11})
++    for (unsigned pos:{2048,2049,2050,2051,8191,8192,199998,980143,int(kMaxContext)-4}) {
++        std::vector<std::vector<Launch>> lists(k);
++        RowsPlan::Rows src;
++        for (unsigned m=0; m<k; ++m) {
++            BesideKA b{}; b.nh=h; b.chunks=3; b.sparse=1; b.gate_tiles=h*4;
++            b.cache=0x10000000+m*far::kRegionBytes; b.qh=0x20000000+m*0x20000;
++            b.lat=0x30000000+m*0x10000; b.gate_y=0x40000000+m*0x4000;
++            b.tmp=0x50000000+m*kBesideTmpBytes; b.done=0x60000000+m*64;
++            b.gate_w=0x70000000; b.x=0x80000000+m*kDim*4; b.sinks=0x90000000;
++            b.ik=0xa0000000+m*512; b.pool_rope=0xb0000000+m*256;
++            rm_plan(b,2044+(pos+m)%4);
++            lists[m].push_back(rows_put(Launch{},"vj_hy41_lin_beside","core",96+4*h,256,b));
++            src.push_back(&lists[m]);
++        }
++        Launch x, back; assert(rows_private(src,0,x));
++        assert(rows_has_one(x) && x.gx==64*k+(k==2?2:4)*h && x.block==512 && x.gy==1);
++        uint64_t closed=99;
++        for (unsigned m=0; m<k; ++m) {
++            assert(rows_attn_row(x,k,m,back,closed) && !closed);
++            const Launch& plain=lists[m][0];
++            assert(!strcmp(back.kernel,plain.kernel) && back.gx==plain.gx && back.gy==1 && back.block==256);
++            assert(back.bytes==plain.bytes && !memcmp(back.ka,plain.ka,plain.bytes)); ++n;
++        }
++        assert(!rows_attn_row(x,k,k,back,closed));
++        Launch bad=x; ++bad.gx; assert(!rows_attn_row(bad,k,0,back,closed));
++        bad=x; bad.block=256; assert(!rows_attn_row(bad,k,0,back,closed));
++        bad=x; bad.kernel=rmp_name(k==4?2:4); assert(!rows_attn_row(bad,k,0,back,closed));
++        auto& last=lists.back()[0]; BesideKA orig; assert(rows_get(last,orig));
++        for (auto f:{&BesideKA::cache,&BesideKA::tmp,&BesideKA::done,&BesideKA::lat,&BesideKA::gate_y,&BesideKA::qh,&BesideKA::x,&BesideKA::gate_w,&BesideKA::sinks}) {
++            auto b=orig; b.*f+=4; std::memcpy(last.ka,&b,sizeof b); assert(!rows_private(src,0,bad));
++        }
++        auto b=orig; b.store=1; std::memcpy(last.ka,&b,sizeof b); assert(!rows_private(src,0,bad));
++        b=orig; b.cache-=far::kRegionBytes; std::memcpy(last.ka,&b,sizeof b); assert(!rows_private(src,0,bad));
++        b=orig; ++b.pos; std::memcpy(last.ka,&b,sizeof b); assert(!rows_private(src,0,bad));
++    }
++    printf("PASS %u row arguments, bounds, private caches, rejected malformed launches\n",n);
++}
+-- 
+2.43.0
+

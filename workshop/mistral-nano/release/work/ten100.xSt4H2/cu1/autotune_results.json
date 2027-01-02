@@ -1,0 +1,213 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "TMAX": 8,
+        "BLOCK": 256,
+        "EXP_PREFETCH": 2,
+        "AUX": 0,
+        "ORDER": 0
+      },
+      "ok": false,
+      "compile_ms": 1502.4,
+      "error": "routed                                         48   60   6912   48   9656    0     0     0  FAIL(scratch=48,vgpr_spill=11)"
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "TMAX": 8,
+        "BLOCK": 256,
+        "EXP_PREFETCH": 2,
+        "AUX": 0,
+        "ORDER": 1
+      },
+      "ok": false,
+      "compile_ms": 1476.3,
+      "error": "routed                                         48   60   6912   48   9656    0     0     0  FAIL(scratch=48,vgpr_spill=11)"
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "TMAX": 8,
+        "BLOCK": 256,
+        "EXP_PREFETCH": 2,
+        "AUX": 3,
+        "ORDER": 0
+      },
+      "ok": false,
+      "compile_ms": 1474.5,
+      "error": "routed                                         48   60   6912   48   9656    0     0     0  FAIL(scratch=48,vgpr_spill=11)"
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "TMAX": 8,
+        "BLOCK": 256,
+        "EXP_PREFETCH": 2,
+        "AUX": 3,
+        "ORDER": 1
+      },
+      "ok": false,
+      "compile_ms": 1481.4,
+      "error": "routed                                         48   60   6912   48   9656    0     0     0  FAIL(scratch=48,vgpr_spill=11)"
+    },
+    {
+      "id": "v004",
+      "macros": {
+        "TMAX": 8,
+        "BLOCK": 512,
+        "EXP_PREFETCH": 2,
+        "AUX": 0,
+        "ORDER": 0
+      },
+      "ok": false,
+      "compile_ms": 1494.6,
+      "error": "routed                                         48   60   6912   56   9664    0     0     0  FAIL(scratch=56,vgpr_spill=13)"
+    },
+    {
+      "id": "v005",
+      "macros": {
+        "TMAX": 8,
+        "BLOCK": 512,
+        "EXP_PREFETCH": 2,
+        "AUX": 0,
+        "ORDER": 1
+      },
+      "ok": false,
+      "compile_ms": 1471.1,
+      "error": "routed                                         48   60   6912   56   9664    0     0     0  FAIL(scratch=56,vgpr_spill=13)"
+    },
+    {
+      "id": "v006",
+      "macros": {
+        "TMAX": 8,
+        "BLOCK": 512,
+        "EXP_PREFETCH": 2,
+        "AUX": 3,
+        "ORDER": 0
+      },
+      "ok": false,
+      "compile_ms": 1498.8,
+      "error": "routed                                         48   60   6912   56   9664    0     0     0  FAIL(scratch=56,vgpr_spill=13)"
+    },
+    {
+      "id": "v007",
+      "macros": {
+        "TMAX": 8,
+        "BLOCK": 512,
+        "EXP_PREFETCH": 2,
+        "AUX": 3,
+        "ORDER": 1
+      },
+      "ok": false,
+      "compile_ms": 1720.8,
+      "error": "routed                                         48   60   6912   56   9664    0     0     0  FAIL(scratch=56,vgpr_spill=13)"
+    },
+    {
+      "id": "v008",
+      "macros": {
+        "TMAX": 4,
+        "BLOCK": 256,
+        "EXP_PREFETCH": 2,
+        "AUX": 0,
+        "ORDER": 0
+      },
+      "ok": false,
+      "compile_ms": 1527.9,
+      "error": "routed                                         48   60   3456   32   6340    0     0     0  FAIL(scratch=32,vgpr_spill=7)"
+    },
+    {
+      "id": "v009",
+      "macros": {
+        "TMAX": 4,
+        "BLOCK": 256,
+        "EXP_PREFETCH": 2,
+        "AUX": 0,
+        "ORDER": 1
+      },
+      "ok": false,
+      "compile_ms": 1447.7,
+      "error": "routed                                         48   60   3456   32   6340    0     0     0  FAIL(scratch=32,vgpr_spill=7)"
+    },
+    {
+      "id": "v010",
+      "macros": {
+        "TMAX": 4,
+        "BLOCK": 256,
+        "EXP_PREFETCH": 2,
+        "AUX": 3,
+        "ORDER": 0
+      },
+      "ok": false,
+      "compile_ms": 1814.9,
+      "error": "routed                                         48   60   3456   32   6340    0     0     0  FAIL(scratch=32,vgpr_spill=7)"
+    },
+    {
+      "id": "v011",
+      "macros": {
+        "TMAX": 4,
+        "BLOCK": 256,
+        "EXP_PREFETCH": 2,
+        "AUX": 3,
+        "ORDER": 1
+      },
+      "ok": false,
+      "compile_ms": 1504.2,
+      "error": "routed                                         48   60   3456   32   6340    0     0     0  FAIL(scratch=32,vgpr_spill=7)"
+    },
+    {
+      "id": "v012",
+      "macros": {
+        "TMAX": 4,
+        "BLOCK": 512,
+        "EXP_PREFETCH": 2,
+        "AUX": 0,
+        "ORDER": 0
+      },
+      "ok": false,
+      "compile_ms": 1378.0,
+      "error": "routed                                         48   60   3456   36   6328    0     0     0  FAIL(scratch=36,vgpr_spill=8)"
+    },
+    {
+      "id": "v013",
+      "macros": {
+        "TMAX": 4,
+        "BLOCK": 512,
+        "EXP_PREFETCH": 2,
+        "AUX": 0,
+        "ORDER": 1
+      },
+      "ok": false,
+      "compile_ms": 1439.1,
+      "error": "routed                                         48   60   3456   36   6328    0     0     0  FAIL(scratch=36,vgpr_spill=8)"
+    },
+    {
+      "id": "v014",
+      "macros": {
+        "TMAX": 4,
+        "BLOCK": 512,
+        "EXP_PREFETCH": 2,
+        "AUX": 3,
+        "ORDER": 0
+      },
+      "ok": false,
+      "compile_ms": 1466.7,
+      "error": "routed                                         48   60   3456   36   6328    0     0     0  FAIL(scratch=36,vgpr_spill=8)"
+    },
+    {
+      "id": "v015",
+      "macros": {
+        "TMAX": 4,
+        "BLOCK": 512,
+        "EXP_PREFETCH": 2,
+        "AUX": 3,
+        "ORDER": 1
+      },
+      "ok": false,
+      "compile_ms": 1385.2,
+      "error": "routed                                         48   60   3456   36   6328    0     0     0  FAIL(scratch=36,vgpr_spill=8)"
+    }
+  ],
+  "survivors": []
+}

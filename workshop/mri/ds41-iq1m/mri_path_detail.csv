@@ -1,0 +1,481 @@
+tokens,rows,part,detail,path_us
+1200,1,o_ab,kernel rP dense_q5k_row1,1094.4
+1200,1,front,kernel r0 mixpair_qa,851.0
+1200,1,attn,kernel rP csa_m1,718.3
+1200,1,q_b,kernel rP dense_q5k_row1,603.7
+1200,1,o_ab,kernel r0 dense_q5k_row1,537.1
+1200,1,gate_up,kernel r0 gu_row1_m6_iq1s [routed],527.4
+1200,1,gate_up,kernel r0 gu_row1_m6_q1_0 [routed],473.8
+1200,1,post,kernel r0 post_y_m6,460.7
+1200,1,down,kernel r0 down_row1_iq1s [routed],445.4
+1200,1,flag,flag p2p_pub_m6 -> post_y_m6,404.2
+1200,1,attn,kernel r0 csa_m1,398.6
+1200,1,host,host: enqueue to launch,366.1
+1200,1,copy,kernel r0 kfd_memcpy_u32 [routed],302.5
+1200,1,head,kernel rP dense_q5k_row1 [routed],291.1
+1200,1,post,kernel r0 state_prepare,286.3
+1200,1,router,kernel rP bf16_row1_pub_m1,278.3
+1200,1,shared,kernel r0 mixpair_gu,268.6
+1200,1,flag,flag post_y_m6 -> p2p_wait_m6,246.3
+1200,1,host,host: ready to enqueue [routed],241.9
+1200,1,flag,flag state_prepare -> p2p_wait_m6,209.2
+1200,1,index,kernel r0 bf16_multi_m6,209.0
+1200,1,engram,kernel r0 dense_q5k_m6,189.6
+1200,1,q_b,parallel launch,173.7
+1200,1,send,parallel launch,145.0
+1200,1,q_b,kernel r0 dense_q5k_row1,128.2
+1200,1,gate_up,kernel r0 gu_m6_iq2xs [routed],127.1
+1200,1,gap,gap r0 dense_q5k_row1 > kfd_memcpy_u32 [routed],116.1
+1200,1,copy,kernel rP kfd_memcpy_u32,111.8
+1200,1,index,kernel r0 idx_select_m6,106.5
+1200,1,shared,kernel r0 dense_q5k_row1,103.5
+1200,1,down,kernel r0 down_m6_iq1s [routed],101.6
+1200,1,send,kernel rP p2p_pub_m6,97.1
+1200,1,down,kernel r0 down_m1_q1_0 [routed],90.4
+1200,1,down,kernel r0 down_row1_iq2xs [routed],86.2
+1200,1,host,host: end of step after last kernel,69.6
+1200,1,index,kernel r0 wave_score_mx4_q4_m6,69.3
+1200,1,gate_up,kernel rP gu_row1_m6_iq1s [routed],68.5
+1200,1,down,kernel r0 down_row1_iq1m [routed],66.7
+1200,1,copy,kernel rP kfd_memcpy_u32 [routed],65.0
+1200,1,shared,kernel rP dense_q5k_gu_row1,55.0
+1200,1,down,kernel r0 down_m1_iq2xxs [routed],52.8
+1200,1,copy,kernel r0 kfd_memcpy_u32,46.5
+1200,1,gate_up,kernel rP gu_row1_m6_q1_0 [routed],46.0
+1200,1,flag,flag gtt_pub_m6 -> post_y_m6,45.0
+1200,1,index,kernel r0 idx_q_prep_pack_m6,44.1
+1200,1,down,kernel rP down_row1_iq1s [routed],35.3
+1200,1,engram,kernel r0 engram_m6,35.0
+1200,1,send,kernel r0 p2p_pub_m6,35.0
+1200,1,shared,kernel rP dense_q5k_row1,31.8
+1200,1,post,kernel r0 post_m6,29.4
+1200,1,down,kernel rP down_m1_iq2xxs [routed],26.8
+1200,1,wait,kernel r0 p2p_wait_m6,25.2
+1200,1,host,host: idle until next submit (> kfd_memcpy_u32 [routed]),23.6
+1200,1,send,kernel rP gtt_pub_m6 [routed],21.3
+1200,1,index,kernel r0 compress_kv_m6,19.4
+1200,1,host,host: before first launch,19.0
+1200,1,down,kernel rP down_row1_iq2xs [routed],17.4
+1200,1,host,host: logits visible after bf16_row1_pub_m1,16.7
+1200,1,post,kernel r0 collapse_m6,15.2
+1200,1,down,kernel rP down_row1_iq1m [routed],13.2
+1200,1,wait,kernel rP p2p_wait_m6,10.3
+1200,1,flag,flag p2p_pub_m6 -> p2p_wait_m6,7.5
+1200,1,index,kernel r0 bf16_m6,6.4
+1200,1,index,kernel r0 compress_ikey_m6,6.1
+1200,1,head,kernel r0 post_m6 [routed],5.6
+1200,1,post,kernel r0 flow_begin_m6,5.2
+1200,1,wait,kernel r0 p2p_wait_m6 [routed],4.7
+1200,1,down,kernel rP down_m1_q1_0 [routed],4.1
+1200,1,head,kernel r0 collapse_m6 [routed],3.5
+1200,6,o_ab,kernel rP dense_q5k_m6,2777.1
+1200,6,attn,kernel rP csa_m6_t3,2744.7
+1200,6,gate_up,kernel rP gu_m6_iq1s [routed],2263.7
+1200,6,down,kernel rP down_rows_iq1s [routed],2154.3
+1200,6,q_b,kernel rP dense_q5k_m6,1585.3
+1200,6,gate_up,kernel rP gu_flat_q1_0 [routed],1447.2
+1200,6,front,kernel r0 dense_q8_0_m6,1380.2
+1200,6,flag,flag gtt_pub_m6 -> post_y_m6,1351.4
+1200,6,shared,kernel rP dense_q5k_gu_m6,1076.2
+1200,6,o_ab,kernel r0 dense_q5k_m6,1063.6
+1200,6,attn,kernel r0 csa_m6_t3,1010.0
+1200,6,gate_up,kernel r0 gu_m6_iq1s [routed],905.7
+1200,6,send,kernel rP gtt_pub_m6,740.3
+1200,6,send,kernel rP gtt_pub_m6 [routed],714.5
+1200,6,shared,kernel rP dense_q5k_m6,587.5
+1200,6,q_b,kernel r0 mixpair_m6_q5,577.3
+1200,6,router,kernel rP bf16_k4_m6,560.0
+1200,6,gate_up,kernel r0 gu_m6_iq2xs [routed],524.5
+1200,6,down,kernel rP down_m6_iq1m [routed],510.4
+1200,6,head,kernel rP dense_q5k_m6 [routed],497.8
+1200,6,post,kernel r0 state_prepare,437.4
+1200,6,copy,kernel rP kfd_memcpy_u32 [routed],404.0
+1200,6,gate_up,kernel rP gu_row1_m6_q1_0 [routed],403.8
+1200,6,host,host: ready to enqueue [routed],398.0
+1200,6,flag,flag post_y_m6 -> p2p_wait_m6,392.6
+1200,6,index,kernel r0 bf16_multi_m6,386.4
+1200,6,post,kernel r0 post_y_m6,356.3
+1200,6,down,kernel r0 down_m6_iq2xs [routed],347.6
+1200,6,down,kernel rP down_m6_iq2xs [routed],327.6
+1200,6,flag,flag state_prepare -> p2p_wait_m6,315.0
+1200,6,down,kernel rP down_flat_iq2xxs [routed],313.7
+1200,6,down,kernel r0 down_rows_iq1s [routed],285.5
+1200,6,engram,kernel rP dense_q5k_m6,271.2
+1200,6,gate_up,kernel rP gu_flat_iq1s [routed],270.9
+1200,6,host,host: end of step after last kernel,216.5
+1200,6,copy,kernel rP kfd_memcpy_u32,195.8
+1200,6,down,kernel r0 down_m6_iq1m [routed],183.6
+1200,6,down,kernel rP down_flat_q1_0 [routed],155.2
+1200,6,host,host: idle until next submit (> kfd_memcpy_u32 [routed]),145.1
+1200,6,host,host: enqueue to launch,144.6
+1200,6,host,host: logits visible after gtt_pub,107.3
+1200,6,wait,kernel r0 p2p_wait_m6,105.2
+1200,6,gate_up,kernel r0 gu_row1_m6_q1_0 [routed],101.1
+1200,6,post,kernel r0 collapse_m6,98.8
+1200,6,index,kernel r0 idx_select_m6,84.7
+1200,6,wait,kernel rP p2p_wait_m6,83.7
+1200,6,index,kernel r0 wave_score_mx4_q4_m6,76.2
+1200,6,index,kernel r0 union_order,76.0
+1200,6,copy,kernel r0 kfd_memcpy_u32 [routed],56.5
+1200,6,host,host: before first launch,56.2
+1200,6,down,kernel r0 down_flat_q1_0 [routed],51.4
+1200,6,send,kernel r0 p2p_pub_m6,47.1
+1200,6,post,kernel r0 post_m6,41.0
+1200,6,engram,kernel r0 engram_m6,36.3
+1200,6,index,kernel r0 compress_kv_m6,34.1
+1200,6,index,kernel r0 idx_q_prep_pack_m6,33.0
+1200,6,index,kernel r0 bf16_m6,30.8
+1200,6,post,kernel rP union_order,29.6
+1200,6,send,parallel launch,29.6
+1200,6,head,kernel r0 collapse_m6 [routed],27.4
+1200,6,gate_up,kernel r0 gu_flat_q1_0 [routed],26.5
+1200,6,flag,flag p2p_pub_m6 -> p2p_wait_m6,26.2
+1200,6,index,kernel r0 compress_ikey_m6,24.0
+1200,6,shared,kernel r0 dense_q5k_gu_m6,12.0
+1200,6,wait,kernel r0 p2p_wait_m6 [routed],8.2
+1200,6,shared,kernel r0 mixpair_m6_q5,7.9
+1200,6,head,kernel r0 post_m6 [routed],7.8
+1200,6,copy,kernel r0 kfd_memcpy_u32,6.9
+1200,6,gap,gap rP dense_q5k_m6 > kfd_memcpy_u32 [routed],5.1
+1200,6,gap,gap r0 mixpair_m6_q5 > kfd_memcpy_u32 [routed],4.1
+1200,6,post,kernel rP flow_begin_m6,3.9
+262032,1,o_ab,kernel rP dense_q5k_row1,1311.0
+262032,1,attn,kernel rP csa_m1,970.9
+262032,1,q_b,kernel rP dense_q5k_row1,725.7
+262032,1,front,kernel r0 mixpair_qa,682.2
+262032,1,index,kernel r0 idx_select_m6,676.7
+262032,1,gate_up,kernel r0 gu_row1_m6_iq1s [routed],506.2
+262032,1,index,kernel r0 wave_score_mx4_m6,486.3
+262032,1,host,host: ready to enqueue [routed],461.0
+262032,1,host,host: enqueue to launch,382.3
+262032,1,down,kernel r0 down_row1_iq1s [routed],356.1
+262032,1,gate_up,kernel r0 gu_row1_m6_q1_0 [routed],354.9
+262032,1,o_ab,kernel r0 dense_q5k_row1,351.3
+262032,1,flag,flag p2p_pub_m6 -> post_y_m6,350.9
+262032,1,router,kernel rP bf16_row1_pub_m1,326.6
+262032,1,post,kernel r0 post_y_m6,300.4
+262032,1,post,kernel r0 state_prepare,292.8
+262032,1,head,kernel rP dense_q5k_row1 [routed],291.0
+262032,1,copy,kernel r0 kfd_memcpy_u32 [routed],259.2
+262032,1,attn,kernel r0 csa_m1,226.4
+262032,1,index,kernel r0 bf16_multi_m6,220.3
+262032,1,flag,flag post_y_m6 -> p2p_wait_m6,198.1
+262032,1,q_b,parallel launch,191.7
+262032,1,index,kernel r0 digit,165.3
+262032,1,flag,flag state_prepare -> p2p_wait_m6,154.3
+262032,1,copy,kernel rP kfd_memcpy_u32,152.5
+262032,1,post,kernel r0 post_hc_m6,139.9
+262032,1,gate_up,kernel rP gu_row1_m6_q1_0 [routed],136.3
+262032,1,front,kernel r0 dense_q8_0_row1,135.1
+262032,1,send,parallel launch,127.6
+262032,1,index,kernel r0 wave_score,127.0
+262032,1,down,kernel rP down_row1_iq1s [routed],124.6
+262032,1,gate_up,kernel r0 gu_m6_iq2xs [routed],124.5
+262032,1,send,kernel rP p2p_pub_m6,116.2
+262032,1,shared,kernel rP dense_q5k_gu_row1,113.3
+262032,1,engram,kernel r0 dense_q5k_m6,95.1
+262032,1,index,kernel r0 hist,93.6
+262032,1,gate_up,kernel rP gu_row1_m6_iq1s [routed],92.2
+262032,1,down,kernel r0 down_row1_iq2xs [routed],87.3
+262032,1,copy,kernel rP kfd_memcpy_u32 [routed],82.6
+262032,1,engram,kernel r0 dense_q5k_row1,81.7
+262032,1,down,kernel r0 down_m1_q1_0 [routed],80.7
+262032,1,router,kernel rP bf16_k4_m6,79.0
+262032,1,index,kernel r0 emit,73.8
+262032,1,down,kernel r0 down_row1_iq1m [routed],70.3
+262032,1,down,kernel r0 down_m1_iq2xxs [routed],69.9
+262032,1,shared,kernel rP dense_q5k_row1,69.9
+262032,1,host,host: end of step after last kernel,67.7
+262032,1,index,kernel r0 count,63.7
+262032,1,flag,flag gtt_pub_m6 -> post_y_m6,61.8
+262032,1,copy,kernel r0 kfd_memcpy_u32,47.6
+262032,1,send,kernel rP gtt_pub_m6 [routed],47.3
+262032,1,index,kernel r0 long_sel,44.6
+262032,1,index,kernel r0 idx_q_prep_m6,43.5
+262032,1,index,kernel r0 gather,37.3
+262032,1,send,kernel r0 p2p_pub_m6,37.0
+262032,1,shared,kernel r0 mixpair_gu,34.9
+262032,1,engram,kernel r0 engram_m6,34.9
+262032,1,down,kernel rP down_m6_iq1s [routed],33.8
+262032,1,down,kernel r0 down_m6_iq1s [routed],32.8
+262032,1,host,host: idle until next submit (> kfd_memcpy_u32 [routed]),32.8
+262032,1,send,kernel rP gtt_pub_m6,31.7
+262032,1,flag,flag gtt_pub_m6 -> post_hc_m6,30.8
+262032,1,post,kernel r0 post_m6,26.6
+262032,1,host,host: before first launch,26.4
+262032,1,wait,kernel r0 p2p_wait_m6,26.4
+262032,1,index,kernel r0 compress_kv_m6,20.8
+262032,1,host,host: logits visible after bf16_row1_pub_m1,20.6
+262032,1,post,kernel r0 collapse_m6,16.5
+262032,1,gap,gap r0 dense_q5k_row1 > kfd_memcpy_u32 [routed],14.7
+262032,1,down,kernel rP down_row1_iq2xs [routed],13.0
+262032,1,shared,kernel r0 dense_q5k_row1,12.9
+262032,1,down,kernel rP down_m1_q1_0 [routed],11.3
+262032,1,index,kernel r0 bf16_m6,6.8
+262032,1,down,kernel rP down_row1_iq1m [routed],6.6
+262032,1,down,kernel rP down_m1_iq2xxs [routed],6.6
+262032,1,index,kernel r0 compress_ikey_m6,6.5
+262032,1,head,kernel r0 post_m6 [routed],5.3
+262032,1,post,kernel r0 flow_begin_m6,5.3
+262032,1,wait,kernel r0 p2p_wait_m6 [routed],4.7
+262032,1,q_b,kernel r0 dense_q5k_row1,3.8
+262032,1,head,kernel r0 collapse_m6 [routed],3.7
+262032,1,flag,flag p2p_pub_m6 -> p2p_wait_m6,3.6
+262032,1,host,host: logits visible after gtt_pub,3.2
+262032,1,gap,gap rP dense_q5k_row1 > kfd_memcpy_u32 [routed],0.6
+262032,6,attn,kernel rP csa_m6_t3,3987.0
+262032,6,o_ab,kernel rP dense_q5k_m6,2922.3
+262032,6,gate_up,kernel rP gu_m6_iq1s [routed],2111.8
+262032,6,down,kernel rP down_rows_iq1s [routed],2078.2
+262032,6,q_b,kernel rP dense_q5k_m6,1669.6
+262032,6,gate_up,kernel rP gu_flat_q1_0 [routed],1406.0
+262032,6,front,kernel r0 dense_q8_0_m6,1377.4
+262032,6,flag,flag gtt_pub_m6 -> post_y_m6,1311.7
+262032,6,attn,kernel r0 csa_m6_t3,1127.7
+262032,6,shared,kernel rP dense_q5k_gu_m6,988.6
+262032,6,gate_up,kernel r0 gu_m6_iq1s [routed],948.3
+262032,6,o_ab,kernel r0 dense_q5k_m6,886.7
+262032,6,index,kernel r0 wave_score_mx4_m6,758.7
+262032,6,index,kernel r0 wave_score,748.7
+262032,6,send,kernel rP gtt_pub_m6,738.0
+262032,6,index,kernel r0 idx_select_m6,675.9
+262032,6,send,kernel rP gtt_pub_m6 [routed],653.8
+262032,6,router,kernel rP bf16_k4_m6,570.3
+262032,6,shared,kernel rP dense_q5k_m6,542.4
+262032,6,head,kernel rP dense_q5k_m6 [routed],498.1
+262032,6,gate_up,kernel r0 gu_m6_iq2xs [routed],456.9
+262032,6,host,host: ready to enqueue [routed],454.4
+262032,6,post,kernel r0 state_prepare,439.5
+262032,6,q_b,kernel r0 dense_q5k_m6,423.2
+262032,6,down,kernel rP down_m6_iq1m [routed],404.6
+262032,6,copy,kernel rP kfd_memcpy_u32 [routed],393.9
+262032,6,index,kernel r0 bf16_multi_m6,389.5
+262032,6,wait,kernel r0 p2p_wait_m6,371.1
+262032,6,gate_up,kernel rP gu_row1_m6_q1_0 [routed],348.4
+262032,6,post,kernel r0 post_y_m6,340.1
+262032,6,down,kernel r0 down_m6_iq2xs [routed],323.7
+262032,6,down,kernel rP down_flat_iq2xxs [routed],312.9
+262032,6,down,kernel rP down_m6_iq2xs [routed],312.6
+262032,6,down,kernel r0 down_m6_iq1m [routed],299.8
+262032,6,down,kernel r0 down_rows_iq1s [routed],285.0
+262032,6,engram,kernel rP dense_q5k_m6,271.9
+262032,6,gate_up,kernel rP gu_flat_iq1s [routed],270.3
+262032,6,flag,flag post_y_m6 -> p2p_wait_m6,268.6
+262032,6,gate_up,kernel r0 gu_row1_m6_q1_0 [routed],245.4
+262032,6,host,host: end of step after last kernel,228.2
+262032,6,index,kernel r0 gather,198.1
+262032,6,index,kernel r0 radix_hist_m6,183.9
+262032,6,copy,kernel rP kfd_memcpy_u32,180.8
+262032,6,flag,flag state_prepare -> p2p_wait_m6,174.1
+262032,6,index,kernel r0 radix_digit_m6,158.4
+262032,6,host,host: idle until next submit (> kfd_memcpy_u32 [routed]),156.3
+262032,6,host,host: enqueue to launch,156.2
+262032,6,flag,flag gtt_pub_m6 -> post_hc_m6,150.1
+262032,6,index,kernel r0 union_order,143.4
+262032,6,index,kernel r0 cut_merge,132.5
+262032,6,post,kernel r0 collapse_m6,115.3
+262032,6,copy,kernel r0 kfd_memcpy_u32,114.0
+262032,6,down,kernel rP down_flat_q1_0 [routed],103.8
+262032,6,down,kernel r0 down_flat_q1_0 [routed],100.9
+262032,6,copy,kernel r0 kfd_memcpy_u32 [routed],70.7
+262032,6,send,kernel r0 p2p_pub_m6,66.4
+262032,6,host,host: before first launch,61.2
+262032,6,q_b,kernel r0 mixpair_m6_q5,55.7
+262032,6,index,kernel r0 radix_emit_m6,55.3
+262032,6,gate_up,kernel r0 gu_flat_q1_0 [routed],51.7
+262032,6,index,kernel r0 idx_q_prep_m6,48.4
+262032,6,post,kernel r0 post_hc_m6,47.5
+262032,6,index,kernel r0 long_sel,44.2
+262032,6,shared,kernel r0 dense_q5k_gu_m6,41.5
+262032,6,index,kernel r0 radix_count_m6,40.4
+262032,6,index,kernel r0 compress_kv_m6,38.2
+262032,6,engram,kernel r0 engram_m6,36.1
+262032,6,post,kernel r0 post_m6,34.7
+262032,6,send,parallel launch,34.2
+262032,6,index,kernel r0 bf16_m6,33.4
+262032,6,head,kernel r0 collapse_m6 [routed],31.1
+262032,6,index,kernel r0 cut_pack,28.9
+262032,6,shared,kernel r0 mixpair_m6_q5,26.8
+262032,6,index,kernel r0 compress_ikey_m6,25.8
+262032,6,wait,kernel r0 p2p_wait_m6 [routed],17.9
+262032,6,wait,kernel rP p2p_wait_m6,17.8
+262032,6,gap,gap r0 mixpair_m6_q5 > kfd_memcpy_u32 [routed],10.5
+262032,6,host,host: logits visible after gtt_pub,8.4
+262032,6,head,kernel r0 post_m6 [routed],6.4
+262032,6,post,kernel rP flow_begin_m6,4.5
+262032,6,gap,gap rP dense_q5k_m6 > kfd_memcpy_u32 [routed],1.8
+1047920,1,o_ab,kernel rP dense_q5k_row1,1167.0
+1047920,1,attn,kernel rP csa_m1,795.8
+1047920,1,front,kernel r0 mixpair_qa,683.6
+1047920,1,index,kernel r0 idx_select_m6,677.8
+1047920,1,q_b,kernel rP dense_q5k_row1,642.3
+1047920,1,index,kernel r0 wave_score_mx4_m6,635.9
+1047920,1,o_ab,kernel r0 dense_q5k_row1,503.9
+1047920,1,gate_up,kernel r0 gu_row1_m6_iq1s [routed],467.4
+1047920,1,flag,flag p2p_pub_m6 -> post_y_m6,399.1
+1047920,1,attn,kernel r0 csa_m1,355.3
+1047920,1,down,kernel r0 down_row1_iq1s [routed],347.4
+1047920,1,post,kernel r0 post_y_m6,336.7
+1047920,1,post,kernel r0 state_prepare,296.8
+1047920,1,gate_up,kernel r0 gu_row1_m6_q1_0 [routed],296.7
+1047920,1,head,kernel rP dense_q5k_row1 [routed],292.6
+1047920,1,flag,flag post_y_m6 -> p2p_wait_m6,274.2
+1047920,1,host,host: enqueue to launch,257.7
+1047920,1,router,kernel rP bf16_row1_pub_m1,253.9
+1047920,1,copy,kernel r0 kfd_memcpy_u32 [routed],229.3
+1047920,1,index,kernel r0 bf16_multi_m6,223.2
+1047920,1,wait,kernel r0 p2p_wait_m6,218.8
+1047920,1,flag,flag state_prepare -> p2p_wait_m6,212.9
+1047920,1,gate_up,kernel rP gu_row1_m6_q1_0 [routed],203.5
+1047920,1,q_b,parallel launch,200.1
+1047920,1,down,kernel rP down_row1_iq1s [routed],190.9
+1047920,1,shared,kernel rP dense_q5k_gu_row1,189.7
+1047920,1,host,host: ready to enqueue [routed],185.5
+1047920,1,shared,kernel r0 mixpair_gu,181.4
+1047920,1,index,kernel r0 radix_digit_m6,146.2
+1047920,1,front,kernel r0 dense_q8_0_row1,142.7
+1047920,1,post,kernel r0 post_hc_m6,139.8
+1047920,1,index,kernel r0 cut_merge,135.6
+1047920,1,index,kernel r0 wave_score,130.5
+1047920,1,index,kernel r0 radix_hist_m6,127.9
+1047920,1,gate_up,kernel r0 gu_m6_iq2xs [routed],126.8
+1047920,1,copy,kernel rP kfd_memcpy_u32,123.8
+1047920,1,gate_up,kernel rP gu_row1_m6_iq1s [routed],118.4
+1047920,1,shared,kernel rP dense_q5k_row1,117.7
+1047920,1,flag,flag gtt_pub_m6 -> post_y_m6,109.2
+1047920,1,send,parallel launch,108.6
+1047920,1,send,kernel rP p2p_pub_m6,103.9
+1047920,1,copy,kernel rP kfd_memcpy_u32 [routed],97.8
+1047920,1,engram,kernel r0 dense_q5k_m6,95.5
+1047920,1,copy,kernel r0 kfd_memcpy_u32,89.6
+1047920,1,engram,kernel r0 dense_q5k_row1,81.6
+1047920,1,q_b,kernel r0 dense_q5k_row1,79.1
+1047920,1,down,kernel r0 down_row1_iq2xs [routed],77.0
+1047920,1,router,kernel rP bf16_k4_m6,73.0
+1047920,1,gap,gap r0 dense_q5k_row1 > kfd_memcpy_u32 [routed],71.7
+1047920,1,down,kernel r0 down_m1_q1_0 [routed],71.4
+1047920,1,shared,kernel r0 dense_q5k_row1,71.1
+1047920,1,send,kernel rP gtt_pub_m6 [routed],70.8
+1047920,1,host,host: end of step after last kernel,68.7
+1047920,1,down,kernel r0 down_row1_iq1m [routed],66.1
+1047920,1,down,kernel r0 down_m1_iq2xxs [routed],52.6
+1047920,1,send,kernel r0 p2p_pub_m6,52.2
+1047920,1,index,kernel r0 long_sel,45.3
+1047920,1,index,kernel r0 idx_q_prep_m6,45.3
+1047920,1,index,kernel r0 gather,41.6
+1047920,1,index,kernel r0 radix_emit_m6,39.4
+1047920,1,flag,flag gtt_pub_m6 -> post_hc_m6,38.1
+1047920,1,engram,kernel r0 engram_m6,35.2
+1047920,1,index,kernel r0 radix_count_m6,31.7
+1047920,1,index,kernel r0 cut_pack,29.6
+1047920,1,post,kernel r0 post_m6,29.2
+1047920,1,send,kernel rP gtt_pub_m6,28.9
+1047920,1,down,kernel rP down_m1_iq2xxs [routed],26.5
+1047920,1,down,kernel rP down_row1_iq2xs [routed],26.0
+1047920,1,host,host: idle until next submit (> kfd_memcpy_u32 [routed]),25.1
+1047920,1,down,kernel rP down_m1_q1_0 [routed],23.3
+1047920,1,index,kernel r0 compress_kv_m6,20.9
+1047920,1,host,host: before first launch,19.9
+1047920,1,post,kernel r0 collapse_m6,15.6
+1047920,1,host,host: logits visible after bf16_row1_pub_m1,14.3
+1047920,1,down,kernel rP down_row1_iq1m [routed],13.3
+1047920,1,index,kernel r0 bf16_m6,6.8
+1047920,1,index,kernel r0 compress_ikey_m6,6.6
+1047920,1,head,kernel r0 post_m6 [routed],5.4
+1047920,1,post,kernel r0 flow_begin_m6,5.2
+1047920,1,wait,kernel r0 p2p_wait_m6 [routed],4.5
+1047920,1,head,kernel r0 collapse_m6 [routed],3.7
+1047920,1,flag,flag p2p_pub_m6 -> p2p_wait_m6,3.2
+1047920,1,host,host: logits visible after gtt_pub,1.6
+1047920,6,attn,kernel rP csa_m6_t3,3559.2
+1047920,6,o_ab,kernel rP dense_q5k_m6,2431.7
+1047920,6,index,kernel r0 wave_score_mx4_m6,2335.8
+1047920,6,attn,kernel r0 csa_m6_t3,2039.0
+1047920,6,down,kernel rP down_rows_iq1s [routed],2026.6
+1047920,6,gate_up,kernel rP gu_m6_iq1s [routed],1932.5
+1047920,6,gate_up,kernel rP gu_flat_q1_0 [routed],1438.8
+1047920,6,o_ab,kernel r0 dense_q5k_m6,1433.1
+1047920,6,q_b,kernel rP dense_q5k_m6,1390.9
+1047920,6,front,kernel r0 dense_q8_0_m6,1381.5
+1047920,6,flag,flag gtt_pub_m6 -> post_y_m6,1188.2
+1047920,6,gate_up,kernel r0 gu_m6_iq1s [routed],1116.2
+1047920,6,shared,kernel rP dense_q5k_gu_m6,1083.2
+1047920,6,index,kernel r0 wave_score,777.0
+1047920,6,send,kernel rP gtt_pub_m6,683.2
+1047920,6,index,kernel r0 idx_select_m6,677.6
+1047920,6,send,kernel rP gtt_pub_m6 [routed],662.9
+1047920,6,shared,kernel rP dense_q5k_m6,593.4
+1047920,6,router,kernel rP bf16_k4_m6,561.1
+1047920,6,post,kernel r0 post_y_m6,522.7
+1047920,6,head,kernel rP dense_q5k_m6 [routed],498.4
+1047920,6,down,kernel rP down_m6_iq1m [routed],470.8
+1047920,6,gate_up,kernel r0 gu_m6_iq2xs [routed],461.3
+1047920,6,post,kernel r0 state_prepare,447.0
+1047920,6,wait,kernel r0 p2p_wait_m6,432.6
+1047920,6,q_b,kernel r0 dense_q5k_m6,416.8
+1047920,6,index,kernel r0 radix_hist_m6,410.2
+1047920,6,index,kernel r0 bf16_multi_m6,400.0
+1047920,6,copy,kernel rP kfd_memcpy_u32 [routed],396.4
+1047920,6,down,kernel r0 down_rows_iq1s [routed],359.6
+1047920,6,q_b,kernel r0 mixpair_m6_q5,353.6
+1047920,6,flag,flag post_y_m6 -> p2p_wait_m6,344.8
+1047920,6,down,kernel r0 down_m6_iq2xs [routed],331.3
+1047920,6,host,host: ready to enqueue [routed],329.2
+1047920,6,down,kernel rP down_m6_iq2xs [routed],321.4
+1047920,6,gate_up,kernel rP gu_row1_m6_q1_0 [routed],302.8
+1047920,6,down,kernel rP down_flat_iq2xxs [routed],287.6
+1047920,6,engram,kernel rP dense_q5k_m6,271.7
+1047920,6,gate_up,kernel r0 gu_row1_m6_q1_0 [routed],246.8
+1047920,6,flag,flag state_prepare -> p2p_wait_m6,246.6
+1047920,6,down,kernel r0 down_m6_iq1m [routed],237.9
+1047920,6,gate_up,kernel rP gu_flat_iq1s [routed],225.0
+1047920,6,index,kernel r0 gather,221.0
+1047920,6,index,kernel r0 radix_digit_m6,202.8
+1047920,6,host,host: end of step after last kernel,187.4
+1047920,6,copy,kernel rP kfd_memcpy_u32,185.3
+1047920,6,flag,flag gtt_pub_m6 -> post_hc_m6,172.8
+1047920,6,host,host: enqueue to launch,156.2
+1047920,6,index,kernel r0 union_order,154.5
+1047920,6,host,host: idle until next submit (> kfd_memcpy_u32 [routed]),146.7
+1047920,6,index,kernel r0 cut_merge,131.7
+1047920,6,copy,kernel r0 kfd_memcpy_u32,106.3
+1047920,6,down,kernel r0 down_flat_q1_0 [routed],103.9
+1047920,6,down,kernel rP down_flat_q1_0 [routed],103.5
+1047920,6,post,kernel r0 collapse_m6,98.6
+1047920,6,index,kernel r0 radix_count_m6,98.5
+1047920,6,index,kernel r0 radix_emit_m6,98.0
+1047920,6,index,kernel rP wave_score_mx4_m6,84.2
+1047920,6,copy,kernel r0 kfd_memcpy_u32 [routed],77.5
+1047920,6,send,kernel r0 p2p_pub_m6,65.5
+1047920,6,host,host: before first launch,61.0
+1047920,6,index,kernel r0 idx_q_prep_m6,57.6
+1047920,6,gate_up,kernel r0 gu_flat_iq1s [routed],44.7
+1047920,6,index,kernel r0 long_sel,44.5
+1047920,6,shared,kernel r0 dense_q5k_gu_m6,42.1
+1047920,6,post,kernel r0 post_m6,41.1
+1047920,6,send,parallel launch,40.2
+1047920,6,index,kernel r0 compress_kv_m6,38.7
+1047920,6,engram,kernel r0 engram_m6,36.7
+1047920,6,wait,kernel rP p2p_wait_m6,34.4
+1047920,6,index,kernel r0 cut_pack,34.1
+1047920,6,index,kernel r0 bf16_m6,33.3
+1047920,6,post,kernel r0 post_hc_m6,32.3
+1047920,6,head,kernel r0 collapse_m6 [routed],28.2
+1047920,6,shared,kernel r0 mixpair_m6_q5,27.6
+1047920,6,gate_up,kernel r0 gu_flat_q1_0 [routed],27.0
+1047920,6,index,kernel r0 compress_ikey_m6,26.4
+1047920,6,down,kernel r0 down_flat_iq2xxs [routed],26.2
+1047920,6,index,kernel rP radix_hist_m6,16.5
+1047920,6,wait,kernel r0 p2p_wait_m6 [routed],12.9
+1047920,6,gap,gap r0 mixpair_m6_q5 > kfd_memcpy_u32 [routed],8.6
+1047920,6,index,kernel rP radix_digit_m6,8.3
+1047920,6,head,kernel r0 post_m6 [routed],7.9
+1047920,6,host,host: logits visible after gtt_pub,6.3
+1047920,6,index,kernel rP cut_pack,5.5
+1047920,6,post,kernel rP union_order,4.6
+1047920,6,post,kernel rP flow_begin_m6,4.1
+1047920,6,index,kernel rP radix_emit_m6,3.5
+1047920,6,index,kernel rP radix_count_m6,2.4
+1047920,6,gap,gap rP dense_q5k_m6 > kfd_memcpy_u32 [routed],2.1
+1047920,6,send,kernel rP p2p_pub_m6,0.8
+1047920,6,flag,flag p2p_pub_m6 -> p2p_wait_m6,0.1

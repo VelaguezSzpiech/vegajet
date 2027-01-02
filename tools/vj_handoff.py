@@ -23,6 +23,7 @@ def require(ok, message):
 
 def validate(rows, finished=False):
     require(rows and all(isinstance(r, dict) for r in rows), "expected event objects")
+    previous = None
     for i, row in enumerate(rows):
         kind = row.get("kind")
         keys = {"at", "kind", "note"}
@@ -35,12 +36,14 @@ def validate(rows, finished=False):
         for value in row.values():
             require(isinstance(value, str) and value.isprintable() and
                     0 < len(value.strip()) <= 500, "use short single-line public summaries")
-        require(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}\+00:00", row["at"]),
-                "use UTC timestamps")
-        datetime.fromisoformat(row["at"])
+        require(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|\+00:00)", row["at"]),
+                "use UTC timestamps (Z or +00:00)")
+        # Other VegaJet harnesses emit Z. Compare instants, not their spelling.
+        at = datetime.fromisoformat(row["at"].replace("Z", "+00:00"))
         require((i == 0) == (kind == "begin"), "start with exactly one hypothesis")
-        if i:
-            require(row["at"] >= rows[i - 1]["at"], "timestamps moved backwards")
+        if previous is not None:
+            require(at >= previous, "timestamps moved backwards")
+        previous = at
         if kind == "handoff":
             require(i >= 2 and i == len(rows) - 1, "record evidence before the final handoff")
     if finished:

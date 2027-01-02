@@ -1,0 +1,46 @@
+# 3-Layer Central VegaJet Spine Contract
+# Unifies Layer 1 (exchange, VrMem1 heat guard, memory planner, prefix cache, SuffixTrie/SpecFit)
+# and Layer 2 (shared gfx906 primitives, Two-Stage 1M Indexer, repaired simulator),
+# while keeping pluggable per-model tuned kernel packs as Layer 3.
+
+version: 1
+stop_test_gate:
+  reference_engine: qwen4
+  min_speed_retention_pct: 90.0
+  rule: "Never force hand-tuned gfx906 inner loops into generic bytecode if speed drops below 90% of tuned Qwen4."
+
+layers:
+  layer_1_runtime_spine:
+    - name: bar0_int8_exchange
+      module: vegajet_spine.bar0_int8_exchange
+      contract: "2x wire-traffic reduction, cos_sim > 0.999, KL < 0.002"
+    - name: unified_vrmem1_heat_guard
+      module: /srv/dev/projects/vegajet-ops/heat_guard.py
+      contract: "Watch mem (<=71/72C), junction (<=88/90C), Card 48 VrMem1 (<=122/126, trip 128)"
+    - name: suffix_trie_and_specfit
+      module: vegajet_spine.suffix_trie
+      contract: "0 ms CPU SuffixTrie + SpecFit cache-residency pruning (100% lossless)"
+    - name: torchspec_offline_draft_tuning
+      module: /srv/dev/projects/torchspec-vegajet
+      contract: "Universal offline capture-and-replay + exact STE QAT (English-only)"
+
+  layer_2_shared_primitives:
+    - name: two_stage_coarse_fine_indexer
+      module: vegajet_spine.sparse_indexer
+      kernel: kernels/coarse_fine_indexer.hip
+      contract: "Quest [k_min, k_max] coarse envelopes + fine top-k + StrideKV s=2 + cross-layer reuse"
+    - name: repaired_cpu_simulator
+      module: /srv/dev/projects/irongate/sim
+      contract: "In-project /srv/dev-bulk/irongate/cases.tsv + traces (no /tmp dependency)"
+    - name: pre_queue_strict_gate
+      module: /srv/dev/projects/vegajet-ops/check.py
+      contract: "<2s CPU ELF/ISA/SHA256 validator + immediate exit-75 gpuq hold-stop"
+    - name: auto_dispatch_and_quality_gate
+      module: /srv/dev/projects/vegajet-ops/dispatch_gate.py
+      contract: "Per-(shape, M) dispatch table + token parity >=630/640, KL <0.002, 3/3 recall"
+
+  layer_3_pluggable_kernel_packs:
+    hy41: /srv/dev/opt/vegajet-hy41/current
+    ds41: /srv/dev-bulk/vj-ds41-swarm/live_ds41/08c4a71e-thermal90
+    qwen4: /srv/dev/opt/vegajet-qwen4/current
+    nano: "/srv/dev-bulk/builds/m5n/release (read-only / untouched during active Nano work)"

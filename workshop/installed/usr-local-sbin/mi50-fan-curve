@@ -1,0 +1,127 @@
+#!/usr/bin/python3
+"""Dual MI50 pwm4 controller. Failure and shutdown leave manual full speed."""
+import fcntl
+import math
+import os
+from pathlib import Path
+import signal
+import socket
+import sys
+import time
+
+BDFS = ('<pci-45>', '<pci-48>')
+RUNNING = True
+# (junction C of the hotter card, duty %). Quiet curve, 2026-11-12: loaded runs peaked at 51 C junction.
+CURVE = ((45.0, 46.0), (60.0, 100.0))  # 8122db 2026-11-13, user request: idle 46 % to 45 C, linear to 100 % at 60 C (was 45/65/100 % at 45/60/72 C)
+BUSY_PCT, BUSY_HOLD_S = 10, 30.0  # either card busy: 100 %, held this long after the last busy sample (one card's hidden regulator sensor is not monitored)
+
+
+def demand(a, b, busy, now, busy_until):
+    """(duty %, busy_until): the curve at idle, 100 % while a card is busy and BUSY_HOLD_S after."""
+    if any(x is None or not isinstance(x, (int, float)) or not 0 <= x <= 100 for x in busy):
+        return 100.0, now + BUSY_HOLD_S
+    if max(busy) >= BUSY_PCT:
+        busy_until = now + BUSY_HOLD_S
+    return (100.0 if now < busy_until else curve(a, b)), busy_until
+
+
+def curve(a, b):
+    if any(x is None or not isinstance(x, (int, float)) or not math.isfinite(x) or not 5 <= x <= 130 for x in (a, b)):
+        return 100.0
+    temp = max(a, b)
+    if temp <= CURVE[0][0]:
+        return CURVE[0][1]
+    for (t0, d0), (t1, d1) in zip(CURVE, CURVE[1:]):
+        if temp <= t1:
+            return d0 + (temp - t0) * (d1 - d0) / (t1 - t0)
+    return 100.0
+
+
+def chip(name, bdf=None):
+    found = []
+    for p in Path('/sys/class/hwmon').glob('hwmon*'):
+        try:
+            if (p / 'name').read_text().strip() == name and (bdf is None or (p / 'device').resolve().name == bdf):
+                found.append(p)
+        except OSError:
+            continue
+    if len(found) != 1:
+        raise RuntimeError(f'{name} {bdf}: expected one hwmon, found {len(found)}')
+    return found[0]
+
+
+def notify(message):
+    address = os.environ.get('NOTIFY_SOCKET')
+    if address:
+        if address.startswith('@'):
+            address = '\0' + address[1:]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.sendto(message.encode(), address)
+
+
+def full(fan):
+    (fan / 'pwm4_enable').write_text('1')
+    (fan / 'pwm4').write_text('255')
+    # it87: pwm=255 with enable=1 makes the driver report enable=0 (hardware full speed): both are full speed.
+    if (fan / 'pwm4_enable').read_text().strip() not in ('0', '1') or (fan / 'pwm4').read_text().strip() != '255':
+        raise RuntimeError('full-speed readback failed')
+    print('pwm4 manual full speed verified', flush=True)
+
+
+def stop(*_):
+    global RUNNING
+    RUNNING = False
+
+
+def main():
+    if sys.argv[1:] not in ([], ['--restore']):
+        raise SystemExit('usage: mi50-fan-curve [--restore]')
+    with open('/run/mi50-fan-curve.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fan = chip('it8686')
+        try:
+            full(fan)
+            if sys.argv[1:] == ['--restore']:
+                return
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                signal.signal(sig, stop)
+            duty = 100.0
+            good_since = None
+            busy_until = 0.0
+            last = time.monotonic()
+            next_sample = last
+            ready = False
+            while RUNNING:
+                now = time.monotonic()
+                if now >= next_sample:
+                    dt = min(1.0, now - last)
+                    last, next_sample = now, now + .25
+                    try:
+                        temps = [int((chip('amdgpu', bdf) / 'temp2_input').read_text()) / 1000 for bdf in BDFS]
+                        rpm = int((fan / 'fan4_input').read_text())
+                        busy = [int(Path('/sys/bus/pci/devices', bdf, 'gpu_busy_percent').read_text()) for bdf in BDFS]
+                        if any(not 5 <= t <= 130 for t in temps) or not 300 <= rpm <= 20000:
+                            raise ValueError('invalid temperature or tach')
+                        if good_since is None:
+                            good_since = now
+                        want_pct, busy_until = demand(*temps, busy, now, busy_until)
+                        target = want_pct if now - good_since >= 3 else 100.0
+                        duty = target if target >= duty else max(target, duty - 5 * dt)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        duty, good_since = 100.0, None
+                        print(f'sensor failure: {exc}', flush=True)
+                want = math.ceil(duty * 255 / 100)
+                if (fan / 'pwm4_enable').read_text().strip() not in (('0', '1') if want == 255 else ('1',)):
+                    (fan / 'pwm4_enable').write_text('1')
+                (fan / 'pwm4').write_text(str(want))
+                if not ready:
+                    notify('READY=1')
+                    ready = True
+                notify('WATCHDOG=1')
+                time.sleep(max(0, .05 - (time.monotonic() - now)))
+        finally:
+            full(fan)
+
+
+if __name__ == '__main__':
+    main()

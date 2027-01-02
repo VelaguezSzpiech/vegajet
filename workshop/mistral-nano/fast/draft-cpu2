@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export DEV_BULK=/srv/dev-bulk AI_WORK=/srv/ai/work AI_MODELS=/srv/ai/models
+B=$DEV_BULK/builds/m5n/fast
+cd /srv/dev/projects/m5n-fast
+export TMPDIR="$B/tmp" OMP_NUM_THREADS=10 OPENBLAS_NUM_THREADS=1
+label=$1
+shift
+[[ $label =~ ^[a-zA-Z0-9_-]*$ ]]
+capture=("$B"/bench/{1047552,249984,8192}-"$label"{code,edit,prose}.taps)
+for f in "${capture[@]}"; do [[ -s $f && $(wc -l < "${f%.taps}.mtp") -eq 255 ]]; done
+for kind in "$@"; do
+  [[ "$kind" =~ ^(eagle|dflash|mtp)$ && ! -e "$B/$label$kind.jsonl" ]]
+  /usr/bin/time -v /srv/dev/opt/venvs/ds41-ref/bin/python -B tools/m5n/fast_drafts.py "$kind" "${capture[@]}" > "$B/$label$kind.jsonl" 2> "$B/$label$kind.log"
+  wc -l "$B/$label$kind.jsonl"
+done

@@ -1,0 +1,82 @@
+diff --git a/ops/kernels/vj_ds41_iq1m_dense_f32.hip b/ops/kernels/vj_ds41_iq1m_dense_f32.hip
+index f6b7617..3bc122d 100644
+--- a/ops/kernels/vj_ds41_iq1m_dense_f32.hip
++++ b/ops/kernels/vj_ds41_iq1m_dense_f32.hip
+@@ -58,27 +58,30 @@ __device__ __forceinline__ X8 load_x(const float __attribute__((address_space(1)
+     return x;
+ }
+ 
+-__device__ __forceinline__ float eval_q5k_blk8_f32(GBytePtr __restrict__ blk,
+-                                                   const X8& x,
+-                                                   uint32_t ib, uint32_t l,
+-                                                   float acc) {
++struct Q5Lane { Q5Header h; uint32_t q_lo,h_lo,q_hi,h_hi; };
++__device__ __forceinline__ Q5Lane load_q5(GBytePtr __restrict__ base, uint32_t off, uint32_t ib, uint32_t l) {
++    const auto blk=base+off;
+     // Like vj_ling_kq_moe, issue the entire header before choosing low/high
+     // fields. memcpy avoids aliasing the packed model through a vector type.
+     Q5Header h;
+     __builtin_memcpy(&h, blk, sizeof(h));
+-    const uint32_t qs_off = 48u + ((ib >> 1) << 5) + (l << 3);
+-    const uint32_t qh_off = 16u + (l << 3);
+-    const uint32_t nsh = (ib & 1u) << 2;
+-
+-    const uint32_t q_lo = ld_u32(blk + qs_off);
+-    const uint32_t h_lo = ld_u32(blk + qh_off);
+-    const uint32_t q_hi = ld_u32(blk + qs_off + 4u);
+-    const uint32_t h_hi = ld_u32(blk + qh_off + 4u);
++    const uint32_t qs_off = off + 48u + ((ib >> 1) << 5) + (l << 3);
++    const uint32_t qh_off = off + 16u + (l << 3);
++    const uint32_t q_lo = ld_u32(base + qs_off);
++    const uint32_t h_lo = ld_u32(base + qh_off);
++    const uint32_t q_hi = ld_u32(base + qs_off + 4u);
++    const uint32_t h_hi = ld_u32(base + qh_off + 4u);
+ #ifdef __HIP_DEVICE_COMPILE__
+     // Schedule all five independent reads together. No hardware wait:
+     // LLVM retains the load dependencies and emits its own waitcnts.
+     __builtin_amdgcn_sched_barrier(0);
+ #endif
++    return {h,q_lo,h_lo,q_hi,h_hi};
++}
++
++__device__ __forceinline__ float dot_q5(Q5Lane w, const X8& x, uint32_t ib, float acc) {
++    const auto [h,q_lo,h_lo,q_hi,h_hi] = w;
++    const uint32_t nsh = (ib & 1u) << 2;
+     const auto f = q5_factors(h, ib);
+     const uint32_t w_lo = ((q_lo >> nsh) & 0x0F0F0F0Fu) | (((h_lo >> ib) & 0x01010101u) << 4);
+     const uint32_t w_hi = ((q_hi >> nsh) & 0x0F0F0F0Fu) | (((h_hi >> ib) & 0x01010101u) << 4);
+@@ -143,12 +146,17 @@ void vj_ds41_iq1m_dense_q5k_f32(DenseF32Args a) {
+     float acc = 0.0f;
+     uint32_t blk_off = half_w ? row_bytes : 0u;
+ 
+-    #pragma nounroll
+-    for (uint32_t b = 0u; b < nblk; ++b) {
+-        if (active) {
+-            acc = eval_q5k_blk8_f32(wp_base + blk_off, load_x(xp, b, t), ib, l, acc);
+-            blk_off += 176u;
++    if (active && nblk) {
++        Q5Lane w=load_q5(wp_base, blk_off, ib, l);
++        #pragma nounroll
++        for (uint32_t b=0; b+1<nblk; ++b) {
++            const X8 x=load_x(xp,b,t);
++            blk_off+=176u;
++            const Q5Lane next=load_q5(wp_base, blk_off, ib, l);
++            acc=dot_q5(w,x,ib,acc);
++            w=next;
+         }
++        acc=dot_q5(w,load_x(xp,nblk-1,t),ib,acc);
+     }
+ 
+     if (active) {
+@@ -201,9 +209,9 @@ void vj_ds41_iq1m_dense_q5k_gu_f32(DenseQ5kGuF32Args a) {
+     for (uint32_t b = 0u; b < nblk; ++b) {
+         if (active) {
+             const X8 x = load_x(xp, b, t);
+-            acc_g = eval_q5k_blk8_f32(gp_base + blk_off, x, ib, l, acc_g);
++            acc_g = dot_q5(load_q5(gp_base, blk_off, ib, l), x, ib, acc_g);
+             __builtin_amdgcn_sched_barrier(0);
+-            acc_u = eval_q5k_blk8_f32(up_base + blk_off, x, ib, l, acc_u);
++            acc_u = dot_q5(load_q5(up_base, blk_off, ib, l), x, ib, acc_u);
+             blk_off += 176u;
+         }
+     }

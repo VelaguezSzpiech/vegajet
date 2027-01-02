@@ -1,0 +1,84 @@
+{
+ "claim": "Whole three-card DFly2.1 draft step for three drafts: the block is causal, so only rows 0 to 2 of its 7 are computed (products, attention, sums over the cards, base logits), together with split-column products (s4), wave-shuffle and fused norms (normv, normf) and the wave-parallel head (headp). The exchange kernels stay the ones that have run before (16-byte cells); lines and pickpar are a new exchange and come in a run of their own. All arms in one load, short and 2048.",
+ "baseline_us": 3283,
+ "forecast_us": 2300,
+ "forecast_table_us": {
+  "short": {
+   "base": 3283,
+   "new": 2300
+  },
+  "long 2048": {
+   "base": 3966,
+   "new": 2800
+  }
+ },
+ "inputs": [
+  {
+   "value": 3283,
+   "label": "MEASURED",
+   "source": "draft/work/cards/whole13.log, best6+tail3, position 1; 3966 at 2048"
+  },
+  {
+   "value": 1544.6,
+   "label": "MEASURED",
+   "source": "whole13 COST, products of card 0, short"
+  },
+  {
+   "value": 880,
+   "label": "ESTIMATE",
+   "source": "simulator, the same products with 3 rows and s4 (work/sim20/new_s), sum over the launch list; base mm7l8p simulated 969 against 1043 measured, so 946 on the card"
+  },
+  {
+   "value": 433.1,
+   "label": "MEASURED",
+   "source": "whole13 COST, base logits 7 rows; simulated 318 -> 312 with 3 rows"
+  },
+  {
+   "value": 756,
+   "label": "MEASURED",
+   "source": "whole13 COST norms 326 + attention 237 + heads 123 + rest 70; times simulated new/old (work/simsum.py) = 465"
+  },
+  {
+   "value": 465,
+   "label": "MEASURED",
+   "source": "whole13 COST, sums over the cards; 3/7 of the bytes, half of a sum is latency: ESTIMATE 330"
+  }
+ ],
+ "iron_rule": [
+  [
+   "inspect",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "all"
+  ]
+ ],
+ "iron_rule_note": "the locked model has no draft step: exit 0 says nothing about the claim; floor per card: 926 MB / 862 GB/s = 1075 us",
+ "refuted_if": "in one load, alternating, the full bundle is less than 600 us faster than best6+tail3 at position 1 or at 2048, or best6+r3 alone less than 300 us; or a draft token differs from the reference, the cards differ, or the stored-row check exceeds hidden 2e-5 or confidence 5e-5. A switch that is slower than the arm before it is dropped.",
+ "impact": {
+  "rows": 3,
+  "parts": [
+   {
+    "op": "draft_step",
+    "layers": 5,
+    "delta_us": 170
+   }
+  ],
+  "step_us_saved": 850
+ },
+ "checks": {
+  "correct": "tests/test_hy41_draft_realstep.cpp: whole step on three cards, real weights and cache, real exchange kernels: rows 0 to 2 and confidences of r3 bit-equal to the 7-row step at 1 and 2048 with and without s4; tokens equal the reference; negative control --old-counters gives the wrong tokens of whole13 at both positions (work/realstep/*.log); stored-row check of the bundle 9.8e-7 and 1.3e-6 (work/realstep/verify.log)",
+  "addresses": "work/addrcheck22.log, all launches of all arms; simulator stops outside of memory"
+ },
+ "cpu_check": {
+  "log": "draft/work/realstep/card-arms.log"
+ },
+ "simulator": {
+  "version": "a890e46bd983",
+  "log": "draft/work/sim20/new_s/vj_hy41_draft_mm3lS4.json"
+ },
+ "hshare": "Simulated at 2048 with 3 rows: score 40.8 + sum 62.4 us per layer without shared heads, 87.4 + 70.9 with them. Expected to lose; one arm measures it.",
+ "result": "MEASURED whole21, 12-25 11:50: 3228 -> 2264 us at position 1, 3942 -> 2709 at 2048 (arm best6+s4+r3+normv+normf+headp). hshare refuted at 2048 (+159 us). s4 gives 34 to 36 us only."
+}

@@ -1,0 +1,1 @@
+Track 4 dropped for defaults. In one complete 173-turn resident run, the Max historical prompt 5 ended at 146 and cannot count for native_C10. See Scoreboard.md and promotion.json for valid 256 visible measurements. Q8 and Turbo each lost visible throughput at 8 and 10 sessions. Keep 3254e2a4. No second load.

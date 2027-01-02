@@ -1,0 +1,76 @@
+{
+ "id": "pq2-two-rows",
+ "changes": [
+  {
+   "op": "attn_gate",
+   "before_us": 627.9,
+   "after_us": 552.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log, 128 rows, card 0 (one launch with q_a and index k)"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "two rows per lane: larger of arithmetic at 75 % and half the lines of x at 1.5 lines per cycle (MEASURED rate of ov1, best seen 2.4: pq2/work/scalar_rate.log), plus 25 us"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "q_b",
+   "before_us": 232.2,
+   "after_us": 174.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log, 128 rows, card 0"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "two rows per lane: larger of arithmetic at 75 % and half the lines of x at 1.5 lines per cycle (MEASURED rate of ov1, best seen 2.4: pq2/work/scalar_rate.log), plus 25 us"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "attn_out",
+   "before_us": 594.8,
+   "after_us": 471.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log, 128 rows, card 0"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "two rows per lane: larger of arithmetic at 75 % and half the lines of x at 1.5 lines per cycle (MEASURED rate of ov1, best seen 2.4: pq2/work/scalar_rate.log), plus 25 us"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "routed_down",
+   "before_us": 275.6,
+   "after_us": 228.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log, 128 rows, card 0"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "two rows per lane: larger of arithmetic at 75 % and half the lines of x at 1.5 lines per cycle (MEASURED rate of ov1, best seen 2.4: pq2/work/scalar_rate.log), plus 25 us"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "routed_up",
+   "before_us": 224.5,
+   "after_us": 147.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log, 128 rows, card 0"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "two rows per lane: larger of arithmetic at 75 % and half the lines of x at 1.5 lines per cycle (MEASURED rate of ov1, best seen 2.4: pq2/work/scalar_rate.log), plus 25 us"
+   },
+   "launches_saved": 0
+  }
+ ],
+ "refuted_if": "the products of the engine, times their layers, save less than 100 us per token at 128 rows in the same load, or one bit differs"
+}

@@ -1,0 +1,14 @@
+{
+  "id": "v000",
+  "macros": {
+    "M5N_GROUP": 4,
+    "STRIP": 1
+  },
+  "ok": true,
+  "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/pup2/v000.hsaco",
+  "compile_ms": 1496.1,
+  "vgpr": 47,
+  "lds": 3456,
+  "text": 4324,
+  "x4_per_wait": 0.0
+}

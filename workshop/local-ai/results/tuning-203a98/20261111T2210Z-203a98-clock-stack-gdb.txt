@@ -1,0 +1,283 @@
+{"epoch_s": 1794435239.8419013, "pid": "89380", "gpu_sample": [49.0, 58.0, 53.0, 97.0, 919.0, 350.0, 100, 57, 54, 41, 1654]}
+[New LWP 91008]
+[New LWP 89604]
+[New LWP 89603]
+[New LWP 89577]
+[New LWP 89576]
+[New LWP 89575]
+[New LWP 89574]
+[New LWP 89561]
+[New LWP 89560]
+[New LWP 89559]
+[New LWP 89558]
+[New LWP 89557]
+[New LWP 89556]
+[New LWP 89555]
+[New LWP 89554]
+[New LWP 89553]
+[New LWP 89552]
+[New LWP 89551]
+[New LWP 89550]
+[New LWP 89549]
+[New LWP 89548]
+[New LWP 89547]
+[New LWP 89450]
+[New LWP 89449]
+[New LWP 89448]
+[New LWP 89447]
+[New LWP 89446]
+[New LWP 89445]
+[New LWP 89444]
+[New LWP 89443]
+[New LWP 89442]
+[New LWP 89441]
+[New LWP 89440]
+[New LWP 89439]
+[New LWP 89438]
+[New LWP 89437]
+[New LWP 89436]
+[New LWP 89435]
+[New LWP 89434]
+[New LWP 89425]
+[New LWP 89381]
+
+warning: "target:/proc/89380/exe": could not open as an executable file: Input/output error.
+
+warning: `target:/proc/89380/exe': can't open to read symbols: Input/output error.
+
+warning: Could not load vsyscall page because no executable was specified
+
+warning: Target and debugger are in different PID namespaces; thread lists and other data are likely unreliable.  Connect to gdbserver inside the container.
+0x00007f6c3abb1374 in ?? ()
+
+Thread 42 (LWP 89381 "strata"):
+#0  0x00007f6c6b818e1d in ?? ()
+#1  0x0000000000000010 in ?? ()
+#2  0x00007f6c3a1ec250 in ?? ()
+#3  0x00007f6c3a1ec210 in ?? ()
+#4  0x8e9911e7a0227200 in ?? ()
+#5  0x00007f6b34000c60 in ?? ()
+#6  0x0000000020036270 in ?? ()
+#7  0x00007f6c3a1ec2c0 in ?? ()
+
+Thread 41 (LWP 89425 "strata"):
+#0  0x00007f6c6b818e1d in ?? ()
+#1  0x0000000000000010 in ?? ()
+#2  0x00007f6acf5ec300 in ?? ()
+#3  0x00007f6acf5ec2c0 in ?? ()
+#4  0x8e9911e7a0227200 in ?? ()
+#5  0x00007f6ac8016210 in ?? ()
+#6  0x00007f6ac8015800 in ?? ()
+#7  0x00007f6acf5ec370 in ?? ()
+
+Thread 40 (LWP 89434 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6ac61ec300 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 39 (LWP 89435 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6894000030 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 38 (LWP 89436 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6ac51ea320 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 37 (LWP 89437 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6ac49e9320 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 36 (LWP 89438 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6ac41e8320 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 35 (LWP 89439 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6894000030 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 34 (LWP 89440 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6ac31e6300 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 33 (LWP 89441 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6ac29e5320 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 32 (LWP 89442 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6ac21e4320 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 31 (LWP 89443 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6ac19e3320 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 30 (LWP 89444 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6ac11e2300 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 29 (LWP 89445 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6ac09e1320 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 28 (LWP 89446 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6ac01e0300 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 27 (LWP 89447 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6abf9df320 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 26 (LWP 89448 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6abf1de320 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 25 (LWP 89449 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00007f6abe9dd300 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 24 (LWP 89450 "strata"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x00000000216d8a40 in ?? ()
+#2  0x00007f6ab87db060 in ?? ()
+#3  0x00000000216d8cc0 in ?? ()
+#4  0x000000892a601350 in ?? ()
+#5  0x00007f6ab87daef0 in ?? ()
+#6  0x00000000216d8c98 in ?? ()
+#7  0x00000000216d8c70 in ?? ()
+
+Thread 23 (LWP 89547 "strata-pool-0"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 22 (LWP 89548 "strata-pool-1"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 21 (LWP 89549 "strata-pool-2"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 20 (LWP 89550 "strata-pool-3"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 19 (LWP 89551 "strata-pool-4"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 18 (LWP 89552 "strata-pool-5"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 17 (LWP 89553 "strata-pool-6"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 16 (LWP 89554 "strata-pool-7"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 15 (LWP 89555 "strata-pool-8"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 14 (LWP 89556 "strata-pool-9"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 13 (LWP 89557 "strata-pool-10"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 12 (LWP 89558 "strata-pool-11"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 11 (LWP 89559 "strata-pool-12"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 10 (LWP 89560 "strata-pool-13"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 9 (LWP 89561 "strata-pool-14"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000a00 in ?? ()
+#2  0x0000000000000000 in ?? ()
+
+Thread 8 (LWP 89574 "strata-stage"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000000 in ?? ()
+
+Thread 7 (LWP 89575 "strata-stage"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000000 in ?? ()
+
+Thread 6 (LWP 89576 "strata-stage"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000000 in ?? ()
+
+Thread 5 (LWP 89577 "strata-stage"):
+#0  0x00007f6c6b78cd71 in ?? ()
+#1  0x0000000000000000 in ?? ()
+
+Thread 4 (LWP 89603 "strata-stdin"):
+#0  0x00007f6c6b80faca in ?? ()
+#1  0x000000000001c333 in ?? ()
+#2  0x0000000000001000 in ?? ()
+#3  0x00007f68a71eb4a0 in ?? ()
+#4  0x00007f6800000000 in ?? ()
+#5  0x00007f68a00200b0 in ?? ()
+#6  0x000000000043220c in ?? ()
+#7  0x0000000022de9b78 in ?? ()
+
+Thread 3 (LWP 89604 "strata-watchdog"):
+#0  0x00007f6c6b7e0adf in ?? ()
+#1  0x0000000000000000 in ?? ()
+
+Thread 2 (LWP 91008 "strata-issue"):
+#0  0x00007f6c6b80280b in ?? ()
+#1  0x000000000063c674 in ?? ()
+#2  0x00007f6c6b906e30 in ?? ()
+#3  0xffffffffffffffff in ?? ()
+#4  0x0000000024241870 in ?? ()
+#5  0x00000000296e4200 in ?? ()
+#6  0x000000000000002a in ?? ()
+#7  0x00007ffc2a5fffe0 in ?? ()
+
+Thread 1 (LWP 89380 "strata-host"):
+#0  0x00007f6c3abb1374 in ?? ()
+#1  0x0000000000000000 in ?? ()
+[Inferior 1 (process 89380) detached]
+
+GDB_EXIT=0

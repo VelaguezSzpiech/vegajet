@@ -1,0 +1,33 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "/srv/dev-bulk/builds/m5n/fast/path-b/fold/sim",
+  "/srv/dev-bulk/builds/m5n/release/work",
+  "4096",
+  "real",
+  "256",
+  "7",
+  "/srv/dev-bulk/builds/m5n/fast/production/q8",
+  "/srv/dev-bulk/builds/m5n/fast/path-b/fold/co7/long20_fold7.co"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "tile2d@8": {
+   "runs": 1,
+   "us": 19.36
+  },
+  "collapse@7": {
+   "runs": 1,
+   "us": 2.835
+  },
+  "fold_down@8": {
+   "runs": 1,
+   "us": 63.48
+  }
+ }
+}

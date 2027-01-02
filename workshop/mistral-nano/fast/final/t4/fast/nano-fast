@@ -1,0 +1,91 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# All resident profiles share port 8137. The two golden launchers stay separate.
+set -euo pipefail
+umask 077
+name=${0##*/}
+scale=0
+[[ $name != *-concise ]] || scale=0.85
+scale=${NANO_CONCISE_SCALE:-$scale}
+lanes=4
+depth=7
+case ${name%-concise} in
+  nano-fast) profile=fast; bank=q8 ;;
+  nano-fast-turbo) profile=fast-turbo; bank=turbo ;;
+  nano-fast-turbo-max) profile=fast-turbo-max; bank=turbo-max ;;
+  nano-swarm-stage) profile=swarm-stage; bank=swarm-q8; lanes=10 ;;
+  nano-swarm-stage-turbo) profile=swarm-stage-turbo; bank=swarm-turbo; lanes=10 ;;
+  nano-swarm-stage-turbo-max|nano-swarm-turbo-max) profile=swarm-turbo-max; bank=swarm-turbo-max; lanes=10 ;;
+  nano-swarm|nano-swarm-turbo)
+    # Only the explicit Concise aliases can reach this path.
+    [[ $name == *-concise ]] || exit 2
+    lanes=10
+    if [[ $name == nano-swarm-concise ]]; then
+        profile=swarm-stage; bank=swarm-q8
+    else
+        profile=swarm-stage-turbo; bank=swarm-turbo
+    fi ;;
+  *) echo "Unknown Nano launcher $name" >&2; exit 2 ;;
+esac
+if [[ $lanes == 4 ]]; then
+    cd /srv/dev-bulk/builds/m5n/fast/production
+else
+    cd /srv/dev-bulk/builds/m5n/fast/swarm4/staged
+    echo "Staged ten-slot profile $profile. The original nano-swarm and nano-swarm-turbo remain the defaults." >&2
+    depth=2
+fi
+prefix=0
+model=/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4
+weights=original
+while (( $# )); do
+    case $1 in
+      --heretic) weights=heretic; shift ;;
+      --preload)
+        [[ $lanes == 4 && $prefix == 0 ]] || { echo 'Preloads require Fast and one prefix.' >&2; exit 2; }
+        prefix=${2:-}
+        [[ $prefix == 8192 || $prefix == 249984 || $prefix == 1047552 ]] || { echo 'Choose an existing Fast document prefix of 8192, 249984 or 1047552 tokens.' >&2; exit 2; }
+        shift 2 ;;
+      *) echo "Usage: $name [--heretic] [--preload 8192|249984|1047552 (Fast only)]" >&2; exit 2 ;;
+    esac
+done
+python3 -IB - "$scale" <<'PY'
+import socket,sys
+try:
+    v=float(sys.argv[1])
+    if not 0<=v<=1 or 0<v<=2.0**-150:raise ValueError
+except ValueError:
+    raise SystemExit('NANO_CONCISE_SCALE must be a representable number between 0 and 1.')
+with socket.socket() as s:
+    s.settimeout(1)
+    if s.connect_ex(('127.0.0.1',8137))==0:
+        raise SystemExit('A server already owns port 8137. Check nano-delegate --status.')
+PY
+sha256sum --quiet -c SHA256SUMS
+(cd "$bank" && sha256sum --quiet -c SHA256SUMS)
+if [[ $weights == heretic ]]; then
+    [[ $prefix == 0 ]] || { echo 'A checkpoint from the original weights cannot be used with Heretic.' >&2; exit 2; }
+    model=/srv/ai/models/mistral/nemochonk-nano-95b-heretic-q8-mxfp4/NemoChonk-Nano-95B-A7B-Heretic-Q8_0.gguf
+    echo 'Checking the opt-in Heretic model before requesting the cards.' >&2
+    printf '%s  %s\n' 1971383a77280c16f420eda514e1a31118e99f8d5e55c1afb0784ab74cd00518 "$model" | sha256sum --quiet -c -
+fi
+sessions="/srv/ai/work/nano-fast/sessions-$profile-$weights"
+mkdir -m 700 -p "$sessions" telemetry
+gpuq explain --cards 0,1,2 >&2 || exit 75
+python3 -IB early-vrmem >&2
+exec gpuq run --cards 0,1,2 --power-cap 175 --max-sec 1800 --wait 30 --stop-on-disconnect \
+  --purpose nano-fast-server --desc "Serve $profile on 8137 at 175 W, $lanes private slots with $weights weights." \
+  -- $HOME/.local/bin/vj heat-guard -- bash -euc '
+    receipt=$(gpuq verify)
+    echo "$receipt" >&2
+    export NANO_LEASE_END_MS=$(python3 -IB -c "import json,time,sys; j=json.load(sys.stdin)[\"job\"]; print(int((time.monotonic()+1800-max(0,time.time()-j[\"created\"])-2)*1000))" <<< "$receipt")
+    [[ $NANO_LEASE_END_MS =~ ^[0-9]+$ ]]
+    for name in ${!M5N_@}; do unset "$name"; done
+    unset COLD_START
+    export M5N_SESSION_DIR="$8" M5N_STACKED=1 M5N_FAST_READ=1
+    if [[ $3 != 0 ]]; then
+        export M5N_FAST_FIXTURE=/srv/ai/work/nano-fast/q8 M5N_FAST_STOP=$3
+    fi
+    exec python3 -IB monitor.py "$PWD/telemetry/$1-$NANO_LEASE_END_MS.jsonl" \
+      python3 -B nano.py serve --profile "$1" --concise-scale "$4" --swarm --lanes "$5" --independent --retain-two --share-prefix \
+      --metrics --wide-verify --draft-map "$PWD/freq64.ids" --depth "$6" --model "$7" --engine "$PWD/$2/vj_m5n_engine"
+  ' -- "$profile" "$bank" "$prefix" "$scale" "$lanes" "$depth" "$model" "$sessions"

@@ -1,0 +1,5 @@
+vj_hy41_far_store_indep=240
+vj_hy41_far_pack_indep=88
+vj_hy41_stripe_scan_indep=152
+vj_hy41_far_merge_indep=80
+vj_hy41_far_gather_indep=144

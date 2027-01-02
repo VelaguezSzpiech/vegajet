@@ -1,0 +1,41 @@
+[
+ {
+  "turn": 1,
+  "file": "make-restore-point.ps1",
+  "prompt": 354,
+  "cached": 0,
+  "new": 354,
+  "pp": 117.1,
+  "gen": 600,
+  "tg": 22.7,
+  "wall": 29.4,
+  "draft_n": null,
+  "draft_acc": null
+ },
+ {
+  "turn": 2,
+  "file": "ram-info.ps1",
+  "prompt": 568,
+  "cached": 350,
+  "new": 218,
+  "pp": 111.2,
+  "gen": 600,
+  "tg": 22.6,
+  "wall": 28.6,
+  "draft_n": null,
+  "draft_acc": null
+ },
+ {
+  "turn": 3,
+  "file": "find-mi50-key.ps1",
+  "prompt": 813,
+  "cached": 564,
+  "new": 249,
+  "pp": 115.3,
+  "gen": 600,
+  "tg": 22.7,
+  "wall": 28.7,
+  "draft_n": null,
+  "draft_acc": null
+ }
+]

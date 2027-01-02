@@ -1,0 +1,1 @@
+{"kernels": [{"name": "vj_m5n_ar_recv_writemix_q8", "max_vgpr": 64, "max_flat_load": 0, "max_spills": 0}]}

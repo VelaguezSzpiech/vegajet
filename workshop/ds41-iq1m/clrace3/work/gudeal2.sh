@@ -1,0 +1,3 @@
+#!/bin/bash
+# gudeal2.sh NAME: all new expert kernels on card 0 (report of 26 Dec 01:57)
+P=/srv/dev/projects/ds41-iq1m; W=$P/clrace3/work; cd $W; VJ_LANE=clrace3 $P/card.sh -p iq1-gu-deal,iq1-down-rows-typed,iq1-gu-rows-q1,iq1-down-toks -c 0 -t 180 -d "Compares new and current expert kernels for two to six words at once: same results and how much faster" $1 -- $W/b/c18/card_probe $W/mod/m20dt $P/clunlock/work/opus/fix $W/gu/routes.txt 9 + gu L7 2:p10 2:med 2:p90 3:p10 3:med 3:p90 4:p10 4:med 4:p90 5:p10 5:med 5:p90 6:p10 6:med 6:p90 + gu L10 3:med 6:med + gu L11 3:med 6:med + down L4 2:med 3:med 4:med 5:med 6:med + down L11 2:med 3:med 4:med 5:med 6:med + down L10 2:med 3:med 4:med 5:med 6:med + q1 L20 5:med 6:med

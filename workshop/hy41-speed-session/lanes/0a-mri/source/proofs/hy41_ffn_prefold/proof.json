@@ -1,0 +1,74 @@
+{
+  "claim": "Move A and three folded terms into independent groups in the projection grid; consume 128 KiB in place of packed FN, not an extra launch.",
+  "baseline_us": 1453.5612,
+  "forecast_us": 1346.911188,
+  "inputs": [
+    {
+      "value": 18.0638,
+      "label": "MEASURED",
+      "source": "synth step8 screen+site4+early short site_ffn rank2 758.68/42"
+    },
+    {
+      "value": 16.5448,
+      "label": "MEASURED",
+      "source": "synth step8 screen+site4+early short site_attn rank1 694.88/42 incl five unchanged openings"
+    },
+    {
+      "value": 169,
+      "label": "MEASURED",
+      "source": "step8 12070 minus 11901 us site4 alone, proxy not a lower bound"
+    },
+    {
+      "value": 655360,
+      "label": "DERIVED",
+      "source": "393216 HC coefficients plus two 131072 scratch transfers"
+    },
+    {
+      "value": 842,
+      "label": "MEASURED",
+      "source": "kexp pack_2 streaming limit GB/s"
+    },
+    {
+      "value": 1.35,
+      "label": "ESTIMATE",
+      "source": "169/79 - 655360/842000 rounded down; conditional on hiding duplicate stream reads and arithmetic"
+    }
+  ],
+  "iron_rule": [
+    [
+      "prove",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "hy41_iq3s_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "impact": {
+    "rows": 1,
+    "parts": [
+      {
+        "op": "hc_pre_ffn",
+        "block": "exchange",
+        "layers": 42,
+        "delta_us": 1.35
+      },
+      {
+        "op": "hc_pre_attn",
+        "block": "exchange",
+        "layers": 37,
+        "delta_us": 1.35
+      }
+    ],
+    "step_us_saved": 106.65
+  },
+  "refuted_if": "Under 106.65us net on the 79 two-launch pairs vs site4, changed bits, spills or new launch. Bundle only.",
+  "checks": {
+    "correct": "tests/test_hy41_site4.cpp paired real HC and native Q8 emulator vs double and exact controls",
+    "addresses": "guard pages and producer plan checks for every width, unchanged peer inboxes"
+  },
+  "cpu_check": {
+    "log": "ffn/work/prefold.log"
+  }
+}

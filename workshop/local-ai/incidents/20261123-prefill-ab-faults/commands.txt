@@ -1,0 +1,7 @@
+Queue (one background shell loop, 2026-11-23 ~22:20 CET), each job:
+  VEGAJET_VRAM_QUARANTINE=0:8192+512 gpurun.sh pfN 700 ./build-gpu/vegajet bench <Ornith-122B-AD-D4.gguf> --tp 2 --hsaco-dir build-gpu/hsaco -n 128 --pp-stages <cfg>
+  pf1: (no flag)        -> clean, rc=0
+  pf2: --pf-fa2         -> GPU 1 instruction-fetch page faults, GPU 1 reset 22:25, guard trip, killed (rc=137)
+  pf3: --pf-gemm 64     -> page faults on both GPUs, GPU 0 reset 22:27, guard trip, killed (rc=137)
+  pf4: --pf-gemm 128    -> killed by operator during weight upload
+  not started: --pf-gdn 1, --pf-gdn 2, --pf-gu-tiled

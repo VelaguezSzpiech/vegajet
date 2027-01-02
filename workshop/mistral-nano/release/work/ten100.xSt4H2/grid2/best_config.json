@@ -1,0 +1,16 @@
+{
+  "id": "v013",
+  "macros": {
+    "WIDTH": 4,
+    "CACHE": 0,
+    "RB": 8,
+    "FIXED": 1
+  },
+  "ok": true,
+  "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/grid2/v013.hsaco",
+  "compile_ms": 1539.9,
+  "vgpr": 42,
+  "lds": 8192,
+  "text": 5348,
+  "x4_per_wait": 0.0
+}

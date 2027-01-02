@@ -1,0 +1,8 @@
+# Bottleneck-table stage-1b interleave (d476e7): the arms that cleared the 5 % screen bar are
+# re-run A B A B on the same GPU minutes apart, so the same-config pair gives the A/A floor and the
+# candidate is judged against it. One server load per arm, 4K depth, 96 new tokens, 2 request pairs.
+# Format: label | config.json | target-tokens | baseline-label-or- | drop-cache | purpose
+t3-ntfsd-a | results/btnlk-configs/t3-ntfsd-4k.json | 4096 | -                | 0 | interleave test 3: ntfs3 control, first pass
+t3-ext4-a  | results/btnlk-configs/t3-ext4-4k.json  | 4096 | t3-ntfsd-a       | 0 | interleave test 3: ext4 candidate, first pass
+t3-ntfsd-b | results/btnlk-configs/t3-ntfsd-4k.json | 4096 | t3-ntfsd-a       | 0 | interleave test 3: ntfs3 control, second pass (the A/A floor)
+t3-ext4-b  | results/btnlk-configs/t3-ext4-4k.json  | 4096 | t3-ntfsd-a       | 0 | interleave test 3: ext4 candidate, second pass

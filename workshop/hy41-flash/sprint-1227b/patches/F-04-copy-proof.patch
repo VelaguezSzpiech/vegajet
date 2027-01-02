@@ -1,0 +1,33 @@
+From af4c1461b7664d268d58cfdd5a864bccd7277adf Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 18:17:26 +0100
+Subject: [PATCH] Forecast host-only suffix lookup savings per drafted round
+
+---
+ proofs/hy41-copy-index/proof.json | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+ create mode 100644 proofs/hy41-copy-index/proof.json
+
+diff --git a/proofs/hy41-copy-index/proof.json b/proofs/hy41-copy-index/proof.json
+new file mode 100644
+index 00000000..2bdec95d
+--- /dev/null
++++ b/proofs/hy41-copy-index/proof.json
+@@ -0,0 +1,14 @@
++{
++  "claim":"Opt-in VJ_HY41_COPY_INDEX=1, host-only. ESTIMATE 250 us per long drafted round on 980K follow-up with hundreds of output tokens. Raw does not use this path. No DFly confidence or offered token changes.",
++  "baseline_us":18491, "forecast_us":18241,
++  "inputs":[
++    {"label":"MEASURED","source":"M3 spd/work/cards/cert-bab54646-deep.log ask-3b041f90ed3c: 224 rounds, mean us per round; host in between 785 us (includes pacing, not a copy timer)","value":18491},
++    {"label":"MEASURED","source":"spf/work/copy2.log median alternating CPU microbenchmarks, 980144 random history plus code and tool truth slices with/without an earlier edited copy. Includes construction and teardown, no DFly emulation. Saved us per lookup round.","value":[600.38,429.06,573.98,399.69]},
++    {"label":"ESTIMATE","source":"Reserve at least 149 us/round vs the smallest of four CPU savings for real token distributions, pacing, early completions and DFly jumps. what-if checks only the size of the delta at 1M, not the measured M3 round price.","value":250}
++  ],
++  "impact":{"step_us_saved":250,"scope":"mean 980K drafted follow-up round; not per token or per raw pass"},
++  "refuted_if":"Any proposal, acceptance, best-logit or output mismatch; or under 250 us/round paired saving on the 980K drafted continuation.",
++  "iron_rule":[["what-if","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--workload","decode_1m","--delta-ms","-0.25"]],
++  "cpu_check":{"log":"spf/work/copy-check.log"},
++  "simulator":{"none":"Only a host vector suffix lookup changes. The device sees identical launches, IDs, cache writes and order."}
++}
+-- 
+2.43.0
+

@@ -19,6 +19,15 @@ inline const uint32_t draft_rows = [] {
     return kMaxBatch;
 }();
 
+// Increase scratch without changing the speculative scheduler's row limit.
+inline const uint32_t prefill_chunk = [] {
+    const char* s = std::getenv("VJ_Q4_PREFILL_CHUNK");
+    if (s && !std::strcmp(s, "128")) return kMaxPrefill;
+    if (s && !std::strcmp(s, "64")) return 64u;
+    return kMaxBatch;
+}();
+inline const uint32_t scratch_rows = std::max(prefill_chunk, draft_rows);
+
 // Only gathered multi-row draft steps may use the pinned input block. A
 // staged single-chat embedding or unknown token retains the ordinary path.
 template<class Host, class Batch>

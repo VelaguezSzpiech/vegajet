@@ -1,0 +1,11 @@
+--- a/fakehip.inc
++++ b/fakehip.inc
+@@ -8,7 +8,7 @@
+ struct Evt { uint64_t ns; };
+ auto& stubs = *new std::map<const void*, std::pair<Img, std::string>>;
+ auto& made = *new std::map<const void*, Fn*>;
+-uint64_t hip_va = 0x3000000000ull, ka_va = 0;
++uint64_t hip_va = 0x3080000000ull, ka_va = 0;
+ double hip_us = 0;
+ thread_local struct { D3 g, b; size_t sh; void* s; } conf;
+ uint64_t hip_alloc(uint64_t n, uint32_t fl, uint8_t** h = nullptr) {

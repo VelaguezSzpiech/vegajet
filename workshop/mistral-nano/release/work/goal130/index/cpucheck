@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+path=../whole/scores.bin
+test "$(stat -c %s "$path")" = 25559184
+python3 -B distribution.py | tee distribution.log
+./bench --cpu "$path" | tee cpureal.log
+sha256sum "$path" > captured.sha256

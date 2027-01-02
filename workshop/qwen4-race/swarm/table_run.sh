@@ -1,0 +1,7 @@
+#!/bin/bash
+# Runs inside the card job of table.sh; read only when the job starts, so later merges need no new place in the queue.
+D=/srv/dev/projects/qwen4-race/swarm; O=/srv/dev-bulk/builds/qwen4-swarm/attn; M=/srv/ai/models/qwen/Qwen4-35B-A3B-UD-Q4_K_XL-ablit
+gpuq verify || exit 9
+ON="env:VJ_Q4_SHARED_ATTN=8 env:VJ_Q4_WIDE_SELECT=1 env:VJ_Q4_DENSE_ROWS=1 env:VJ_Q4_HC_ROWS=1 env:VJ_Q4_AR_PACKED=1 env:VJ_Q4_HEAD16=1"
+export VJ_Q4_CACHE_PACKED=1 VJ_Q4_KV_SPLIT=1 VJ_Q4_HOST_THREADS=3 VJ_Q4_SCAN_SPLIT=47 VJ_Q4_MOE8=0 VJ_Q4_VALUES_FIXED=0 VJ_Q4_MOE_TILE=0 VJ_Q4_AR_SPLIT=0 VJ_Q4_LOAD_MIX_HEAD=1 VJ_Q4_RAW_INPUTS=0 VJ_Q4_INDEX_PLANE=1 VJ_Q4_ATTN_CO=$O/k7/vj_q4_attn.co
+exec $O/vj_q4_swarm26 --kdir $O/k7 --gguf $M/Qwen4-35B-A3B-UD-Q4_K_XL-ablit-00001-of-00002.gguf --ple-gguf $M/Qwen4-35B-A3B-engram-Q8_0.gguf_file --max-seq 122880 --cache-gb 1 --secs 6 --sustain 60 --slots 30 --ctx $D/ctx118 --pin 1 --templog $D/log/table1.temps --plan "$ON 30:0 16:0 env:VJ_Q4_MOE8=1 env:VJ_Q4_VALUES_FIXED=1 env:VJ_Q4_MOE_TILE=1 env:VJ_Q4_MIX_HEAD=1 env:VJ_Q4_RAW_INPUTS=1 30:0 16:0 8:3 4:3 env:VJ_Q4_AR_SPLIT=1 30:0 16:0 8:3 4:3 env:VJ_Q4_DRAFT_LOAD=1 env:VJ_Q4_MTP_TAILS=1 env:VJ_Q4_DRAFT_FIT=1 16:3 8:3 4:3 env:VJ_Q4_DRAFT_LOAD= env:VJ_Q4_MTP_TAILS= env:VJ_Q4_DRAFT_FIT= env:VJ_Q4_AR_SPLIT= env:VJ_Q4_MOE8= env:VJ_Q4_VALUES_FIXED= env:VJ_Q4_MOE_TILE= env:VJ_Q4_MIX_HEAD= env:VJ_Q4_RAW_INPUTS= 30:0"

@@ -1,0 +1,39 @@
+[Unit]
+Description=GPUQ independent admission and runtime safety monitor
+ConditionPathExists=/etc/gpuq/admit
+After=mi50-guard.service mi50-vrmem1-watch.service local-fs.target
+Requires=mi50-guard.service mi50-vrmem1-watch.service
+
+[Service]
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+ProtectKernelLogs=yes
+RestrictSUIDSGID=yes
+KeyringMode=private
+IPAddressDeny=any
+Type=notify
+WatchdogSec=30
+TimeoutStartSec=30
+PrivateTmp=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/gpuq/broker.py --safety
+StateDirectory=gpuq
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+DevicePolicy=closed
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=$HOME/local-ai/run
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes

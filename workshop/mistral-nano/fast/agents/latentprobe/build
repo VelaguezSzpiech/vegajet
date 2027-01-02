@@ -1,0 +1,54 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export TMPDIR=$PWD/tmp VJ_ALLOW_GPU=0 PYTHONDONTWRITEBYTECODE=1 XDG_CACHE_HOME=$PWD/tmp
+B=/srv/dev-bulk/builds/m5n/fast
+P=/srv/dev/projects/m5n-fast
+L=$B/joint/latent
+R=/srv/dev/opt/therock-7.12
+export PATH=$R/lib/llvm/bin:/opt/rocm/llvm/bin:$PATH
+mkdir -p tmp
+
+printf 'vj_m5n_up_lat_fast_m4=320\n' >abi
+
+compile_co() {
+    local name="$1"
+    local src="$2"
+    bash "$B/verified-build" "latentprobe-$name-hip" \
+        "$R/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 \
+        -I"$P" -I"$P/ops/kernels/m5n" -DM5N_LONG_SWARM -x hip "$src" -o "tmp/$name.bundle"
+    bash "$B/verified-build" "latentprobe-$name-unbundle" \
+        clang-offload-bundler --type=o --unbundle --input="tmp/$name.bundle" \
+        --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$name.co"
+    llvm-objdump -d --mcpu=gfx906 "$name.co" >"$name.isa"
+}
+
+for target in ${*:-stock latent flush probe}; do
+    case "$target" in
+        stock)
+            compile_co stock "$L/stock.hip"
+            ;;
+        latent)
+            compile_co latent "$L/latent.hip"
+            python3 -B "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src "$L/latent.hip" --kernarg-map abi --require-abi-set latent.co | tee latent.gate
+            if cmp -s latent.co "$L/latent.co"; then
+                echo "latent.co matches B/joint/latent/latent.co byte-for-byte"
+            else
+                echo "INFO: latent.co differs from B/joint/latent/latent.co"
+            fi
+            ;;
+        flush)
+            compile_co flush flush.hip
+            ;;
+        probe)
+            bash "$B/verified-build" latentprobe-host \
+                g++ -std=c++20 -O3 -fno-strict-aliasing -ffp-contract=off -D__HIP_PLATFORM_AMD__ \
+                -I"$P" -I"$R/include" probe.cpp "$P/core/gguf_reader.cpp" \
+                -L"$R/lib" -Wl,-rpath,"$R/lib" -lamdhip64 -o probe
+            ;;
+        *)
+            echo "Unknown target: $target" >&2
+            exit 1
+            ;;
+    esac
+done

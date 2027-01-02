@@ -1,0 +1,96 @@
+{
+ "id": "hy41-prefill-wide-engine",
+ "changes": [
+  {
+   "op": "gate_up",
+   "format": "IQ2_XXS",
+   "before_us": 1241.9,
+   "after_us": 839.8,
+   "before": {
+    "label": "MEASURED",
+    "source": "decode3/work/cards/wide64a.log, 64 rows, card 0, layer 3 up, mean of both directions"
+   },
+   "after": {
+    "label": "MEASURED",
+    "source": "decode3/work/cards/wide64a.log, same rows, new form"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "gate_up",
+   "format": "IQ2_S",
+   "before_us": 1243.7,
+   "after_us": 827.5,
+   "before": {
+    "label": "MEASURED",
+    "source": "decode3/work/cards/wide64a.log, 64 rows, card 0, layer 10 up, mean of both directions"
+   },
+   "after": {
+    "label": "MEASURED",
+    "source": "decode3/work/cards/wide64a.log, same rows, new form"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "gate_up",
+   "format": "IQ3_XXS",
+   "before_us": 1073.7,
+   "after_us": 770.2,
+   "before": {
+    "label": "MEASURED",
+    "source": "decode3/work/cards/wide64a.log, 64 rows, card 0, layer 17 up, mean of both directions"
+   },
+   "after": {
+    "label": "MEASURED",
+    "source": "decode3/work/cards/wide64a.log, same rows, new form"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "gate_up",
+   "format": "IQ3_S",
+   "before_us": 1159.7,
+   "after_us": 811.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "decode3/work/cards/wide64a.log, 64 rows, card 0, layer 20 up, mean of both directions"
+   },
+   "after": {
+    "label": "MEASURED",
+    "source": "decode3/work/cards/wide64a.log, same rows, new form"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "down",
+   "format": "IQ3_XXS",
+   "before_us": 557.1,
+   "after_us": 441.7,
+   "before": {
+    "label": "MEASURED",
+    "source": "decode3/work/cards/wide64a.log, 64 rows, card 0, layer 3 down, mean of both directions"
+   },
+   "after": {
+    "label": "MEASURED",
+    "source": "decode3/work/cards/wide64a.log, same rows, new form"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "down",
+   "format": "IQ3_S",
+   "before_us": 583.9,
+   "after_us": 442.8,
+   "before": {
+    "label": "MEASURED",
+    "source": "decode3/work/cards/wide64a.log, 64 rows, card 0, layers 10 and 17 down, mean, mean of both directions"
+   },
+   "after": {
+    "label": "MEASURED",
+    "source": "decode3/work/cards/wide64a.log, same rows, new form"
+   },
+   "launches_saved": 0
+  }
+ ],
+ "refuted_if": "wide less than 100 us a token faster than exact64 in one direction, or one different bit"
+}

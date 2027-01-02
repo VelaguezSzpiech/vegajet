@@ -1,0 +1,275 @@
+{
+  "id": "20261109T1402Z-d476e7-t4-bwm4",
+  "session": "d476e7",
+  "purpose": "Test 4: empty-kernel launch cost on the MI50 - back-to-back, four-stream and dependent-chain - to bound how much of a 22 ms token can be launch overhead",
+  "kind": "benchmark",
+  "uses_gpu": true,
+  "hypothesis": null,
+  "baseline_run": null,
+  "model": [],
+  "engine": [
+    "run/bench/bwm4"
+  ],
+  "image": [],
+  "configs": [],
+  "context_tokens": null,
+  "flags_note": null,
+  "mode": "wrapped",
+  "status": "done",
+  "started_utc": "2026-11-09T14:02:52Z",
+  "finished_utc": "2026-11-09T14:02:53Z",
+  "duration_s": 1.3,
+  "exit_code": 0,
+  "host": "workstation",
+  "command": [
+    "$HOME/local-ai/run/bench/bwm4"
+  ],
+  "results": {
+    "launch_us_empty_r1": 3.351,
+    "launch_us_empty_r2": 3.368,
+    "launch_us_empty_r3": 3.368,
+    "launch_us_4stream": 3.169,
+    "launch_us_dependent_chain": 3.788,
+    "launches_per_22ms_token": 6566.0
+  },
+  "correctness": "device-event timing on the MI50, empty kernel, 20,000 launches per measurement after 2,000 warm-up launches; gfx906, 60 CUs",
+  "verdict": "MEASURED: the steady-state launch floor is 3.35 us (empty kernel, back-to-back, 1 stream), 3.79 us in a dependent chain - 1.8x the 1.861 us the table cites (that number came from only 1000 launches, run/bench/bwm2-20261109T1228Z.md section D). A 1000-launch queue does not reach steady state on this driver. For a 22 ms token this caps a launch-bound path at ~6.6k kernels",
+  "notes": [],
+  "power_cap_w_at_start": [
+    100.0
+  ],
+  "pid": 114282,
+  "telemetry_summary": {
+    "samples": 1,
+    "t_s": {
+      "min": 0.8,
+      "median": 0.8,
+      "max": 0.8
+    },
+    "amd0_sclk_mhz": {
+      "min": 926.0,
+      "median": 926.0,
+      "max": 926.0
+    },
+    "amd0_mclk_mhz": {
+      "min": 350.0,
+      "median": 350.0,
+      "max": 350.0
+    },
+    "amd0_power_w": {
+      "min": 15.0,
+      "median": 15.0,
+      "max": 15.0
+    },
+    "amd0_cap_w": {
+      "min": 100.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_edge_c": {
+      "min": 39.0,
+      "median": 39.0,
+      "max": 39.0
+    },
+    "amd0_junction_c": {
+      "min": 43.0,
+      "median": 43.0,
+      "max": 43.0
+    },
+    "amd0_mem_c": {
+      "min": 39.0,
+      "median": 39.0,
+      "max": 39.0
+    },
+    "amd0_busy_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "amd0_vram_used_mib": {
+      "min": 472.14,
+      "median": 472.14,
+      "max": 472.14
+    },
+    "amd0_gfx_act_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "amd0_umc_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan1_rpm": {
+      "min": 610.0,
+      "median": 610.0,
+      "max": 610.0
+    },
+    "fan_it8686.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan4_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan5_rpm": {
+      "min": 904.0,
+      "median": 904.0,
+      "max": 904.0
+    },
+    "fan_it8792.fan1_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "cpu_mhz_avg": {
+      "min": 3480.0,
+      "median": 3480.0,
+      "max": 3480.0
+    },
+    "cpu_mhz_max": {
+      "min": 3697.2,
+      "median": 3697.2,
+      "max": 3697.2
+    },
+    "cpu_busy_pct": {
+      "min": 10.5,
+      "median": 10.5,
+      "max": 10.5
+    },
+    "cpu_tdie_c": {
+      "min": 49.12,
+      "median": 49.12,
+      "max": 49.12
+    },
+    "ram_used_gib": {
+      "min": 14.56,
+      "median": 14.56,
+      "max": 14.56
+    },
+    "swap_used_gib": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme0n1_read_mbs": {
+      "min": 1.4,
+      "median": 1.4,
+      "max": 1.4
+    },
+    "nvme0n1_write_mbs": {
+      "min": 0.3,
+      "median": 0.3,
+      "max": 0.3
+    },
+    "nvme1n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme1n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme2n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme2n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nv_sm_mhz": {
+      "min": 825.0,
+      "median": 825.0,
+      "max": 825.0
+    },
+    "nv_mem_mhz": {
+      "min": 810.0,
+      "median": 810.0,
+      "max": 810.0
+    },
+    "nv_power_w": {
+      "min": 41.07,
+      "median": 41.07,
+      "max": 41.07
+    },
+    "nv_temp_c": {
+      "min": 56.0,
+      "median": 56.0,
+      "max": 56.0
+    },
+    "nv_util_pct": {
+      "min": 32.0,
+      "median": 32.0,
+      "max": 32.0
+    },
+    "nv_mem_used_mib": {
+      "min": 1302.0,
+      "median": 1302.0,
+      "max": 1302.0
+    }
+  }
+}

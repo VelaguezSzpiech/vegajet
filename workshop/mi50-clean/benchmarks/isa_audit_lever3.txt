@@ -1,0 +1,165 @@
+=== LEVER 3 NATIVE GFX906 ISA AUDIT (2026-11-22T12:31:38+01:00) ===
+
+--- ELF: kfd-engine/build/qwen4exp_kernels.hsaco ---
+[VGPR / SGPR / PRIVATE_SEG_SIZE (SPILL=0 GATE)]
+0000000000000000 l       *ABS*	0000000000000000 gdn_conv_silu_l2norm_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 gdn_norm_sigmoid_gate_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 gdn_recurrence_wave64_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 gemv_f32_f32.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 gemv_q6k_dp4a_f32.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 gemv_q8_planar_dp4a_f32.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 hc_combine_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 hc_down_inject_q8_planar.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 hc_init_streams_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 hc_mix_fused_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 hc_norm_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 hc_up_mix_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 kfd_memcpy_u32.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 moe_down_accum_iq4nl_q8.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 moe_down_accum_q2_0_q8.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 moe_gate_up_swiglu_iq2s.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 moe_gate_up_swiglu_iq3xxs.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 moe_gate_up_swiglu_iq4xs.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 moe_router_f16_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 moe_router_top10_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 ple_consumer_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 qsa_gqa_attn_reduce_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 qsa_gqa_attn_splitk_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 qsa_idx_pool_rope_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 qsa_idx_proj_f16_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 qsa_idx_score_pools_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 qsa_idx_topk512_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 qsa_qk_norm_rope_kv_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 shared_gate_up_swiglu_q6k.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 shared_gate_up_swiglu_q8_planar.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 tp2_allreduce_f32_mailbox.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 tp2_allreduce_nc_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 tp2_allreduce_nc_rtt_bench.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 vocab_q6k_argmax_kernel.private_seg_size
+0000000000000004 l       *ABS*	0000000000000000 kfd_memcpy_u32.num_vgpr
+0000000000000007 l       *ABS*	0000000000000000 kfd_memcpy_u32.numbered_sgpr
+000000000000000a l       *ABS*	0000000000000000 gdn_conv_silu_l2norm_kernel.numbered_sgpr
+000000000000000a l       *ABS*	0000000000000000 qsa_idx_proj_f16_kernel.numbered_sgpr
+000000000000000b l       *ABS*	0000000000000000 tp2_allreduce_nc_rtt_bench.num_vgpr
+000000000000000c l       *ABS*	0000000000000000 hc_combine_kernel.numbered_sgpr
+000000000000000d l       *ABS*	0000000000000000 hc_init_streams_kernel.num_vgpr
+000000000000000e l       *ABS*	0000000000000000 hc_up_mix_kernel.numbered_sgpr
+000000000000000e l       *ABS*	0000000000000000 moe_router_f16_kernel.numbered_sgpr
+000000000000000f l       *ABS*	0000000000000000 gemv_f32_f32.num_vgpr
+000000000000000f l       *ABS*	0000000000000000 qsa_gqa_attn_reduce_kernel.num_vgpr
+000000000000000f l       *ABS*	0000000000000000 qsa_qk_norm_rope_kv_kernel.num_vgpr
+0000000000000010 l       *ABS*	0000000000000000 gdn_norm_sigmoid_gate_kernel.numbered_sgpr
+0000000000000010 l       *ABS*	0000000000000000 gemv_f32_f32.numbered_sgpr
+0000000000000010 l       *ABS*	0000000000000000 hc_init_streams_kernel.numbered_sgpr
+0000000000000010 l       *ABS*	0000000000000000 qsa_idx_score_pools_kernel.numbered_sgpr
+0000000000000011 l       *ABS*	0000000000000000 gdn_conv_silu_l2norm_kernel.num_vgpr
+0000000000000011 l       *ABS*	0000000000000000 qsa_idx_pool_rope_kernel.numbered_sgpr
+0000000000000011 l       *ABS*	0000000000000000 qsa_idx_pool_rope_kernel.num_vgpr
+0000000000000012 l       *ABS*	0000000000000000 qsa_idx_topk512_kernel.num_vgpr
+0000000000000013 l       *ABS*	0000000000000000 hc_norm_kernel.numbered_sgpr
+0000000000000013 l       *ABS*	0000000000000000 qsa_qk_norm_rope_kv_kernel.numbered_sgpr
+0000000000000014 l       *ABS*	0000000000000000 gemv_q8_planar_dp4a_f32.numbered_sgpr
+0000000000000014 l       *ABS*	0000000000000000 hc_combine_kernel.num_vgpr
+0000000000000014 l       *ABS*	0000000000000000 hc_down_inject_q8_planar.num_vgpr
+0000000000000014 l       *ABS*	0000000000000000 moe_router_top10_kernel.numbered_sgpr
+0000000000000015 l       *ABS*	0000000000000000 hc_norm_kernel.num_vgpr
+0000000000000015 l       *ABS*	0000000000000000 qsa_idx_score_pools_kernel.num_vgpr
+0000000000000015 l       *ABS*	0000000000000000 qsa_idx_topk512_kernel.numbered_sgpr
+0000000000000016 l       *ABS*	0000000000000000 gdn_recurrence_wave64_kernel.num_vgpr
+0000000000000016 l       *ABS*	0000000000000000 qsa_gqa_attn_reduce_kernel.numbered_sgpr
+0000000000000016 l       *ABS*	0000000000000000 qsa_idx_proj_f16_kernel.num_vgpr
+0000000000000017 l       *ABS*	0000000000000000 gemv_q8_planar_dp4a_f32.num_vgpr
+0000000000000018 l       *ABS*	0000000000000000 gdn_recurrence_wave64_kernel.numbered_sgpr
+0000000000000018 l       *ABS*	0000000000000000 hc_down_inject_q8_planar.numbered_sgpr
+0000000000000018 l       *ABS*	0000000000000000 ple_consumer_kernel.numbered_sgpr
+0000000000000019 l       *ABS*	0000000000000000 moe_gate_up_swiglu_iq2s.numbered_sgpr
+000000000000001a l       *ABS*	0000000000000000 gemv_q6k_dp4a_f32.numbered_sgpr
+000000000000001a l       *ABS*	0000000000000000 vocab_q6k_argmax_kernel.numbered_sgpr
+000000000000001b l       *ABS*	0000000000000000 gdn_norm_sigmoid_gate_kernel.num_vgpr
+000000000000001b l       *ABS*	0000000000000000 moe_gate_up_swiglu_iq3xxs.numbered_sgpr
+000000000000001b l       *ABS*	0000000000000000 tp2_allreduce_nc_kernel.numbered_sgpr
+000000000000001d l       *ABS*	0000000000000000 moe_down_accum_q2_0_q8.num_vgpr
+000000000000001d l       *ABS*	0000000000000000 ple_consumer_kernel.num_vgpr
+000000000000001f l       *ABS*	0000000000000000 shared_gate_up_swiglu_q8_planar.numbered_sgpr
+0000000000000020 l       *ABS*	0000000000000000 hc_up_mix_kernel.num_vgpr
+0000000000000020 l       *ABS*	0000000000000000 moe_down_accum_q2_0_q8.numbered_sgpr
+0000000000000020 l       *ABS*	0000000000000000 moe_router_top10_kernel.num_vgpr
+0000000000000020 l       *ABS*	0000000000000000 qsa_gqa_attn_splitk_kernel.num_vgpr
+0000000000000021 l       *ABS*	0000000000000000 tp2_allreduce_nc_kernel.num_vgpr
+0000000000000022 l       *ABS*	0000000000000000 moe_down_accum_iq4nl_q8.numbered_sgpr
+0000000000000022 l       *ABS*	0000000000000000 qsa_gqa_attn_splitk_kernel.numbered_sgpr
+0000000000000024 l       *ABS*	0000000000000000 tp2_allreduce_f32_mailbox.num_vgpr
+0000000000000026 l       *ABS*	0000000000000000 tp2_allreduce_f32_mailbox.numbered_sgpr
+0000000000000026 l       *ABS*	0000000000000000 tp2_allreduce_nc_rtt_bench.numbered_sgpr
+0000000000000027 l       *ABS*	0000000000000000 moe_gate_up_swiglu_iq4xs.numbered_sgpr
+0000000000000027 l       *ABS*	0000000000000000 moe_router_f16_kernel.num_vgpr
+000000000000002d l       *ABS*	0000000000000000 moe_gate_up_swiglu_iq2s.num_vgpr
+000000000000002f l       *ABS*	0000000000000000 moe_gate_up_swiglu_iq3xxs.num_vgpr
+0000000000000030 l       *ABS*	0000000000000000 gemv_q6k_dp4a_f32.num_vgpr
+0000000000000032 l       *ABS*	0000000000000000 shared_gate_up_swiglu_q6k.numbered_sgpr
+0000000000000038 l       *ABS*	0000000000000000 moe_down_accum_iq4nl_q8.num_vgpr
+000000000000003a l       *ABS*	0000000000000000 shared_gate_up_swiglu_q8_planar.num_vgpr
+000000000000003b l       *ABS*	0000000000000000 moe_gate_up_swiglu_iq4xs.num_vgpr
+000000000000003e l       *ABS*	0000000000000000 hc_mix_fused_kernel.num_vgpr
+000000000000003f l       *ABS*	0000000000000000 shared_gate_up_swiglu_q6k.num_vgpr
+0000000000000040 l       *ABS*	0000000000000000 vocab_q6k_argmax_kernel.num_vgpr
+0000000000000045 l       *ABS*	0000000000000000 hc_mix_fused_kernel.numbered_sgpr
+NON_ZERO_SPILLS=0
+[INSTRUCTION COUNTS]
+  v_dot4_i32_i8            : 115
+  v_dot8_i32_i4            : 0
+  v_dot2_f32_f16           : 42
+  v_pk_fma_f16             : 0
+  ds_swizzle               : 0
+  ds_bpermute              : 514
+  v_mov_b32_dpp            : 0
+  global_load_dwordx4      : 97
+  global_store_dwordx4     : 32
+  global_load_dword        : 328
+  emulated_bf16_fp8        : 0
+
+--- ELF: kfd-engine/build/mi50_megakernel.hsaco ---
+[VGPR / SGPR / PRIVATE_SEG_SIZE (SPILL=0 GATE)]
+0000000000000000 l       *ABS*	0000000000000000 allreduce_rtt_bench_tp2.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 allreduce_rtt_bench_tp3.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 decode_gemv_dp4a_persistent_tp2.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 decode_gemv_dp4a_persistent_tp3.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 evict_router_union_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 gdn_ring_step_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 hbm2_stream_bw_kernel.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 kfd_memcpy_u32.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 prefill_dot8_gemm.private_seg_size
+0000000000000000 l       *ABS*	0000000000000000 prefill_hadamard64_quant_int4.private_seg_size
+0000000000000004 l       *ABS*	0000000000000000 evict_router_union_kernel.num_vgpr
+0000000000000004 l       *ABS*	0000000000000000 kfd_memcpy_u32.num_vgpr
+0000000000000007 l       *ABS*	0000000000000000 evict_router_union_kernel.numbered_sgpr
+0000000000000007 l       *ABS*	0000000000000000 kfd_memcpy_u32.numbered_sgpr
+0000000000000009 l       *ABS*	0000000000000000 gdn_ring_step_kernel.num_vgpr
+000000000000000a l       *ABS*	0000000000000000 prefill_hadamard64_quant_int4.numbered_sgpr
+000000000000000c l       *ABS*	0000000000000000 gdn_ring_step_kernel.numbered_sgpr
+000000000000000e l       *ABS*	0000000000000000 prefill_dot8_gemm.num_vgpr
+0000000000000013 l       *ABS*	0000000000000000 prefill_hadamard64_quant_int4.num_vgpr
+0000000000000014 l       *ABS*	0000000000000000 prefill_dot8_gemm.numbered_sgpr
+0000000000000015 l       *ABS*	0000000000000000 allreduce_rtt_bench_tp2.num_vgpr
+0000000000000016 l       *ABS*	0000000000000000 allreduce_rtt_bench_tp3.num_vgpr
+000000000000001a l       *ABS*	0000000000000000 decode_gemv_dp4a_persistent_tp2.num_vgpr
+000000000000001a l       *ABS*	0000000000000000 decode_gemv_dp4a_persistent_tp3.num_vgpr
+000000000000001a l       *ABS*	0000000000000000 hbm2_stream_bw_kernel.num_vgpr
+000000000000001d l       *ABS*	0000000000000000 decode_gemv_dp4a_persistent_tp2.numbered_sgpr
+000000000000001d l       *ABS*	0000000000000000 decode_gemv_dp4a_persistent_tp3.numbered_sgpr
+0000000000000020 l       *ABS*	0000000000000000 allreduce_rtt_bench_tp2.numbered_sgpr
+0000000000000025 l       *ABS*	0000000000000000 allreduce_rtt_bench_tp3.numbered_sgpr
+000000000000002b l       *ABS*	0000000000000000 hbm2_stream_bw_kernel.numbered_sgpr
+NON_ZERO_SPILLS=0
+[INSTRUCTION COUNTS]
+  v_dot4_i32_i8            : 8
+  v_dot8_i32_i4            : 4
+  v_dot2_f32_f16           : 0
+  v_pk_fma_f16             : 0
+  ds_swizzle               : 0
+  ds_bpermute              : 29
+  v_mov_b32_dpp            : 0
+  global_load_dwordx4      : 10
+  global_store_dwordx4     : 0
+  global_load_dword        : 49
+  emulated_bf16_fp8        : 0

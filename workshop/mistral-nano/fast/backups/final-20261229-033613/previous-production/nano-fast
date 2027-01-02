@@ -1,0 +1,47 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# One of the local Nano servers may own port 8137 at a time.
+set -euo pipefail
+umask 077
+cd /srv/dev-bulk/builds/m5n/fast/production
+case ${0##*/} in
+  nano-fast) profile=fast; bank=q8 ;;
+  nano-fast-turbo) profile=fast-turbo; bank=turbo ;;
+  *) echo 'Run nano-fast or nano-fast-turbo.' >&2; exit 2 ;;
+esac
+prefix=0
+case ${1:-} in
+  --preload)
+    prefix=${2:-}
+    [[ $prefix == 8192 || $prefix == 249984 || $prefix == 1047552 ]] || { echo 'Choose an existing fast document prefix of 8192, 249984 or 1047552 tokens.' >&2; exit 2; }
+    shift 2 ;;
+esac
+[[ $# == 0 ]] || { echo 'Usage: nano-fast [--preload 8192|249984|1047552]' >&2; exit 2; }
+python3 -IB - <<'PY'
+import socket
+with socket.socket() as s:
+    s.settimeout(1)
+    if s.connect_ex(('127.0.0.1',8137))==0:
+        raise SystemExit('A server already owns port 8137. Check nano-delegate --status.')
+PY
+sha256sum --quiet -c SHA256SUMS
+(cd "$bank" && sha256sum --quiet -c SHA256SUMS)
+mkdir -m 700 -p "/srv/ai/work/nano-fast/sessions-$profile" telemetry
+gpuq explain --cards 0,1,2 >&2
+exec gpuq run --cards 0,1,2 --power-cap 175 --max-sec 1800 --wait 30 --stop-on-disconnect \
+  --purpose nano-fast-server --desc "Serve $profile on 8137 at 175 W for one to four chats, with lease-aware prompt admission." \
+  -- bash -euc '
+    receipt=$(gpuq verify)
+    echo "$receipt" >&2
+    export NANO_LEASE_END_MS=$(python3 -IB -c "import json,time,sys; j=json.load(sys.stdin)[\"job\"]; print(int((time.monotonic()+1800-max(0,time.time()-j[\"created\"])-2)*1000))" <<< "$receipt")
+    [[ $NANO_LEASE_END_MS =~ ^[0-9]+$ ]]
+    for name in ${!M5N_@}; do unset "$name"; done
+    unset COLD_START
+    export M5N_SESSION_DIR="/srv/ai/work/nano-fast/sessions-$1" M5N_STACKED=1 M5N_FAST_READ=1
+    if [[ $3 != 0 ]]; then
+        export M5N_FAST_FIXTURE=/srv/ai/work/nano-fast/q8 M5N_FAST_STOP=$3
+    fi
+    exec python3 -IB monitor.py "$PWD/telemetry/$1-$NANO_LEASE_END_MS.jsonl" \
+      python3 -B nano.py serve --profile "$1" --swarm --lanes 4 --independent --retain-two --share-prefix \
+      --metrics --wide-verify --draft-map "$PWD/freq64.ids" --depth 7 --engine "$PWD/$2/vj_m5n_engine"
+  ' -- "$profile" "$bank" "$prefix"

@@ -1,0 +1,5 @@
+{
+ "id":"prefill-v5-t1-stress",
+ "changes":[{"op":"gate_up","format":"IQ4_XS","before_us":77.790625,"after_us":29.375,"before":{"label":"MEASURED","source":"cards/micro32-c0.log: v3 IQ4_XS T1 2489.3 us per 512 tasks / 32 rows"},"after":{"label":"DERIVED","source":"TRIALS.md v5 prediction: 940 us per 512 tasks / 32 rows at 455 GB/s of useful weights from whole-block reads"},"launches_saved":0}],
+ "refuted_if":"IQ4_XS gate+up T1 with 512 tasks takes more than 940 us on card 0, fails reference or address checks"
+}

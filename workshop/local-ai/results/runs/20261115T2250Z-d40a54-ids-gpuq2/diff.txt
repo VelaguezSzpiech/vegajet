@@ -1,0 +1,5 @@
+prompts logged: 2, replies logged: 2
+
+reply 0: 8 ids, [5844, 11, 6105, 11]... -> next prompt: 51 ids, match 8 at offset 24
+  FULL MATCH: every reply id appears intact in the next prompt
+reply 1: no following prompt logged

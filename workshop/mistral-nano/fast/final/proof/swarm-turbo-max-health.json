@@ -1,0 +1,87 @@
+{
+  "lease_pause_ms": 0.0,
+  "growth_attributed": false,
+  "sampled_cards": [
+    [
+      28.413761138916016,
+      62.0,
+      50.0
+    ],
+    [
+      28.378616333007812,
+      60.0,
+      48.0
+    ],
+    [
+      27.859081268310547,
+      61.0,
+      52.0
+    ]
+  ],
+  "guard": {
+    "hbm": [
+      50,
+      48,
+      52
+    ],
+    "junction": [
+      61,
+      59,
+      61
+    ],
+    "vr": 110
+  },
+  "long_growth_intervals": [],
+  "thermal_ok": true,
+  "timed_no_observed_pause": true,
+  "turn_bounds": [],
+  "profile": "swarm-turbo-max",
+  "grant": {
+    "id": "d1d8bc08efa14f8db820b01e16318b6f",
+    "uid": 1000,
+    "mask": 7,
+    "state": "reserved",
+    "created": 1798516938,
+    "changed": 1798516938,
+    "cards": [
+      0,
+      1,
+      2
+    ],
+    "power_cap": 175,
+    "mclk_mhz": 1140
+  },
+  "release": [
+    127,
+    3,
+    3442,
+    0
+  ],
+  "cards": [
+    [
+      28.413761138916016,
+      62.0,
+      50.0
+    ],
+    [
+      28.378616333007812,
+      60.0,
+      48.0
+    ],
+    [
+      27.859081268310547,
+      61.0,
+      52.0
+    ]
+  ],
+  "vr": 110,
+  "t0": 1798516892.6124785,
+  "t1": 1798517039.8025913,
+  "samples": 178,
+  "max_gap": 0.5800583362579346,
+  "pauses": [],
+  "requests": 35,
+  "generated": 478,
+  "ue": 0,
+  "de": 0
+}

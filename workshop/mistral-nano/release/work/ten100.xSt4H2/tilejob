@@ -1,0 +1,3 @@
+set -eu
+gpuq verify
+exec ./screen ../wavesplit/group_*x3072_*bin

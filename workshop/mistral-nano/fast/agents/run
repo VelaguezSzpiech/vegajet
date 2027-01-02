@@ -1,0 +1,6 @@
+set -eu
+cd "$B/agents/$1"
+export VJ_ALLOW_GPU=0 TMPDIR="$PWD/tmp" PYTHONDONTWRITEBYTECODE=1 XDG_CACHE_HOME="$PWD/tmp" CCACHE_DISABLE=1
+{ sed "s@WORK@$PWD@g" ../rules; cat brief; } > prompt
+test "$(wc -w < prompt)" -lt 250
+exec timeout 780 agy --model "$2" --no-server --add-dir "$PWD" --log-file "$PWD/tmp/cli.log" --print-timeout 12m -p "$(cat prompt)" </dev/null > agy.log 2>&1

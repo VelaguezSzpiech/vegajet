@@ -1,0 +1,11 @@
+=== STRICT GATE: /srv/dev-bulk/builds/m5n/release/work/reg1/prod/reg23.hsaco ===
+kernel                                       VGPR SGPR    LDS  SCR   TEXT FLAT MUL32 BFE64  STATUS
+direct                                         39   55      0    0   4264    0     0     0  PASS(<=40 6-wave)
+ep                                             10   14      0    0    908    0     0     0  PASS(<=40 6-wave)
+=== ISA AUDIT: /srv/dev-bulk/builds/m5n/release/work/reg1/prod/reg23.hsaco ===
+kernel                                          INS   VLD   X4 VMWAIT  x4/wait  LDmin  LDavg MUL32 DRAIN  HAZ STATUS
+direct                                          807    48   24     23     1.04      4    6.1     0 FAIL(1)    0 FLAG(terminal_drain=1)
+  TERMINAL_DRAIN direct@0x28a4 idx=784 vm_outstanding=1 lgkm_outstanding=1
+ep                                              164     1    0      1     0.00      3    3.0     0 FAIL(1)    0 FLAG(terminal_drain=1)
+  TERMINAL_DRAIN ep@0x2c88 idx=163 vm_outstanding=1 lgkm_outstanding=0
+[compile_hsaco] OK: /srv/dev-bulk/builds/m5n/release/work/reg1/prod/reg23.hsaco (compile=1195ms gate=184ms)

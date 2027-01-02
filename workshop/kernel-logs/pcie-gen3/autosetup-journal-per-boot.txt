@@ -1,0 +1,162 @@
+# GPU, PCIe, memory-error and GPU-service lines only
+[   10.623838] workstation systemd[1]: Starting mi50-autosetup.service - Dynamic 2-to-3 AMD MI50 (gfx906) VBIOS Parity, ACS, UPP 150W/1140MHz, HBM2 Timings & Topology Emitter...
+[   14.883169] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] Detected MI50 count N=2
+[   14.883673] workstation mi50-autosetup.sh[1518]: [mi50-autosetup]   GPU[0]: card=card1 bdf=<pci-45> vbios=113-D1640200-043 vendor=hynix host_link=x8
+[   14.883673] workstation mi50-autosetup.sh[1518]: [mi50-autosetup]   GPU[1]: card=card3 bdf=<pci-48> vbios=113-D1640200-043 vendor=hynix host_link=x16
+[   14.883673] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] VBIOS parity verified: all 2 cards run 113-D1640200-043
+[   14.944646] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] Clearing PCIe ACSCtl on bridge <pci-44> (was 001d)
+[   14.946667] workstation mi50-autosetup.sh[3580]: <pci-44> (ecap 000d @2a0) @2a6 0000
+[   14.954333] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] Clearing PCIe ACSCtl on bridge <pci-47> (was 001d)
+[   14.956387] workstation mi50-autosetup.sh[3587]: <pci-47> (ecap 000d @2a0) @2a6 0000
+[   16.288723] workstation mi50-autosetup.sh[3757]: Changing smcPPTable.SocketPowerLimitAc0 of type H from 178 to 200 at 0x1e6
+[   16.288723] workstation mi50-autosetup.sh[3757]: Changing smcPPTable.SocketPowerLimitDc of type H from 178 to 200 at 0x1f6
+[   16.288723] workstation mi50-autosetup.sh[3757]: Changing SmallPowerLimit1 of type H from 178 to 200 at 0x016
+[   16.288723] workstation mi50-autosetup.sh[3757]: Changing SmallPowerLimit2 of type H from 178 to 200 at 0x018
+[   16.288723] workstation mi50-autosetup.sh[3757]: Changing BoostPowerLimit of type H from 178 to 200 at 0x01a
+[   16.288723] workstation mi50-autosetup.sh[3757]: Changing smcPPTable.MaxVoltageGfx of type H from 4500 to 4100 at 0x22a
+[   16.288723] workstation mi50-autosetup.sh[3757]: Changing smcPPTable.FreqTableUclk.2 of type H from 1000 to 1080 at 0x39e
+[   16.288723] workstation mi50-autosetup.sh[3757]: Changing smcPPTable.FreqTableUclk.3 of type H from 1000 to 1080 at 0x3a0
+[   16.288723] workstation mi50-autosetup.sh[3757]: Committing changes to '/sys/class/drm/card1/device/pp_table'.
+[   17.803110] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] card1 (<pci-45>): pp_table updated & verified (cap=200W vmax=4100 uclk2=1080MHz uclk0=350MHz tvr=115C).
+[   17.810342] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] card1 (<pci-45>): power1_cap=200W, dpm=high
+[   18.760423] workstation mi50-autosetup.sh[3887]: Changing smcPPTable.SocketPowerLimitAc0 of type H from 178 to 200 at 0x1e6
+[   18.760423] workstation mi50-autosetup.sh[3887]: Changing smcPPTable.SocketPowerLimitDc of type H from 178 to 200 at 0x1f6
+[   18.760423] workstation mi50-autosetup.sh[3887]: Changing SmallPowerLimit1 of type H from 178 to 200 at 0x016
+[   18.760423] workstation mi50-autosetup.sh[3887]: Changing SmallPowerLimit2 of type H from 178 to 200 at 0x018
+[   18.760423] workstation mi50-autosetup.sh[3887]: Changing BoostPowerLimit of type H from 178 to 200 at 0x01a
+[   18.760423] workstation mi50-autosetup.sh[3887]: Changing smcPPTable.MaxVoltageGfx of type H from 4500 to 4100 at 0x22a
+[   18.760423] workstation mi50-autosetup.sh[3887]: Changing smcPPTable.FreqTableUclk.2 of type H from 1000 to 1140 at 0x39e
+[   18.760423] workstation mi50-autosetup.sh[3887]: Changing smcPPTable.FreqTableUclk.3 of type H from 1000 to 1140 at 0x3a0
+[   18.760423] workstation mi50-autosetup.sh[3887]: Committing changes to '/sys/class/drm/card3/device/pp_table'.
+[   20.220073] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] card3 (<pci-48>): pp_table updated & verified (cap=200W vmax=4100 uclk2=1140MHz uclk0=350MHz tvr=115C).
+[   20.227725] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] card3 (<pci-48>): power1_cap=200W, dpm=high
+[   20.257755] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] card1 (<pci-45>, hynix): applying amdmemtweak --gpu 0 --RC 38 --RP 13 --FAW 12 --RAS 25 --REF 7500 --RTP 6 --RRDS 3 --RCDRD 13
+[   20.284210] workstation mi50-autosetup.sh[3931]: Successfully applied new RC, RP, FAW, RAS, REF, RTP, RRD, RCDRD settings to GPU 0.
+[   20.285015] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] card3 (<pci-48>, hynix): applying amdmemtweak --gpu 1 --RC 38 --RP 13 --FAW 12 --RAS 25 --REF 7500 --RTP 6 --RRDS 3 --RCDRD 13
+[   20.299713] workstation mi50-autosetup.sh[3932]: Successfully applied new RC, RP, FAW, RAS, REF, RTP, RRD, RCDRD settings to GPU 1.
+[   20.308168] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] card1 (<pci-45>): RAS feature mask: 0xe7f7f | UMC ue: 0 ce: 0 de: 0
+[   20.317771] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] card3 (<pci-48>): RAS feature mask: 0xe7f7f | UMC ue: 0 ce: 0 de: 0
+[   20.359493] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] Wrote /run/mi50/topology.env (N=2, usable=62.5 GiB, kfd_p2p_links=2)
+[   20.359627] workstation mi50-autosetup.sh[1518]: [mi50-autosetup] Phase 1 autosetup complete for N=2 MI50(s).
+[   20.362179] workstation systemd[1]: Finished mi50-autosetup.service - Dynamic 2-to-3 AMD MI50 (gfx906) VBIOS Parity, ACS, UPP 150W/1140MHz, HBM2 Timings & Topology Emitter.
+[   11.207631] workstation systemd[1]: Starting mi50-autosetup.service - Dynamic 2-to-3 AMD MI50 (gfx906) VBIOS Parity, ACS, UPP 150W/1140MHz, HBM2 Timings & Topology Emitter...
+[   15.449753] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] Detected MI50 count N=2
+[   15.450110] workstation mi50-autosetup.sh[1506]: [mi50-autosetup]   GPU[0]: card=card1 bdf=<pci-45> vbios=113-D1640200-043 vendor=hynix host_link=x8
+[   15.450110] workstation mi50-autosetup.sh[1506]: [mi50-autosetup]   GPU[1]: card=card3 bdf=<pci-48> vbios=113-D1640200-043 vendor=hynix host_link=x16
+[   15.450110] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] VBIOS parity verified: all 2 cards run 113-D1640200-043
+[   15.493011] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] Clearing PCIe ACSCtl on bridge <pci-44> (was 001d)
+[   15.494276] workstation mi50-autosetup.sh[3697]: <pci-44> (ecap 000d @2a0) @2a6 0000
+[   15.499735] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] Clearing PCIe ACSCtl on bridge <pci-47> (was 001d)
+[   15.501011] workstation mi50-autosetup.sh[3704]: <pci-47> (ecap 000d @2a0) @2a6 0000
+[   16.959234] workstation mi50-autosetup.sh[3848]: Changing smcPPTable.SocketPowerLimitAc0 of type H from 178 to 200 at 0x1e6
+[   16.959234] workstation mi50-autosetup.sh[3848]: Changing smcPPTable.SocketPowerLimitDc of type H from 178 to 200 at 0x1f6
+[   16.959234] workstation mi50-autosetup.sh[3848]: Changing SmallPowerLimit1 of type H from 178 to 200 at 0x016
+[   16.959234] workstation mi50-autosetup.sh[3848]: Changing SmallPowerLimit2 of type H from 178 to 200 at 0x018
+[   16.959234] workstation mi50-autosetup.sh[3848]: Changing BoostPowerLimit of type H from 178 to 200 at 0x01a
+[   16.959234] workstation mi50-autosetup.sh[3848]: Changing smcPPTable.MaxVoltageGfx of type H from 4500 to 4100 at 0x22a
+[   16.959234] workstation mi50-autosetup.sh[3848]: Changing smcPPTable.FreqTableUclk.2 of type H from 1000 to 1080 at 0x39e
+[   16.959234] workstation mi50-autosetup.sh[3848]: Changing smcPPTable.FreqTableUclk.3 of type H from 1000 to 1080 at 0x3a0
+[   16.959234] workstation mi50-autosetup.sh[3848]: Committing changes to '/sys/class/drm/card1/device/pp_table'.
+[   18.504760] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] card1 (<pci-45>): pp_table updated & verified (cap=200W vmax=4100 uclk2=1080MHz uclk0=350MHz tvr=115C).
+[   18.512506] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] card1 (<pci-45>): power1_cap=200W, dpm=high
+[   19.472060] workstation mi50-autosetup.sh[3934]: Changing smcPPTable.SocketPowerLimitAc0 of type H from 178 to 200 at 0x1e6
+[   19.472060] workstation mi50-autosetup.sh[3934]: Changing smcPPTable.SocketPowerLimitDc of type H from 178 to 200 at 0x1f6
+[   19.472060] workstation mi50-autosetup.sh[3934]: Changing SmallPowerLimit1 of type H from 178 to 200 at 0x016
+[   19.472060] workstation mi50-autosetup.sh[3934]: Changing SmallPowerLimit2 of type H from 178 to 200 at 0x018
+[   19.472060] workstation mi50-autosetup.sh[3934]: Changing BoostPowerLimit of type H from 178 to 200 at 0x01a
+[   19.472060] workstation mi50-autosetup.sh[3934]: Changing smcPPTable.MaxVoltageGfx of type H from 4500 to 4100 at 0x22a
+[   19.472060] workstation mi50-autosetup.sh[3934]: Changing smcPPTable.FreqTableUclk.2 of type H from 1000 to 1140 at 0x39e
+[   19.472060] workstation mi50-autosetup.sh[3934]: Changing smcPPTable.FreqTableUclk.3 of type H from 1000 to 1140 at 0x3a0
+[   19.472060] workstation mi50-autosetup.sh[3934]: Committing changes to '/sys/class/drm/card3/device/pp_table'.
+[   20.927865] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] card3 (<pci-48>): pp_table updated & verified (cap=200W vmax=4100 uclk2=1140MHz uclk0=350MHz tvr=115C).
+[   20.935864] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] card3 (<pci-48>): power1_cap=200W, dpm=high
+[   20.965706] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] card1 (<pci-45>, hynix): applying amdmemtweak --gpu 0 --RC 38 --RP 13 --FAW 12 --RAS 25 --REF 7500 --RTP 6 --RRDS 3 --RCDRD 13
+[   20.989718] workstation mi50-autosetup.sh[3979]: Successfully applied new RC, RP, FAW, RAS, REF, RTP, RRD, RCDRD settings to GPU 0.
+[   20.990226] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] card3 (<pci-48>, hynix): applying amdmemtweak --gpu 1 --RC 38 --RP 13 --FAW 12 --RAS 25 --REF 7500 --RTP 6 --RRDS 3 --RCDRD 13
+[   21.008883] workstation mi50-autosetup.sh[3980]: Successfully applied new RC, RP, FAW, RAS, REF, RTP, RRD, RCDRD settings to GPU 1.
+[   21.016603] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] card1 (<pci-45>): RAS feature mask: 0xe7f7f | UMC ue: 0 ce: 0 de: 0
+[   21.027178] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] card3 (<pci-48>): RAS feature mask: 0xe7f7f | UMC ue: 0 ce: 0 de: 0
+[   21.066998] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] Wrote /run/mi50/topology.env (N=2, usable=62.5 GiB, kfd_p2p_links=2)
+[   21.066998] workstation mi50-autosetup.sh[1506]: [mi50-autosetup] Phase 1 autosetup complete for N=2 MI50(s).
+[   21.069190] workstation systemd[1]: Finished mi50-autosetup.service - Dynamic 2-to-3 AMD MI50 (gfx906) VBIOS Parity, ACS, UPP 150W/1140MHz, HBM2 Timings & Topology Emitter.
+[   10.237829] workstation systemd[1]: Starting mi50-autosetup.service - Dynamic 2-to-3 AMD MI50 (gfx906) VBIOS Parity, ACS, UPP 150W/1140MHz, HBM2 Timings & Topology Emitter...
+[   14.495263] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] Detected MI50 count N=2
+[   14.495263] workstation mi50-autosetup.sh[1416]: [mi50-autosetup]   GPU[0]: card=card1 bdf=<pci-45> vbios=113-D1640200-043 vendor=hynix host_link=x8
+[   14.495263] workstation mi50-autosetup.sh[1416]: [mi50-autosetup]   GPU[1]: card=card3 bdf=<pci-48> vbios=113-D1640200-043 vendor=hynix host_link=x16
+[   14.495610] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] VBIOS parity verified: all 2 cards run 113-D1640200-043
+[   14.550397] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] Clearing PCIe ACSCtl on bridge <pci-44> (was 001d)
+[   14.552277] workstation mi50-autosetup.sh[3553]: <pci-44> (ecap 000d @2a0) @2a6 0000
+[   14.560412] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] Clearing PCIe ACSCtl on bridge <pci-47> (was 001d)
+[   14.562509] workstation mi50-autosetup.sh[3560]: <pci-47> (ecap 000d @2a0) @2a6 0000
+[   15.854666] workstation mi50-autosetup.sh[3699]: Changing smcPPTable.SocketPowerLimitAc0 of type H from 178 to 200 at 0x1e6
+[   15.854666] workstation mi50-autosetup.sh[3699]: Changing smcPPTable.SocketPowerLimitDc of type H from 178 to 200 at 0x1f6
+[   15.854666] workstation mi50-autosetup.sh[3699]: Changing SmallPowerLimit1 of type H from 178 to 200 at 0x016
+[   15.854666] workstation mi50-autosetup.sh[3699]: Changing SmallPowerLimit2 of type H from 178 to 200 at 0x018
+[   15.854666] workstation mi50-autosetup.sh[3699]: Changing BoostPowerLimit of type H from 178 to 200 at 0x01a
+[   15.854666] workstation mi50-autosetup.sh[3699]: Changing smcPPTable.MaxVoltageGfx of type H from 4500 to 4100 at 0x22a
+[   15.854666] workstation mi50-autosetup.sh[3699]: Changing smcPPTable.FreqTableUclk.2 of type H from 1000 to 1080 at 0x39e
+[   15.854666] workstation mi50-autosetup.sh[3699]: Changing smcPPTable.FreqTableUclk.3 of type H from 1000 to 1080 at 0x3a0
+[   15.854666] workstation mi50-autosetup.sh[3699]: Committing changes to '/sys/class/drm/card1/device/pp_table'.
+[   17.336669] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] card1 (<pci-45>): pp_table updated & verified (cap=200W vmax=4100 uclk2=1080MHz uclk0=350MHz tvr=115C).
+[   17.344153] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] card1 (<pci-45>): power1_cap=200W, dpm=high
+[   18.284150] workstation mi50-autosetup.sh[3787]: Changing smcPPTable.SocketPowerLimitAc0 of type H from 178 to 200 at 0x1e6
+[   18.284150] workstation mi50-autosetup.sh[3787]: Changing smcPPTable.SocketPowerLimitDc of type H from 178 to 200 at 0x1f6
+[   18.284150] workstation mi50-autosetup.sh[3787]: Changing SmallPowerLimit1 of type H from 178 to 200 at 0x016
+[   18.284150] workstation mi50-autosetup.sh[3787]: Changing SmallPowerLimit2 of type H from 178 to 200 at 0x018
+[   18.284150] workstation mi50-autosetup.sh[3787]: Changing BoostPowerLimit of type H from 178 to 200 at 0x01a
+[   18.284150] workstation mi50-autosetup.sh[3787]: Changing smcPPTable.MaxVoltageGfx of type H from 4500 to 4100 at 0x22a
+[   18.284150] workstation mi50-autosetup.sh[3787]: Changing smcPPTable.FreqTableUclk.2 of type H from 1000 to 1140 at 0x39e
+[   18.284150] workstation mi50-autosetup.sh[3787]: Changing smcPPTable.FreqTableUclk.3 of type H from 1000 to 1140 at 0x3a0
+[   18.284150] workstation mi50-autosetup.sh[3787]: Committing changes to '/sys/class/drm/card3/device/pp_table'.
+[   19.746341] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] card3 (<pci-48>): pp_table updated & verified (cap=200W vmax=4100 uclk2=1140MHz uclk0=350MHz tvr=115C).
+[   19.755559] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] card3 (<pci-48>): power1_cap=200W, dpm=high
+[   19.783970] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] card1 (<pci-45>, hynix): applying amdmemtweak --gpu 0 --RC 38 --RP 13 --FAW 12 --RAS 25 --REF 7500 --RTP 6 --RRDS 3 --RCDRD 13
+[   19.807022] workstation mi50-autosetup.sh[3831]: Successfully applied new RC, RP, FAW, RAS, REF, RTP, RRD, RCDRD settings to GPU 0.
+[   19.807539] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] card3 (<pci-48>, hynix): applying amdmemtweak --gpu 1 --RC 38 --RP 13 --FAW 12 --RAS 25 --REF 7500 --RTP 6 --RRDS 3 --RCDRD 13
+[   19.828990] workstation mi50-autosetup.sh[3832]: Successfully applied new RC, RP, FAW, RAS, REF, RTP, RRD, RCDRD settings to GPU 1.
+[   19.835810] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] card1 (<pci-45>): RAS feature mask: 0xe7f7f | UMC ue: 0 ce: 0 de: 0
+[   19.845641] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] card3 (<pci-48>): RAS feature mask: 0xe7f7f | UMC ue: 0 ce: 0 de: 0
+[   19.885133] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] Wrote /run/mi50/topology.env (N=2, usable=62.5 GiB, kfd_p2p_links=2)
+[   19.885282] workstation mi50-autosetup.sh[1416]: [mi50-autosetup] Phase 1 autosetup complete for N=2 MI50(s).
+[   19.887678] workstation systemd[1]: Finished mi50-autosetup.service - Dynamic 2-to-3 AMD MI50 (gfx906) VBIOS Parity, ACS, UPP 150W/1140MHz, HBM2 Timings & Topology Emitter.
+[   10.990294] workstation systemd[1]: Starting mi50-autosetup.service - Dynamic 2-to-3 AMD MI50 (gfx906) VBIOS Parity, ACS, UPP 150W/1140MHz, HBM2 Timings & Topology Emitter...
+[   10.663683] workstation systemd[1]: Starting mi50-autosetup.service - Dynamic 2-to-3 AMD MI50 (gfx906) VBIOS Parity, ACS, UPP 150W/1140MHz, HBM2 Timings & Topology Emitter...
+[   14.918732] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] Detected MI50 count N=2
+[   14.918732] workstation mi50-autosetup.sh[1531]: [mi50-autosetup]   GPU[0]: card=card1 bdf=<pci-45> vbios=113-D1640200-043 vendor=hynix host_link=x8
+[   14.919179] workstation mi50-autosetup.sh[1531]: [mi50-autosetup]   GPU[1]: card=card3 bdf=<pci-48> vbios=113-D1640200-043 vendor=hynix host_link=x16
+[   14.919179] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] VBIOS parity verified: all 2 cards run 113-D1640200-043
+[   14.982421] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] Clearing PCIe ACSCtl on bridge <pci-44> (was 001d)
+[   14.984483] workstation mi50-autosetup.sh[3666]: <pci-44> (ecap 000d @2a0) @2a6 0000
+[   14.992984] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] Clearing PCIe ACSCtl on bridge <pci-47> (was 001d)
+[   14.995111] workstation mi50-autosetup.sh[3673]: <pci-47> (ecap 000d @2a0) @2a6 0000
+[   16.282986] workstation mi50-autosetup.sh[3807]: Changing smcPPTable.SocketPowerLimitAc0 of type H from 178 to 200 at 0x1e6
+[   16.282986] workstation mi50-autosetup.sh[3807]: Changing smcPPTable.SocketPowerLimitDc of type H from 178 to 200 at 0x1f6
+[   16.282986] workstation mi50-autosetup.sh[3807]: Changing SmallPowerLimit1 of type H from 178 to 200 at 0x016
+[   16.282986] workstation mi50-autosetup.sh[3807]: Changing SmallPowerLimit2 of type H from 178 to 200 at 0x018
+[   16.282986] workstation mi50-autosetup.sh[3807]: Changing BoostPowerLimit of type H from 178 to 200 at 0x01a
+[   16.282986] workstation mi50-autosetup.sh[3807]: Changing smcPPTable.MaxVoltageGfx of type H from 4500 to 4100 at 0x22a
+[   16.282986] workstation mi50-autosetup.sh[3807]: Changing smcPPTable.FreqTableUclk.2 of type H from 1000 to 1080 at 0x39e
+[   16.282986] workstation mi50-autosetup.sh[3807]: Changing smcPPTable.FreqTableUclk.3 of type H from 1000 to 1080 at 0x3a0
+[   16.282986] workstation mi50-autosetup.sh[3807]: Committing changes to '/sys/class/drm/card1/device/pp_table'.
+[   17.785978] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] card1 (<pci-45>): pp_table updated & verified (cap=200W vmax=4100 uclk2=1080MHz uclk0=350MHz tvr=115C).
+[   17.793391] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] card1 (<pci-45>): power1_cap=200W, dpm=high
+[   18.748807] workstation mi50-autosetup.sh[3904]: Changing smcPPTable.SocketPowerLimitAc0 of type H from 178 to 200 at 0x1e6
+[   18.748807] workstation mi50-autosetup.sh[3904]: Changing smcPPTable.SocketPowerLimitDc of type H from 178 to 200 at 0x1f6
+[   18.748807] workstation mi50-autosetup.sh[3904]: Changing SmallPowerLimit1 of type H from 178 to 200 at 0x016
+[   18.748807] workstation mi50-autosetup.sh[3904]: Changing SmallPowerLimit2 of type H from 178 to 200 at 0x018
+[   18.748807] workstation mi50-autosetup.sh[3904]: Changing BoostPowerLimit of type H from 178 to 200 at 0x01a
+[   18.748807] workstation mi50-autosetup.sh[3904]: Changing smcPPTable.MaxVoltageGfx of type H from 4500 to 4100 at 0x22a
+[   18.748807] workstation mi50-autosetup.sh[3904]: Changing smcPPTable.FreqTableUclk.2 of type H from 1000 to 1140 at 0x39e
+[   18.748807] workstation mi50-autosetup.sh[3904]: Changing smcPPTable.FreqTableUclk.3 of type H from 1000 to 1140 at 0x3a0
+[   18.748807] workstation mi50-autosetup.sh[3904]: Committing changes to '/sys/class/drm/card3/device/pp_table'.
+[   20.204195] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] card3 (<pci-48>): pp_table updated & verified (cap=200W vmax=4100 uclk2=1140MHz uclk0=350MHz tvr=115C).
+[   20.212754] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] card3 (<pci-48>): power1_cap=200W, dpm=high
+[   20.241225] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] card1 (<pci-45>, hynix): applying amdmemtweak --gpu 0 --RC 38 --RP 13 --FAW 12 --RAS 25 --REF 15000 --RFC 280 --RTP 6 --RRDS 3 --RCDRD 13
+[   20.263570] workstation mi50-autosetup.sh[3948]: Successfully applied new RC, RP, FAW, RAS, REF, RFC, RTP, RRD, RCDRD settings to GPU 0.
+[   20.264247] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] card3 (<pci-48>, hynix): applying amdmemtweak --gpu 1 --RC 38 --RP 13 --FAW 12 --RAS 25 --REF 15000 --RFC 280 --RTP 6 --RRDS 3 --RCDRD 13
+[   20.285774] workstation mi50-autosetup.sh[3949]: Successfully applied new RC, RP, FAW, RAS, REF, RFC, RTP, RRD, RCDRD settings to GPU 1.
+[   20.294081] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] card1 (<pci-45>): RAS feature mask: 0xe7f7f | UMC ue: 0 ce: 0 de: 0
+[   20.303258] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] card3 (<pci-48>): RAS feature mask: 0xe7f7f | UMC ue: 0 ce: 0 de: 0
+[   20.343269] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] Wrote /run/mi50/topology.env (N=2, usable=62.5 GiB, kfd_p2p_links=2)
+[   20.343372] workstation mi50-autosetup.sh[1531]: [mi50-autosetup] Phase 1 autosetup complete for N=2 MI50(s).
+[   20.344766] workstation systemd[1]: Finished mi50-autosetup.service - Dynamic 2-to-3 AMD MI50 (gfx906) VBIOS Parity, ACS, UPP 150W/1140MHz, HBM2 Timings & Topology Emitter.

@@ -1,0 +1,3 @@
+set -eu
+gpuq verify
+exec ./wbench ../wavesplit/group_3072x512.bin

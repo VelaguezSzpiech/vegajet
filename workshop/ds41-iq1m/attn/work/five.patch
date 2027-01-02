@@ -1,0 +1,86 @@
+diff --git a/ops/kernels/vj_ds41_iq1m_dense_f32.hip b/ops/kernels/vj_ds41_iq1m_dense_f32.hip
+index aaf2dbd..06c739d 100644
+--- a/ops/kernels/vj_ds41_iq1m_dense_f32.hip
++++ b/ops/kernels/vj_ds41_iq1m_dense_f32.hip
+@@ -192,7 +192,7 @@ __device__ __forceinline__ Q5Header load_header(GBytePtr p) {
+     return h;
+ }
+ 
+-template<bool Relay = false, bool Full = false>
++template<bool Relay = false, bool Full = false, bool Five = false>
+ __device__ __forceinline__ float nibble_row(GBytePtr wp_base, uint32_t off,
+         const float __attribute__((address_space(1)))* xp, uint32_t nblk, uint32_t t) {
+     constexpr unsigned stride = Full ? 2 : 1;
+@@ -209,6 +209,12 @@ __device__ __forceinline__ float nibble_row(GBytePtr wp_base, uint32_t off,
+     Tuple next;
+     const auto step = [&](uint32_t b, bool more) {
+         auto [h,h0,h1,q0,q1] = next;
++        if constexpr (Five) {
++            const auto high = wp_base + (off + 16 + l*8);
++            const auto low = wp_base + (off + 48 + t*8);
++            h0=ld_u32(high); h1=ld_u32(high+4);
++            q0=ld_u32(low); q1=ld_u32(low+4);
++        }
+         const X8 x0 = load_x(xp, b, ib*4 + l);
+         __builtin_amdgcn_sched_barrier(0);
+         h = pack_pair(h, ib);
+@@ -220,15 +226,26 @@ __device__ __forceinline__ float nibble_row(GBytePtr wp_base, uint32_t off,
+         // Reuse the dead X0 registers. X1 precedes the next tuple in
+         // the VM queue, so the odd dot need not wait for that tuple.
+         off += Full ? 352 : 176;
+-        if (more) next = fetch(off);
++        if (more) {
++            if constexpr (Five) next.header=load_header(wp_base+off);
++            else next=fetch(off);
++        }
+         __builtin_amdgcn_sched_barrier(0);
+         odd = nibble_dot<1,Full>(h, ib, x1, q0, q1, h0, h1, odd);
+     };
+-    #pragma nounroll
+-    for (uint32_t b=0; b<nblk; b+=stride*(Relay ? 2 : 1)) {
+-        next=fetch(off);
+-        step(b,Relay);
+-        if constexpr (Relay) step(b+stride,false);
++    if constexpr (Five) {
++        static_assert(!Full && !Relay);
++        next={load_header(wp_base+off),0,0,0,0};
++        #pragma nounroll
++        for (unsigned b=0;b<4;b++) step(b,true);
++        step(4,false);
++    } else {
++        #pragma nounroll
++        for (uint32_t b=0; b<nblk; b+=stride*(Relay ? 2 : 1)) {
++            next=fetch(off);
++            step(b,Relay);
++            if constexpr (Relay) step(b+stride,false);
++        }
+     }
+     even += q5_peer<8>(even); odd += q5_peer<8>(odd);
+     even += q5_peer<4>(even); odd += q5_peer<4>(odd);
+@@ -279,12 +296,23 @@ void vj_ds41_iq1m_dense_q5k_f32(DenseF32Args a) {
+     // adds a second pair, so the selected widths have four-block tiles.
+     const unsigned pair_off=(lane&32 ? row_bytes : 0)+(lane&16 ? 176 : 0);
+     const float acc = paired ? nibble_row<true,true>(wp_base,pair_off,xp+(lane&16 ? 256 : 0),nblk,t)
+-                             : nibble_row(wp_base,off,xp,nblk,t);
+-    if (!(lane & (paired ? 31u : 15u))) {
++                    : a.cols==1280 ? nibble_row<false,false,true>(wp_base,off,xp,5,t)
++                                   : nibble_row(wp_base,off,xp,nblk,t);
++#ifdef VJ_DENSE_HOST_CHECK
++    const unsigned owner=lane;
++#else
++    // Reconstruct the physical lane rather than holding both row and
++    // lane through the dot. Count a full mask, not the tail EXEC mask.
++    unsigned owner;
++    asm volatile("v_mbcnt_lo_u32_b32 %0, -1, 0\n\t"
++                 "v_mbcnt_hi_u32_b32 %0, -1, %0" : "=v"(owner));
++#endif
++    if (!(owner & (paired ? 31u : 15u))) {
+         auto* __restrict__ out = as_global<float>(a.y_out) +
+                                  static_cast<uint64_t>(tok) * a.y_stride +
+                                  static_cast<uint64_t>(grp) * a.rows;
+-        out[row] = a.add_to_out ? (out[row] + acc) : acc;
++        const unsigned dst=row_w0+(owner>>(paired ? 5 : 4));
++        out[dst] = a.add_to_out ? (out[dst] + acc) : acc;
+     }
+ }
+ 

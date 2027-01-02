@@ -478,16 +478,15 @@ __device__ __forceinline__ void lin_gdn_split_impl(const LinAttnStepKA& a) {
         ahead_a = alpha_base[uint64_t(m) * a.v_heads + hv];
         ahead_b = beta_base[uint64_t(m) * a.v_heads + hv];
     };
-    // A wave covers the whole sequence (at most 32 rows). Compute the
-    // independent nonlinear gates once, not on the recurrent critical path.
+    // Stage gates in wave-sized pages. Only gates are refreshed; the
+    // recurrent state stays in registers across the page boundary.
     float lane_beta = 0.f, lane_decay = 0.f;
 #ifdef Q4_EMU
     __shared__ float beta_lanes[64*Waves], decay_lanes[64*Waves];
 #endif
-    if constexpr (LaneGates) {
-        static_assert(kMaxBatch <= 64);
-        if (tid < n_tok) {
-            const uint32_t i = (row_beg + tid) * a.v_heads + hv;
+    auto stage_gates = [&](uint32_t page) {
+        if (page + tid < n_tok) {
+            const uint32_t i = (row_beg + page + tid) * a.v_heads + hv;
             lane_beta = sigmoid_dev(beta_base[i]);
             lane_decay = expf(ssm_a_v * softplus_dev(alpha_base[i] + dt_b));
         }
@@ -496,7 +495,8 @@ __device__ __forceinline__ void lin_gdn_split_impl(const LinAttnStepKA& a) {
         decay_lanes[threadIdx.x] = lane_decay;
         __syncthreads();
 #endif
-    }
+    };
+    if constexpr (LaneGates) stage_gates(0);
     if (EarlyGates && n_tok) fetch_gates(row_beg);
     if (!LaneGates && !EarlyGates && !VerifyMode && n_tok) fetch_k(row_beg * a.qkv_stride * 4u);
 #pragma unroll 1
@@ -515,11 +515,17 @@ __device__ __forceinline__ void lin_gdn_split_impl(const LinAttnStepKA& a) {
         float beta, decay;
         if constexpr (LaneGates) {
 #ifdef Q4_EMU
-            beta = beta_lanes[(threadIdx.x & ~63u)+t];
-            decay = decay_lanes[(threadIdx.x & ~63u)+t];
+            if constexpr (!VerifyMode) if (t == 64u) __syncthreads();
+#endif
+            static_assert(kMaxPrefill <= 128u && kQ4MaxCheck <= 64u);
+            if constexpr (!VerifyMode) if (t == 64u) stage_gates(64u);
+            const uint32_t lane = t & 63u;
+#ifdef Q4_EMU
+            beta = beta_lanes[(threadIdx.x & ~63u)+lane];
+            decay = decay_lanes[(threadIdx.x & ~63u)+lane];
 #else
-            beta = __builtin_bit_cast(float, __builtin_amdgcn_readlane(__builtin_bit_cast(int, lane_beta), t));
-            decay = __builtin_bit_cast(float, __builtin_amdgcn_readlane(__builtin_bit_cast(int, lane_decay), t));
+            beta = __builtin_bit_cast(float, __builtin_amdgcn_readlane(__builtin_bit_cast(int, lane_beta), lane));
+            decay = __builtin_bit_cast(float, __builtin_amdgcn_readlane(__builtin_bit_cast(int, lane_decay), lane));
 #endif
         } else {
             beta = sigmoid_dev(b_in);

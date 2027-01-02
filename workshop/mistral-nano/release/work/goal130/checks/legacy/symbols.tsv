@@ -1,0 +1,31 @@
+gemm_q8	vj_m5n_gemm_q8_32x32	2844	3280	0	s.packed32[0] = K("pr32", "vj_m5n_gemm_q8_32x32");
+gemm_q8	vj_m5n_gemm_q8_32x32_crelu2_q8	5436	5856	0	s.packed32[1] = K("pr32", "vj_m5n_gemm_q8_32x32_crelu2_q8");
+gemm_q8	vj_m5n_gemm_q8_32x32_crelu2_q8_l2	5436	5856	0	k.gemm32_crelu2_q8_l2 = K("vj_m5n_gemm_q8", "vj_m5n_gemm_q8_32x32_crelu2_q8_l2");
+gemm_q8	vj_m5n_gemm_q8_32x32_l2	2844	3280	0	k.gemm32_l2 = K("vj_m5n_gemm_q8", "vj_m5n_gemm_q8_32x32_l2");
+gemm_q8	vj_m5n_gemm_q8_32x32_sk	3020	3492	0	s.packed32[3] = K("pr32", "vj_m5n_gemm_q8_32x32_sk");
+gemm_q8	vj_m5n_gemm_q8_32x32_sk_l2	3020	3492	0	k.gemm32_sk_l2 = K("vj_m5n_gemm_q8", "vj_m5n_gemm_q8_32x32_sk_l2");
+gemm_q8	vj_m5n_gemm_q8_32x32_splitq8	3300	3724	0	s.packed32[2] = K("pr32", "vj_m5n_gemm_q8_32x32_splitq8");
+gemm_q8	vj_m5n_gemm_q8_32x32_splitq8_l2	3300	3724	0	k.gemm32_splitq8_l2 = K("vj_m5n_gemm_q8", "vj_m5n_gemm_q8_32x32_splitq8_l2");
+gemm_q8_wide	vj_m5n_gemm_q8_wide	3376	3708	0	s.packedwide[0] = K("prwide", "vj_m5n_gemm_q8_wide");
+gemm_q8_wide	vj_m5n_gemm_q8_wide_sk	3560	3916	0	s.packedwide[1] = K("prwide", "vj_m5n_gemm_q8_wide_sk");
+lanes	vj_m5n_stage1_lanes	19592	19512	0	k.stage1_lanes = K("vj_m5n_lanes", "vj_m5n_stage1_lanes");
+lanes2	vj_m5n_stage2_lanes_m4	11776	11776	0	k.stage2_lanes[0] = K("vj_m5n_lanes2", "vj_m5n_stage2_lanes_m4");
+lanes2	vj_m5n_stage2_lanes_m8	12296	12296	0	k.stage2_lanes[1] = K("vj_m5n_lanes2", "vj_m5n_stage2_lanes_m8");
+moe_prefill	vj_m5n_moe_down_b0	2316	2276	0	unresolved
+moe_prefill	vj_m5n_moe_down_b1	3240	3204	0	unresolved
+moe_prefill	vj_m5n_moe_down_b2	4404	4396	0	k.moe_down_b2 = K(kCompact ? "vj_m5n_xpdn" : "vj_m5n_moe_prefill", "vj_m5n_moe_down_b2");
+moe_prefill	vj_m5n_moe_down_p01	5600	5520	0	k.moe_down_p01 = K(kCompact ? "vj_m5n_xpdn" : "vj_m5n_moe_prefill", "vj_m5n_moe_down_p01");
+moe_prefill	vj_m5n_moe_up_b0	3608	3628	0	unresolved
+moe_prefill	vj_m5n_moe_up_b1	4664	4684	0	unresolved
+moe_prefill	vj_m5n_moe_up_b2	3316	3332	0	k.moe_up_b2 = K(kCompact ? "vj_m5n_xpup" : "vj_m5n_moe_prefill", "vj_m5n_moe_up_b2");
+moe_prefill	vj_m5n_moe_up_p01_push	9096	9136	0	k.moe_up_p01_push = K(kCompact ? "vj_m5n_xpup" : "vj_m5n_moe_prefill", "vj_m5n_moe_up_p01_push");
+multi	vj_m5n_stage1_m	14068	13988	0	k.stage1_m = K("vj_m5n_multi", "vj_m5n_stage1_m");
+multi2	vj_m5n_stage2_m	17704	17704	0	k.stage2_m = K("vj_m5n_multi2", "vj_m5n_stage2_m");
+overlap_m	vj_m5n_stage2_fast_m2	11548	11548	0	k.stage2_fast[0] = K("vj_m5n_overlap_m", "vj_m5n_stage2_fast_m2");
+overlap_m	vj_m5n_stage2_fast_m4	11784	11784	0	k.stage2_fast[1] = K("vj_m5n_overlap_m", "vj_m5n_stage2_fast_m4");
+split8	vj_m5n_stage1_lanes_split	16524	16444	0	k.stage1_split = K("vj_m5n_split8", "vj_m5n_stage1_lanes_split");
+stage1	vj_m5n_stage1	12692	12692	0	k.stage1 = K("vj_m5n_stage1", "vj_m5n_stage1");
+stage1_m	vj_m5n_stage1_fast_m	16872	16792	0	k.stage1_fast = K("vj_m5n_stage1_m", "vj_m5n_stage1_fast_m");
+stage1_quick	vj_m5n_stage1_quick	12388	12388	0	if (opt.router_quick1) k.stage1_quick1 = K("vj_m5n_stage1_quick", "vj_m5n_stage1_quick");
+stage2	vj_m5n_stage2	11144	11144	0	k.stage2 = K("vj_m5n_stage2", "vj_m5n_stage2");
+wide	vj_m5n_stage1_lanes_quick	18908	18828	0	if (opt.router_quick) k.stage1_lanes_quick = K("vj_m5n_wide", "vj_m5n_stage1_lanes_quick");

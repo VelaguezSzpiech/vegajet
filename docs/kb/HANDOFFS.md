@@ -1,5 +1,9 @@
 # Agent run handoffs
 
+Before starting, use `python3 tools/kb/search.py TOPIC --include-handoffs` from the checkout being reviewed. It searches both the curated historical KB and this checkout's validated public run records. `--kind handoff` searches only those records; omit both switches for the original curated-only search. Handoffs have no inferred model tag (engine is `repo`). Inspect the linked JSONL or `report` for the full event sequence, including failures; do not copy the rows into `tools/kb/kb.jsonl`. Draft records become visible to other checkouts only after a push and checkout of that branch or after merge.
+
+Use [the CPU-only qualification guide](../OFFLINE_TESTING.md) to choose tests; the [workshop snapshot](../../workshop/README.md) provides historical evidence, not a second API. Cite a public tool, test name or artifact and whether it passed, failed or was blocked. Do not copy raw trace payloads, local locations or prompts from workshop records into a handoff.
+
 The judge's local SQLite history is the source of detailed optimization evidence.
 This is its **public handoff**, not another judge. Use it for model, kernel,
 tooling and test work, including CPU-only and unsuccessful experiments. Each
@@ -53,7 +57,7 @@ Prose-only Markdown/reStructuredText edits do not need a record; agent instructi
 skills and workflow configuration do. Existing published
 records are immutable: use a new ID referencing the old one for corrections.
 Use `python3 tools/vj_handoff.py check origin/main` after committing, before
-opening the PR. Link the record from the PR and scout report. Reports can read
+opening the PR. The standard CPU-only CTest suite includes `test_vj_handoff`; `ctest --test-dir build/cpu-release -R ^test_vj_handoff$ --output-on-failure` exercises the CLI and KB integration without compiling GPU code. Link the record from the PR and scout report. Reports can read
 the JSONL directly or use `report`; include failed/blocked results and note any
 open runs. Check open draft branches as well as main so unmerged experiments are visible.
 CI checks the submitted record, not whether an external agent logged

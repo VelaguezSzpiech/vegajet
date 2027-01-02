@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Classify MI50 rig health for the self-healing VegaJet campaign. Read-only.
+
+Exit 0 = clean (GPU work allowed), 1 = software faults seen recently but hardware OK (GPU work allowed,
+treat as failed attempt of the faulting candidate), 2 = hardware hazard (pause GPU submissions only).
+Prints one JSON object. Usage: vj-gpu-health [--since-min N] [--cool]  (--cool: require TMem < 65 C).
+"""
+import glob, json, os, re, subprocess, sys, time
+
+GUARD_RUN = "$HOME/local-ai/run"
+TOPO = "/run/mi50/topology.env"
+TMEM_STOP, TMEM_COOL = 75.0, 65.0
+
+
+def topo():
+    env = {}
+    try:
+        for line in open(TOPO):
+            k, _, v = line.strip().partition("=")
+            if k and not k.startswith("#"):
+                env[k] = v.strip('"')
+    except OSError:
+        pass
+    return env
+
+
+def card_state(card):
+    dev = f"/sys/class/drm/{card}/device"
+    out = {"card": card, "present": os.path.isdir(dev)}
+    if not out["present"]:
+        return out
+    try:
+        out["bdf"] = os.path.basename(os.path.realpath(dev))
+    except OSError:
+        pass
+    for hw in glob.glob(f"{dev}/hwmon/hwmon*"):
+        for lab in glob.glob(f"{hw}/temp*_label"):
+            try:
+                name = open(lab).read().strip()
+                out[f"t_{name}"] = int(open(lab.replace("_label", "_input")).read()) / 1000
+            except (OSError, ValueError):
+                pass
+    ue = de = 0
+    for f in glob.glob(f"{dev}/ras/*_err_count"):
+        try:
+            for line in open(f):
+                k, _, v = line.partition(":")
+                if k.strip() == "ue":
+                    ue += int(v)
+                elif k.strip() == "de":
+                    de += int(v)
+        except (OSError, ValueError):
+            pass
+    out["ue"], out["de"] = ue, de
+    return out
+
+
+def kernel_faults(since_min):
+    try:
+        txt = subprocess.run(["journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"-{since_min}min"],
+                             capture_output=True, text=True, timeout=30).stdout
+    except Exception:
+        return []
+    hits = []
+    for line in txt.splitlines():
+        if re.search(r"amdgpu.*(page fault|GPU reset|ring .* timeout|hang|HW Exception)", line, re.I):
+            hits.append(line[:240])
+    return hits[-20:]
+
+
+def main():
+    since = 60
+    if "--since-min" in sys.argv:
+        since = int(sys.argv[sys.argv.index("--since-min") + 1])
+    env = topo()
+    cards = [c for c in env.get("MI50_CARDS", "").split(",") if c]
+    expected = int(env.get("MI50_COUNT") or len(cards) or 3)
+    states = [card_state(c) for c in cards]
+    hazards = []
+    present = sum(1 for s in states if s.get("present"))
+    if present < expected:
+        hazards.append(f"lost card: {present}/{expected} present")
+    tmem = [s.get("t_mem") for s in states if s.get("t_mem") is not None]
+    if len(tmem) < present:
+        hazards.append("missing HBM temperature telemetry")
+    tmax = max(tmem) if tmem else None
+    limit = TMEM_COOL if "--cool" in sys.argv else TMEM_STOP
+    if tmax is not None and tmax >= limit:
+        hazards.append(f"TMem {tmax:.0f}C >= {limit:.0f}C")
+    if any(s.get("ue") or s.get("de") for s in states):
+        hazards.append("RAS UE/DE nonzero")
+    tripped = os.path.join(GUARD_RUN, "TRIPPED")
+    if os.path.exists(tripped):
+        try:
+            hazards.append("guard latch TRIPPED: " + open(tripped).read().strip()[:200])
+        except OSError:
+            hazards.append("guard latch TRIPPED")
+    try:
+        age = time.time() - os.path.getmtime(os.path.join(GUARD_RUN, "heartbeat"))
+        if age > 30 and not os.path.exists(tripped):
+            hazards.append(f"guard heartbeat stale ({age:.0f}s)")
+    except OSError:
+        hazards.append("guard heartbeat missing")
+    faults = kernel_faults(since)
+    level = "hazard" if hazards else ("software_fault" if faults else "clean")
+    print(json.dumps({"level": level, "hazards": hazards, "recent_kernel_faults": len(faults),
+                      "faults": faults[-6:], "tmem_max": tmax, "cards": states}, indent=1))
+    sys.exit({"clean": 0, "software_fault": 1, "hazard": 2}[level])
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,15 @@
+#!/bin/bash
+# gpurun.sh <tag> <timeout_s> <cmd...> : GPU lock + timeout + pre/post RAS(6 blocks) + dmesg + TMem/power
+SP=/tmp/claude-1000/-home-user-Desktop/<uuid>/scratchpad
+tag=$1; to=$2; shift 2
+out=$SP/run-$tag; mkdir -p $out
+ras() { for c in 1 3; do for b in umc gfx hdp mmhub pcie_bif sdma; do printf "card%s %s %s\n" $c $b "$(tr '\n' ' ' < /sys/class/drm/card$c/device/ras/${b}_err_count 2>/dev/null)"; done; done; }
+tele() { for d in <pci-45> <pci-48>; do h=$(ls -d /sys/bus/pci/devices/$d/hwmon/hwmon*); printf "%s P=%sW Tedge=%s Tjn=%s Tmem=%s | " $d $(( $(cat $h/power1_input) / 1000000 )) $(( $(cat $h/temp1_input)/1000 )) $(( $(cat $h/temp2_input)/1000 )) $(( $(cat $h/temp3_input)/1000 )); done; echo; }
+ras > $out/ras.pre; sudo -n dmesg | wc -l > $out/dmesg.pre; echo "PRE  $(tele)"
+( while :; do tele; sleep 2; done ) > $out/tele.log & sp=$!
+flock -w 60 $HOME/local-ai/run/gpu.lock timeout $to "$@" > $out/out.log 2>&1; rc=$?
+kill $sp 2>/dev/null
+ras > $out/ras.post; echo "POST $(tele)  rc=$rc"
+echo "maxTmem=$(grep -o 'Tmem=[0-9]*' $out/tele.log | cut -d= -f2 | sort -n | tail -1) maxP=$(grep -o 'P=[0-9]*' $out/tele.log | cut -d= -f2 | sort -n | tail -1)"
+echo "RAS diff:"; diff $out/ras.pre $out/ras.post && echo "  none"
+n=$(cat $out/dmesg.pre); sudo -n dmesg | tail -n +$((n+1)) > $out/dmesg.new; echo "dmesg new lines: $(wc -l < $out/dmesg.new); faults: $(grep -ciE 'fault|amdgpu.*(error|timeout|reset)|kfd.*(error|evict)|BUG|Oops' $out/dmesg.new)"
