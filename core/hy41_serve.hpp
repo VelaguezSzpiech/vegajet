@@ -10,11 +10,14 @@
 #include "tools/m5n/m5n_heat.hpp"
 #include "core/hy41_layout.hpp"
 #include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -59,18 +62,42 @@ public:
     static bool heat(int& m, int& j) {
         const char* f = std::getenv("HY41_HEAT");
         if (!f) return false;
-        FILE* q = std::fopen(f, "r");
-        if (!q) return false;
+        // A broken publisher (including a FIFO) must never block the guard.
+        const int fd = ::open(f, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) return false;
         struct stat st {};
         struct timespec now {};
-        bool ok = ::fstat(::fileno(q), &st) == 0 && ::clock_gettime(CLOCK_REALTIME, &now) == 0;
-        if (ok) {
+        char buf[64];
+        ssize_t size = -1;
+        if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+            st.st_size < static_cast<off_t>(sizeof buf) && ::clock_gettime(CLOCK_REALTIME, &now) == 0) {
             const double age = double(now.tv_sec - st.st_mtim.tv_sec) +
                                double(now.tv_nsec - st.st_mtim.tv_nsec) / 1e9;
-            ok = age >= 0.0 && age <= 2.0 && std::fscanf(q, "%d %d", &m, &j) == 2;
+            if (age >= 0.0 && age <= 2.0) size = ::read(fd, buf, sizeof buf);
         }
-        std::fclose(q);
-        return ok;
+        ::close(fd);
+        if (size <= 0 || size != st.st_size) return false;
+
+        const char* at = buf;
+        const char* const end = buf + size;
+        auto space = [&] { while (at != end && std::isspace(static_cast<unsigned char>(*at))) ++at; };
+        auto number = [&](int& v) {
+            if (at == end || *at < '0' || *at > '9') return false;
+            const auto [next, ec] = std::from_chars(at, end, v);
+            if (ec != std::errc{} || next - at > 3 || v <= 0) return false;
+            at = next;
+            return true;
+        };
+        int mem, junction;
+        space();
+        if (!number(mem) || at == end || !std::isspace(static_cast<unsigned char>(*at))) return false;
+        space();
+        if (!number(junction)) return false;
+        space();
+        if (at != end) return false;
+        m = mem;
+        j = junction;
+        return true;
     }
     // guarded.py stops the installed service at 90 C junction and 72 C HBM.
     static bool hot(bool pausing) {
@@ -81,7 +108,7 @@ public:
                        : m >= lim.hbm || j >= lim.junction;
     }
     // Switch of the weight order: memory at full speed. Starts at 62 C at most, later pieces wait above 66 C; from 58 C on a break of 20 ms a degree between the pieces.
-    static bool warm(bool first) { int m, j; return heat(m, j) && m > (first ? 62 : 66); }
+    static bool warm(bool first) { int m, j; return heat(m, j) ? m > (first ? 62 : 66) : std::getenv("HY41_HEAT") != nullptr; }
     static int switch_ms() { int m, j; return heat(m, j) ? 20 * std::max(0, m - 58) : 0; }
     // Reading: break a batch in ms, handed out between its parts. A regulator on the PEAK of the last five looks (one every 0.2 s): a single look often falls into a break and
     // shows 12 C less. Above 75 C (memory 68) the break grows by 4 ms a degree and look, below it shrinks by 1; a fresh reading over 76 adds 40 ms a degree at once.
@@ -97,9 +124,9 @@ public:
         }
     };
     static double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-    static double brake_ms() { static Brake b; int m, j; return heat(m, j) ? b.step(now_s(), m, j) : 0.; }
+    static double brake_ms() { static Brake b; int m, j; return heat(m, j) ? b.step(now_s(), m, j) : (std::getenv("HY41_HEAT") ? b.most : 0.); }
     // Writing: the same regulator, a break after every round (7 to 15 ms of work). The rule without memory let the chip go from 75 to 81 C within 0.2 s on hot cards (2026-12-27).
-    static int ease_us() { static Brake b{.up = .2, .down = .1, .most = 15, .kick = 2, .chip = 76, .memory = 69, .rest = 20}; int m, j; return heat(m, j) ? int(1e3 * b.step(now_s(), m, j)) : 0; }
+    static int ease_us() { static Brake b{.up = .2, .down = .1, .most = 15, .kick = 2, .chip = 76, .memory = 69, .rest = 20}; int m, j; return heat(m, j) ? int(1e3 * b.step(now_s(), m, j)) : (std::getenv("HY41_HEAT") ? int(1e3 * b.most) : 0); }
 private:
     int in_ = -1, out_ = -1; std::string in_buf_, now_; bool gone_ = false, cancelled_ = false;
     static std::string word(const std::string& l, int k) { size_t a = 0; while (k--) { a = l.find(' ', a); if (a == std::string::npos) return "?"; ++a; } return l.substr(a, l.find(' ', a) - a); }

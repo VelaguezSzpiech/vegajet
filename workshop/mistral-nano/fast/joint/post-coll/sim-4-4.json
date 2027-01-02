@@ -1,0 +1,24 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "./probe",
+  "4",
+  "4"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "collapse [1]@48": {
+   "runs": 1,
+   "us": 3.03
+  },
+  "collapse [2]@48": {
+   "runs": 1,
+   "us": 2.518
+  }
+ }
+}

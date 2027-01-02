@@ -1,0 +1,9 @@
+set -eu
+cd "$B/joint"
+for n in csafe cpipe open4;do
+ printf '%s: ' "$n"
+ if [[ $n == open4 ]];then t=probe;else t=forecast;fi
+ grep -c 'PASS\|CPU/stock/open\|FORECAST' "$n/$t.log" || true
+ tail -2 "$n/$t.log"|cut -c1-143
+ ls "$n"/*screen.sha256 2>/dev/null || true
+done

@@ -1,0 +1,19 @@
+#!/bin/bash
+# mi50-power-policy <watts> [--psu <psu_watts>] — change the MI50 power policy everywhere in one step:
+# rewrites /etc/workstation/gpu-power.conf (cap + ceiling + PSU), applies the cap live to every MI50, prints the
+# readback. Ceilings: <= 175 W per card on a 1000 W PSU, <= 200 W per card on >= 1200 W. Never above 200 W.
+# After a change, also update the docs (agents: see the "MI50 power policy" note in ~/local-ai/GOLDEN.md).
+set -euo pipefail
+C=/etc/workstation/gpu-power.conf
+[[ $EUID -eq 0 ]] || { echo "run with sudo"; exit 2; }
+W=${1:?usage: mi50-power-policy <watts> [--psu <watts>]}; shift
+. "$C"; PSU=$PSU_W
+while [[ $# -gt 0 ]]; do case $1 in --psu) PSU=$2; shift 2;; *) echo "unknown arg $1"; exit 2;; esac; done
+[[ $W =~ ^[0-9]+$ && $PSU =~ ^[0-9]+$ ]] || { echo "numbers only"; exit 2; }
+LIMIT=175; (( PSU >= 1200 )) && LIMIT=200
+(( W >= 100 && W <= LIMIT )) || { echo "REFUSED: ${W} W outside 100..${LIMIT} W for a ${PSU} W PSU"; exit 1; }
+cp -p "$C" "$C.bak-$(date +%Y%m%dT%H%M%S)"
+sed -i -e "s/^MI50_POWER_CAP_W=.*/MI50_POWER_CAP_W=$W/" -e "s/^MI50_POWER_CAP_MAX_W=.*/MI50_POWER_CAP_MAX_W=$W/" \
+       -e "s/^PSU_W=.*/PSU_W=$PSU/" "$C"
+echo "policy: ${W} W per MI50 (PSU ${PSU} W) written to $C"
+/usr/local/sbin/mi50-power-cap "$W"

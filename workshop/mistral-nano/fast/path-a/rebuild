@@ -1,0 +1,19 @@
+set -eu
+cd "$P";export VJ_ALLOW_GPU=0 TMPDIR="$B/path-a/tmp"; w=$B/path-a
+for k in "$@"; do
+ case "$k" in
+ bench) opts=(-DM5N_INT8_ROWS=1 -DM5N_FAST_BENCH -DM5N_TAGS -DM5N_TURBO_MAX=100); base=$B/bench-path-c;dest=$B/bench-path-a;;
+ q8) opts=();base=$B/path-b/q8;dest=$w/q8;;
+ turbo) opts=(-DM5N_INT8_ROWS=1);base=$B/path-b/turbo;dest=$w/turbo;;
+ turbo-max) opts=(-DM5N_INT8_ROWS=1 -DM5N_TURBO_MAX=100);base=$B/path-c/turbo-max-100;dest=$w/turbo-max;;
+ *)exit 2;;
+ esac
+ mkdir -m700 -p "$dest"
+ (cd "$base";sha256sum --quiet -c SHA256SUMS)
+ cp "$base"/*.co "$dest/"
+ cp "$w/bench/neon.hsaco" "$dest/long20_concise.co"
+ nice -n 16 bash "$B/verified-build" "Path A $k host" bash "$B/host" "$dest" -DM5N_CONCISE "${opts[@]}" >"$w/build-$k.log" 2>&1 || { tail -14 "$w/build-$k.log";exit 1; }
+ (cd "$dest";sha256sum vj_m5n_engine long20_*.co >SHA256SUMS;sha256sum -c --quiet SHA256SUMS)
+ python3 -B tests/m5n_fast_emu/poll_check.py "$dest/"*.co >"$w/poll-$k.log";tail -1 "$w/poll-$k.log"
+ bash "$B/protect" "Path A $k modules"
+done

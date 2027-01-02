@@ -1,0 +1,85 @@
+long20_vj_m5n_up8 MATCH
+long20_vj_m5n_up4 MATCH
+long20_vj_m5n_down8 MATCH
+long20_vj_m5n_down4 MATCH
+long20_rf8 MATCH
+long20_rf4 MATCH
+long20_head8 MATCH
+long20_ring MATCH
+long20_inln MATCH
+long20_short MATCH
+long20_prwide MATCH
+long20_pr32 MATCH
+FAILED b2
+/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip:153:83: error: use of undeclared identifier 'TWODOT'
+  153 |                 int q=dot4(hi.w,a1.w,dot4(hi.z,a1.z,dot4(hi.y,a1.y,dot4(hi.x,a1.x,TWODOT?0:p))));
+      |                                                                                   ^~~~~~
+1 error generated when compiling for gfx906.
+failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -fuse-cuid=none -O3 -std=c++17 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DGENERIC=0 -DROWS=2 -DSPLIT_K=4 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n -x hip /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip -o "/srv/dev-bulk/builds/m5n/release/work/n32bank/long20_b2.hsaco"
+FAILED b3
+/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip:153:83: error: use of undeclared identifier 'TWODOT'
+  153 |                 int q=dot4(hi.w,a1.w,dot4(hi.z,a1.z,dot4(hi.y,a1.y,dot4(hi.x,a1.x,TWODOT?0:p))));
+      |                                                                                   ^~~~~~
+1 error generated when compiling for gfx906.
+failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -fuse-cuid=none -O3 -std=c++17 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DGENERIC=0 -DROWS=2 -DSPLIT_K=8 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n -x hip /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip -o "/srv/dev-bulk/builds/m5n/release/work/n32bank/long20_b3.hsaco"
+FAILED b6
+/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip:153:83: error: use of undeclared identifier 'TWODOT'
+  153 |                 int q=dot4(hi.w,a1.w,dot4(hi.z,a1.z,dot4(hi.y,a1.y,dot4(hi.x,a1.x,TWODOT?0:p))));
+      |                                                                                   ^~~~~~
+1 error generated when compiling for gfx906.
+failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -fuse-cuid=none -O3 -std=c++17 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DGENERIC=0 -DROWS=3 -DSPLIT_K=4 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n -x hip /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip -o "/srv/dev-bulk/builds/m5n/release/work/n32bank/long20_b6.hsaco"
+FAILED b9
+/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip:153:83: error: use of undeclared identifier 'TWODOT'
+  153 |                 int q=dot4(hi.w,a1.w,dot4(hi.z,a1.z,dot4(hi.y,a1.y,dot4(hi.x,a1.x,TWODOT?0:p))));
+      |                                                                                   ^~~~~~
+1 error generated when compiling for gfx906.
+failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -fuse-cuid=none -O3 -std=c++17 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DGENERIC=0 -DROWS=4 -DSPLIT_K=2 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n -x hip /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip -o "/srv/dev-bulk/builds/m5n/release/work/n32bank/long20_b9.hsaco"
+FAILED b7
+/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip:153:83: error: use of undeclared identifier 'TWODOT'
+  153 |                 int q=dot4(hi.w,a1.w,dot4(hi.z,a1.z,dot4(hi.y,a1.y,dot4(hi.x,a1.x,TWODOT?0:p))));
+      |                                                                                   ^~~~~~
+1 error generated when compiling for gfx906.
+failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -fuse-cuid=none -O3 -std=c++17 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DGENERIC=0 -DROWS=3 -DSPLIT_K=8 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n -x hip /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip -o "/srv/dev-bulk/builds/m5n/release/work/n32bank/long20_b7.hsaco"
+FAILED b10
+/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip:153:83: error: use of undeclared identifier 'TWODOT'
+  153 |                 int q=dot4(hi.w,a1.w,dot4(hi.z,a1.z,dot4(hi.y,a1.y,dot4(hi.x,a1.x,TWODOT?0:p))));
+      |                                                                                   ^~~~~~
+1 error generated when compiling for gfx906.
+failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -fuse-cuid=none -O3 -std=c++17 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DGENERIC=0 -DROWS=4 -DSPLIT_K=4 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n -x hip /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip -o "/srv/dev-bulk/builds/m5n/release/work/n32bank/long20_b10.hsaco"
+FAILED b11
+/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip:153:83: error: use of undeclared identifier 'TWODOT'
+  153 |                 int q=dot4(hi.w,a1.w,dot4(hi.z,a1.z,dot4(hi.y,a1.y,dot4(hi.x,a1.x,TWODOT?0:p))));
+      |                                                                                   ^~~~~~
+1 error generated when compiling for gfx906.
+failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -fuse-cuid=none -O3 -std=c++17 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DGENERIC=0 -DROWS=4 -DSPLIT_K=8 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n -x hip /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip -o "/srv/dev-bulk/builds/m5n/release/work/n32bank/long20_b11.hsaco"
+FAILED b30
+/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip:153:83: error: use of undeclared identifier 'TWODOT'
+  153 |                 int q=dot4(hi.w,a1.w,dot4(hi.z,a1.z,dot4(hi.y,a1.y,dot4(hi.x,a1.x,TWODOT?0:p))));
+      |                                                                                   ^~~~~~
+1 error generated when compiling for gfx906.
+failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -fuse-cuid=none -O3 -std=c++17 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DGENERIC=1 -DROWS=3 -DSPLIT_K=4 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n -x hip /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip -o "/srv/dev-bulk/builds/m5n/release/work/n32bank/long20_b30.hsaco"
+FAILED b34
+/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip:153:83: error: use of undeclared identifier 'TWODOT'
+  153 |                 int q=dot4(hi.w,a1.w,dot4(hi.z,a1.z,dot4(hi.y,a1.y,dot4(hi.x,a1.x,TWODOT?0:p))));
+      |                                                                                   ^~~~~~
+1 error generated when compiling for gfx906.
+failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -fuse-cuid=none -O3 -std=c++17 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DGENERIC=1 -DROWS=4 -DSPLIT_K=4 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n -x hip /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip -o "/srv/dev-bulk/builds/m5n/release/work/n32bank/long20_b34.hsaco"
+FAILED b38
+/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip:153:83: error: use of undeclared identifier 'TWODOT'
+  153 |                 int q=dot4(hi.w,a1.w,dot4(hi.z,a1.z,dot4(hi.y,a1.y,dot4(hi.x,a1.x,TWODOT?0:p))));
+      |                                                                                   ^~~~~~
+1 error generated when compiling for gfx906.
+failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -fuse-cuid=none -O3 -std=c++17 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DGENERIC=1 -DROWS=5 -DSPLIT_K=4 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n -x hip /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip -o "/srv/dev-bulk/builds/m5n/release/work/n32bank/long20_b38.hsaco"
+FAILED b42
+/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip:153:83: error: use of undeclared identifier 'TWODOT'
+  153 |                 int q=dot4(hi.w,a1.w,dot4(hi.z,a1.z,dot4(hi.y,a1.y,dot4(hi.x,a1.x,TWODOT?0:p))));
+      |                                                                                   ^~~~~~
+1 error generated when compiling for gfx906.
+failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -fuse-cuid=none -O3 -std=c++17 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DGENERIC=1 -DROWS=6 -DSPLIT_K=4 -I/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n -x hip /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/bank/ops/kernels/m5n/vj_m5n_strip.hip -o "/srv/dev-bulk/builds/m5n/release/work/n32bank/long20_b42.hsaco"
+long20_a11 MATCH
+long20_a17 MATCH
+long20_a5 MATCH
+long20_a21 MATCH
+long20_a23 MATCH
+long20_a29 MATCH
+long20_a34 MATCH

@@ -1,0 +1,96 @@
+--- a/ops/kernels/q4/vj_q4_gemv.hip
++++ b/ops/kernels/q4/vj_q4_gemv.hip
+@@ -656,7 +656,6 @@
+ // activation tile across 16 outputs. One uint4 per thread, not four
+ // serial load/wait/store rounds. Keep the 16 accumulators statically
+ // indexed and the same lane and K order as gemv_batched_q8_body.
+-template<bool Set = false>
+ __device__ __forceinline__ void gemv_tile16(
+     const void* wq, const void* wd, const int8_t* xq, const float* xd, float* y,
+     uint32_t rows, uint32_t cols, uint32_t M, uint32_t xs, uint32_t ys,
+@@ -669,20 +668,12 @@
+     const Srd sq = make_srd(wq, rows * cols), sd = make_srd(wd, rows * nb * 2u);
+     const Srd sx = make_srd(xq, M * xs), sc = make_srd(xd, M * ds * 4u);
+     float acc[16]{};
+-    // QKV projections have exactly two stripes. Request the second weight
+-    // before waiting for the first tile, but keep only one tile in LDS.
+-    uint4 w_hi{};
+-    uint16_t scale_hi = 0;
+-    const bool paired = Set && cols == 2048u;
+-    if (paired && r < rows) {
+-        w_hi = buf_ld<uint4, 3>(sq, lane * 16u, r * 2048u + 1024u);
+-        scale_hi = buf_ld<uint16_t, 3>(sd, lane & ~1u, r * 128u + 64u);
+-    }
+-    auto stripe = [&](uint32_t k, bool high) {
++#pragma unroll 1
++    for (uint32_t k = 0; k < cols; k += 1024u) {
+         const uint32_t c = k + lane * 16u;
+         const bool valid = c < cols && r < rows;
+-        const uint4 w = high ? w_hi : valid ? buf_ld<uint4, 3>(sq, lane * 16u, r * cols + k) : uint4{};
+-        const uint16_t scale = high ? scale_hi : valid ? buf_ld<uint16_t, 3>(sd, lane & ~1u, r * nb * 2u + (k >> 4)) : 0;
++        const uint4 w = valid ? buf_ld<uint4, 3>(sq, lane * 16u, r * cols + k) : uint4{};
++        const uint16_t scale = valid ? buf_ld<uint16_t, 3>(sd, lane & ~1u, r * nb * 2u + (k >> 4)) : 0;
+         const uint32_t m = first + wave;
+         if (m < M && c < cols) q[wave][lane] = buf_ld<uint4>(sx, lane * 16u, m * xs + k);
+         else q[wave][lane] = uint4{};
+@@ -700,17 +691,7 @@
+                 if (t & 1u) Q4_SCHED_BARRIER();
+             }
+         }
+-    };
+-    if (paired) {
+-        stripe(0u, false);
+         __syncthreads();
+-        stripe(1024u, true);
+-    } else {
+-#pragma unroll 1
+-        for (uint32_t k = 0; k < cols; k += 1024u) {
+-            stripe(k, false);
+-            __syncthreads();
+-        }
+     }
+     if (r >= rows) return;
+     vjred::sum<16u>(acc, 64u, lane);
+@@ -954,17 +935,15 @@
+ inline void vj_q4_gemv_set_m16_q8(const GemvSetKA& args) {
+     const auto* a = &args;
+ #else
+-extern "C" __global__ __launch_bounds__(1024) void vj_q4_gemv_set_m16_q8(const GemvSetKA) {
++extern "C" __global__ __launch_bounds__(512) void vj_q4_gemv_set_m16_q8(const GemvSetKA) {
+     const auto* a = (const __attribute__((address_space(4))) GemvSetKA*)__builtin_amdgcn_kernarg_segment_ptr();
+ #endif
+     const uint32_t bx = blockIdx.x;
+     uint32_t s = 0u, first = 0u;
+     while (s + 1u < a->n_segs && bx >= a->seg[s].wg_end) first = a->seg[s++].wg_end;
+     const GemvSeg seg = a->seg[s];
+-    gemv_tile16<true>(VJ_GLOBAL_PTR(const void, seg.wq), VJ_GLOBAL_PTR(const void, seg.wd),
+-                VJ_GLOBAL_PTR(const int8_t, a->xq), VJ_GLOBAL_PTR(const float, a->xd),
+-                VJ_GLOBAL_PTR(float, seg.y), seg.rows, a->cols, a->M, a->x_stride, seg.y_stride,
+-                seg.flags, bx - first);
++    set_pipeline<16>(seg, bx - first, 2u, VJ_GLOBAL_PTR(const int8_t, a->xq),
++                     VJ_GLOBAL_PTR(const float, a->xd), a->x_stride, a->cols, a->M);
+ }
+ 
+ #ifndef Q4_EMU
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -189,7 +189,7 @@
+         set.xq = a.xq; set.xd = a.xd; set.cols = k; set.M = m; set.x_stride = xs; set.n_segs = 2;
+         set.seg[0] = {a.wq, a.wd, addr(sibling.data()), 11, ys, kWFmtQ8, flags, 1, 4};
+         set.seg[1] = {a.wq+11*k, a.wd+11*k/16, addr(sibling.data()+11), rows-11, ys, kWFmtQ8, flags, 3, 4};
+-        emu::launch(3, (m+15)/16, 1, 1024, [&] { vj_q4_gemv_set_m16_q8(set); });
++        emu::launch(3, (m+15)/16, 1, 512, [&] { vj_q4_gemv_set_m16_q8(set); });
+         assert(!std::memcmp(ref.data(), single.data(), ref.size()*sizeof(float)));
+         assert(!std::memcmp(ref.data(), sibling.data(), ref.size()*sizeof(float)));
+         // Route both one- and two-pass segments through the M8 set kernel.
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -568,7 +568,7 @@
+         if (one_row(M, kMultiSet)) {
+             R.q.dispatch(is_q4 ? R.k.gemv_set_m1_q4 : R.k.gemv_set_m1_q8, ka, barrier, total_wg, 1, 1, 256);
+         } else if (use_m16) {
+-            R.q.dispatch(R.k.gemv_set_m16_q8, ka, barrier, total_wg, (M + 15u) / 16u, 1, 1024);
++            R.q.dispatch(R.k.gemv_set_m16_q8, ka, barrier, total_wg, (M + 15u) / 16u, 1, 512);
+         } else if (!is_q4 && M > tile4().set) {
+             R.q.dispatch(R.k.gemv_set_m8_q8, ka, barrier, total_wg, (M + 7u) / 8u, 1, 256);
+         } else {

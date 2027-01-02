@@ -1,0 +1,4 @@
+set -eu
+gpuq verify
+source model
+exec ./iexp "${model[0]}"

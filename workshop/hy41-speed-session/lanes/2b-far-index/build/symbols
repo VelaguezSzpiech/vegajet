@@ -1,0 +1,16 @@
+
+build/vj_hy41_indep_far.hsaco:	file format elf64-amdgpu
+
+SYMBOL TABLE:
+0000000000009000 l       .dynamic	0000000000000000 .hidden _DYNAMIC
+0000000000002000 g     F .text	0000000000000ce0 .protected vj_hy41_far_pack_indep
+0000000000000e00 g     O .rodata	0000000000000040 .protected vj_hy41_far_pack_indep.kd
+0000000000002d00 g     F .text	0000000000000734 .protected vj_hy41_far_gather_indep
+0000000000000e40 g     O .rodata	0000000000000040 .protected vj_hy41_far_gather_indep.kd
+0000000000003500 g     F .text	0000000000000f54 .protected vj_hy41_far_store_indep
+0000000000000e80 g     O .rodata	0000000000000040 .protected vj_hy41_far_store_indep.kd
+0000000000004500 g     F .text	00000000000012b0 .protected vj_hy41_far_merge_indep
+0000000000000ec0 g     O .rodata	0000000000000040 .protected vj_hy41_far_merge_indep.kd
+0000000000005800 g     F .text	00000000000027fc .protected vj_hy41_stripe_scan_indep
+0000000000000f00 g     O .rodata	0000000000000040 .protected vj_hy41_stripe_scan_indep.kd
+000000000000a070 g     O .bss	0000000000000001 __hip_cuid_7d3932d78e6f6901

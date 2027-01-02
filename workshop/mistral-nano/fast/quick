@@ -1,0 +1,13 @@
+import os,sys,json
+from pathlib import Path
+sys.path.insert(0,str(Path(os.environ["P"])/'tools/m5n'))
+from fast_report import *
+root=Path(os.environ['B'])
+x=parse(root/(sys.argv[1]+'.log'))
+v=collections.defaultdict(dict)
+for a in x:
+ if a['op']=='verify' and 'ms' in a:
+    v[(a['variant'],a['c'],a['m'])][a['stop']]=a['ms']
+for (t,c,m),r in sorted(v.items()):
+ if len(sys.argv)>2 and t not in sys.argv[2:]:continue
+ print(t,c,m," ".join(str(round(x,3)) for x in r.values()), f"{100*(max(r.values())/r[8192]-1):.2f}" if 8192 in r else '')

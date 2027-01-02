@@ -15,10 +15,16 @@ W = a.work_dir; X = W + '/Hy4.1-flash-IQ3_S'
 UP = time.time(); T = Tokenizer(); C = Chat(); END = T.special['<｜hy_end:opensource｜>']; STOPS = [END, T.special['<｜hy_start:opensource｜>']]
 
 
+try:
+    from thermal_process import read_heat
+except ModuleNotFoundError:
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from tools.thermal_process import read_heat
+
+
 def heat():
-    """Hottest memory and junction, as guarded.py wrote them for the engine, which pauses by itself before the guard has to stop it."""
-    try: return [int(x) for x in open(os.environ['HY41_HEAT']).read().split()]
-    except (KeyError, OSError, ValueError): return None
+    return read_heat(os.environ.get("HY41_HEAT"))
 
 
 class Engine:

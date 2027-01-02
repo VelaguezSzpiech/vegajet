@@ -30,7 +30,7 @@ export default function(pi: ExtensionAPI) {
   pi.registerTool({
     name: "nano_swarm",
     label: "Local Nano swarm",
-    description: "Run up to ten local prose assistants (ten active on nano-swarm) in parallel. Reuse a lane number for a follow-up in this Pi session. No tools or filesystem access by the assistants.",
+    description: "Run up to ten independent local workers (ten active on nano-swarm) in parallel. Reuse a lane number for a follow-up in this Pi session. No tools or filesystem access by the assistants.",
     parameters: Type.Object({tasks: Type.Array(Type.Object({
       lane: Type.Integer({ minimum: 1, maximum: 10 }),
       prompt: Type.String({ minLength: 1 })

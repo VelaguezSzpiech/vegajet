@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """CPU-only tests for both thermal supervisors and HY4's heat-file reader."""
+import importlib.machinery
+import importlib.util
 import os
 from pathlib import Path
 import select
@@ -11,8 +13,10 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
-from tools.thermal_process import monitor, publish_heat, invalidate_heat, stop_group
+from tools.thermal_process import monitor, publish_heat, invalidate_heat, stop_group, read_heat, read_millidegrees
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -88,6 +92,80 @@ while True:
                     if proc.poll() is None:
                         stop_group(proc, graceful=0.1, terminate=0.1)
 
+    def test_launcher_refuses_missing_card_even_if_other_card_has_duplicate_labels(self):
+        loader = importlib.machinery.SourceFileLoader("vj_guard_cli", str(REPO / "vegajet-run"))
+        cli = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(cli)
+        def lookup(card, label):
+            return ([1, 2] if card == 0 else [] if card == 2 else [1]) if label == "mem" else [1]
+        with mock.patch.object(cli, "command", return_value=(["unused"], {})), \
+                mock.patch.object(cli.shutil, "which", return_value=None), \
+                mock.patch.object(cli, "mi50", return_value=[0, 1, 2]), \
+                mock.patch.object(cli, "sensors", side_effect=lookup), \
+                mock.patch.object(cli.subprocess, "Popen") as start:
+            with self.assertRaises(SystemExit) as stopped:
+                cli.serve(SimpleNamespace(name="hy41", dry_run=False))
+            self.assertEqual(stopped.exception.code, 75)
+            start.assert_not_called()
+
+    def test_launcher_owned_process_runs_with_private_heat_then_removes_it(self):
+        loader = importlib.machinery.SourceFileLoader("vj_guard_cli", str(REPO / "vegajet-run"))
+        cli = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(cli)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cards = [root / name for name in ("left", "middle", "right")]
+            for card in cards:
+                card.mkdir()
+                (card / "mem").write_text("56000")
+                (card / "junction").write_text("70000")
+            seen = root / "observed"
+            program = ("import os, pathlib, sys; h=pathlib.Path(os.environ['HY41_HEAT']);"
+                       "assert h.read_text()=='56 70\\n';"
+                       "pathlib.Path(sys.argv[1]).write_text(str(h))")
+            cmd = ([sys.executable, "-c", program, str(seen)], dict(os.environ))
+            with mock.patch.object(cli, "command", return_value=cmd), \
+                    mock.patch.object(cli.shutil, "which", return_value=None), \
+                    mock.patch.object(cli, "mi50", return_value=cards), \
+                    mock.patch.object(cli, "sensors", side_effect=lambda c,k: [c/k] if k in ("mem","junction") else []), \
+                    mock.patch.object(cli.signal, "signal"):
+                with self.assertRaises(SystemExit) as stopped:
+                    cli.serve(SimpleNamespace(name="hy41", dry_run=False))
+                self.assertEqual(stopped.exception.code, 0)
+                self.assertFalse(Path(seen.read_text()).exists())
+
+    def test_cold_sensor_sentinel_is_not_a_valid_sample(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "temperature")
+            for value in ("0", "-1000", "unavailable"):
+                path.write_text(value)
+                with self.assertRaises(ValueError):
+                    read_millidegrees(path)
+            path.write_text("80500")
+            self.assertEqual(read_millidegrees(path), 80)
+
+    def test_cannot_report_success_if_live_member_survives_kill(self):
+        # Mock kernel observations only; never send a real signal to a guessed PID.
+        proc = mock.Mock(pid=12345678, returncode=0)
+        record = b"321 (owned worker) D 1 12345678 12345678"
+        with mock.patch("tools.thermal_process.os.killpg") as send, \
+                mock.patch("tools.thermal_process.os.listdir", return_value=["321"]), \
+                mock.patch.object(Path, "read_bytes", return_value=record):
+            with self.assertRaisesRegex(RuntimeError, "could not verify"):
+                stop_group(proc, graceful=0, terminate=0, kill_wait=0)
+            self.assertIn(mock.call(proc.pid, signal.SIGKILL), send.call_args_list)
+
+    def test_supervisor_does_not_signal_other_groups(self):
+        unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                     start_new_session=True, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                start_new_session=True, stderr=subprocess.DEVNULL)
+        try:
+            stop_group(proc, graceful=0.1, terminate=0.1)
+            self.assertIsNone(unrelated.poll())
+        finally:
+            stop_group(unrelated, graceful=0.1, terminate=0.1)
+
     @unittest.skipUnless(shutil.which("c++"), "host C++ compiler required")
     def test_engine_rejects_stale_missing_or_malformed_sample(self):
         with tempfile.TemporaryDirectory() as d:
@@ -97,14 +175,20 @@ while True:
 #include <iostream>
 int main() {
     int m = 0, j = 0;
-    if (!vegajet::hy41::Serve::heat(m, j)) return 1;
+    if (!vegajet::hy41::Serve::heat(m, j)) {
+        using S = vegajet::hy41::Serve;
+        const bool guarded = std::getenv("HY41_HEAT") != nullptr;
+        return S::hot(false) == guarded && S::warm(false) == guarded &&
+               (S::brake_ms() > 0) == guarded && (S::ease_us() > 0) == guarded ? 1 : 3;
+    }
     return m == 56 && j == 70 ? 0 : 2;
 }
 """)
             subprocess.run(["c++", "-std=c++20", "-I", str(REPO), str(src), "-o", str(exe)], check=True)
             env = dict(os.environ, HY41_HEAT=str(heat))
             def check(expected):
-                self.assertEqual(subprocess.run([str(exe)], env=env).returncode, expected)
+                self.assertEqual(subprocess.run([str(exe)], env=env, timeout=2).returncode, expected)
+                self.assertEqual(read_heat(env.get("HY41_HEAT")), [56, 70] if expected == 0 else None)
             publish_heat(heat, 56, 70)
             check(0)
             stale = time.time() - 10
@@ -114,8 +198,23 @@ int main() {
             check(0)
             invalidate_heat(heat)
             check(1)
-            heat.write_text("invalid\n")
+            for bad in ("invalid", "0 70", "-1 70", "56 70 suffix", "5670", "56 99999999999"):
+                heat.write_text(bad)
+                check(1)
+            publish_heat(heat, 56, 70)
+            future = time.time() + 8
+            os.utime(heat, (future, future))
             check(1)
+            heat.unlink()
+            os.mkfifo(heat)
+            check(1)  # must return promptly, not block waiting for a writer
+            heat.unlink()
+            good = root / "elsewhere"
+            publish_heat(good, 56, 70)
+            heat.symlink_to(good)
+            check(1)
+            del env["HY41_HEAT"]
+            check(1)  # no configured guard preserves the pre-existing unguarded behavior
 
 
 if __name__ == "__main__":

@@ -1,0 +1,26 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "./mass",
+  "sim",
+  "3",
+  "0",
+  "./"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "vj_m5n_direct_route [1]@1": {
+   "runs": 1,
+   "us": 7.676
+  },
+  "vj_m5n_direct_route [2]@1": {
+   "runs": 4,
+   "us": 8.779
+  }
+ }
+}

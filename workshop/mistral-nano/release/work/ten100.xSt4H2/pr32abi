@@ -1,0 +1,4 @@
+vj_m5n_gemm_q8_32x32=72
+vj_m5n_gemm_q8_32x32_crelu2_q8=72
+vj_m5n_gemm_q8_32x32_splitq8=72
+vj_m5n_gemm_q8_32x32_sk=72

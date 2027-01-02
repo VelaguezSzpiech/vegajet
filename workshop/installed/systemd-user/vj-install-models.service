@@ -1,0 +1,17 @@
+[Unit]
+Description=Force-install Ling-3.2-air Q4_K_M + ERNIE-5.5-Flash-Preview-FP8 (resumable, SHA-verified)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/srv/ai/work/install-models.sh
+Restart=always
+RestartSec=60
+Nice=15
+IOSchedulingClass=idle
+StandardOutput=append:/srv/ai/work/install-models.service.log
+StandardError=append:/srv/ai/work/install-models.service.log
+
+[Install]
+WantedBy=default.target

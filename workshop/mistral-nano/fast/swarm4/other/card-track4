@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Card0-ready isolated C++ benchmark script for Track4:
+#   - stageone: B/joint/stageone/test (vj_m5n_stage1_lanes_large GDP head branch)
+#   - recur:    B/joint/recur         (vj_m5n_recur_lanes_large wave64 vs golden)
+#   - latent:   B/joint/latent/test   (vj_m5n_up_lat_fast_m4 Q8-only, NEVER INT8)
+#
+# Usage (ONLY inside an authorized gpuq run on Card 0):
+#   bash /srv/dev-bulk/builds/m5n/fast/swarm4/other/card-track4 [all|stageone|recur|latent]
+# Env overrides:
+#   TRACK4_M="10 20 30"   (default: "10 20 30"; note live vj_m5n_engine.cpp guards M<=12!)
+#   STAGE_PAIRS=31
+#   RECUR_PAIRS=31
+#   LATENT_PAIRS=81
+#
+# NOT executed during offline preparation (VJ_ALLOW_GPU=0).
+set -eu
+gpuq verify
+
+B=/srv/dev-bulk/builds/m5n/fast
+R=/srv/dev-bulk/builds/m5n/release
+W=/srv/dev-bulk/builds/m5n/fast/swarm4/other
+T=/srv/dev/opt/therock-7.12
+export VJ_ALLOW_GPU=1 LD_LIBRARY_PATH="$T/lib" TMPDIR="$W/tmp"
+ulimit -c 0
+
+MODEL=(/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4/*.gguf)
+TAPS="$B/bench/8192-prose.taps"
+BLK10="$R/work/ten100.xSt4H2/blk10.bin"
+
+WHAT="${1:-all}"
+SHAPES="${TRACK4_M:-10 20 30}"
+STAGE_PAIRS="${STAGE_PAIRS:-31}"
+RECUR_PAIRS="${RECUR_PAIRS:-31}"
+export LATENT_PAIRS="${LATENT_PAIRS:-81}"
+
+run_stageone() {
+    echo "=== Track4 Card0: stageone (stock.co vs stage.co, runs=10) ==="
+    cd "$W/stageone"
+    sha256sum --quiet -c screen.sha256
+    grep -q '1 of 1' iron.log
+    test "$(grep -c 'PASS(<=40' gate.log)" = 2
+    for m in $SHAPES; do
+        echo "--- stageone M=$m runs=10 pairs=$STAGE_PAIRS ---"
+        ./probe screen "${MODEL[0]}" "$TAPS" 0 "$m" 10 "$STAGE_PAIRS"
+    done
+}
+
+run_recur() {
+    echo "=== Track4 Card0: recur (recur.co vs alt.co, runs=10, dt=0.125 neg=-0.5) ==="
+    cd "$W/recur"
+    sha256sum --quiet -c screen.sha256
+    grep -q '1 of 1' iron.log
+    test "$(grep -c 'PASS(<=40' gate.log)" = 2
+    for m in $SHAPES; do
+        echo "--- recur M=$m runs=10 p=6 pairs=$RECUR_PAIRS ---"
+        ./probe screen "${MODEL[0]}" "$TAPS" "$m" 10 6 "$RECUR_PAIRS" 21.0 -0.025
+    done
+}
+
+run_latent() {
+    echo "=== Track4 Card0: latent (stock.co vs latent.co, Q8-only NEVER INT8, sample=6, rank=0, plain) ==="
+    cd "$W/latent"
+    sha256sum --quiet -c screen.sha256
+    grep -q '1 of 1' iron.log
+    grep -q 'PASS(<=40' gate.log
+    grep -q 'PASS(5-wave >40)' gate.log
+    for m in $SHAPES; do
+        echo "--- latent M=$m sample=6 rank=0 plain pairs=$LATENT_PAIRS (Q8-only, simulated local peers) ---"
+        ./probe screen "${MODEL[0]}" "$BLK10" "$m" 6 0 plain
+    done
+}
+
+case "$WHAT" in
+    all)
+        run_stageone
+        run_recur
+        run_latent
+        ;;
+    stageone) run_stageone ;;
+    recur)    run_recur ;;
+    latent)   run_latent ;;
+    *)
+        echo "Usage: $0 [all|stageone|recur|latent]" >&2
+        exit 2
+        ;;
+esac

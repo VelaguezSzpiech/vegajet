@@ -1,0 +1,23 @@
+set -eu
+src=$(realpath ../../src)
+out=$PWD
+rocm=/srv/dev/opt/therock-7.12
+export TMPDIR="$PWD"
+long_flag="-DM5N_LONG_SWARM -DM5N_PACKED -DM5N_LOAD_SSE2 -DM5N_TEN -DM5N_WIDE30 -DM5N_RADIX -DM5N_WAVE_SPLIT"
+        for m in $(seq 8 30); do
+            case "$m" in 8|10|16) ilp=2;; *) ilp=1;; esac
+            l1=0
+            if [ "$m" -ge 18 ]; then l1=1; fi
+            n=long20_vj_m5n_reg$m
+            "$rocm/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$src" $long_flag \
+                -DWIDTH="$m" -DILP="$ilp" -DL1="$l1" -x hip "$src/ops/kernels/m5n/vj_m5n_reg.hip" -o "$out/$n.hsaco"
+            "$rocm/lib/llvm/bin/clang-offload-bundler" --type=o --unbundle --input="$out/$n.hsaco" \
+                --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$out/$n.co"
+        done
+for m in $(seq 8 30);do
+ f=long20_vj_m5n_reg$m.co
+ python3 -B "$src/tools/vj_strict_gate.py" --max-vgpr 48 --src "$src/ops/kernels/m5n/vj_m5n_reg.hip" --kernarg-map ../reg1/abi.txt "$f" >gate$m
+ awk '$1=="direct" || $1=="ep" {if($7!=0||$5!=0||$2>48||$6>24576)exit 1}' gate$m
+ objcopy -I elf64-little --dump-section .text=reg$m.text "$f" obj
+ cmp reg$m.text ../reg1/prod/long20_reg$m.co.text
+done

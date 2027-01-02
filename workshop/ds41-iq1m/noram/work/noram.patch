@@ -1,0 +1,1593 @@
+diff --git a/cmake/hsaco_manifest.cmake b/cmake/hsaco_manifest.cmake
+index 66315fd4..6be33ed1 100644
+--- a/cmake/hsaco_manifest.cmake
++++ b/cmake/hsaco_manifest.cmake
+@@ -780,6 +780,8 @@ vj_hsaco_register(NAME vj_ds41_iq1m_down_m1_f32_iq2s SRC ops/kernels/vj_ds41_iq1
+ vj_hsaco_register(NAME vj_ds41_iq1m_gu_m6_f32_iq1s SRC ops/kernels/vj_ds41_iq1m_gu_m6_v5.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=19 -DVJ_IQ_OP=0)
+ vj_hsaco_register(NAME vj_ds41_iq1m_gu_row1_m6_f32_iq1s SRC ops/kernels/vj_ds41_iq1m_gu_row1_f32.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=19 -DVJ_IQ_M6=1 -DVJ_ROW1_MODE=0 -DVJ_ROW1_AHEAD=1 -DVJ_ROW1_UNROLL=2 -DVJ_ROW1_CACHE=2)
+ vj_hsaco_register(NAME vj_ds41_iq1m_down_m6_f32_iq1s SRC ops/kernels/vj_ds41_iq1m_down6_iq1s.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=19 -DVJ_IQ_OP=1)
++vj_hsaco_register(NAME vj_ds41_iq1m_gu_m6_q8_iq1s SRC ops/kernels/vj_ds41_iq1m_gu6_iq1s_q8.hip LANE ds41_step0)
++vj_hsaco_register(NAME vj_ds41_iq1m_down_m6_q8_iq1s SRC ops/kernels/vj_ds41_iq1m_down6_iq1s_q8.hip LANE ds41_step0)
+ vj_hsaco_register(NAME vj_ds41_iq1m_gu_m6_f32_iq1m SRC ops/kernels/vj_ds41_iq1m_m6_f32.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=29 -DVJ_IQ_OP=0)
+ vj_hsaco_register(NAME vj_ds41_iq1m_down_m6_f32_iq1m SRC ops/kernels/vj_ds41_iq1m_down6_iq1m.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=29 -DVJ_IQ_OP=1)
+ vj_hsaco_register(NAME vj_ds41_iq1m_gu_m6_f32_iq2xxs SRC ops/kernels/vj_ds41_iq1m_gu_m6_v5.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=16 -DVJ_IQ_OP=0)
+diff --git a/core/ds41_iq1m_flow_m6.hpp b/core/ds41_iq1m_flow_m6.hpp
+index 5f30e963..9d099111 100644
+--- a/core/ds41_iq1m_flow_m6.hpp
++++ b/core/ds41_iq1m_flow_m6.hpp
+@@ -1409,6 +1409,26 @@ struct FlowM6Dispatch {
+         return on && m == 1u;
+     }
+ 
++    // Opt-in IQ1_S Q8_1 + v_dot4_i32_i8 prototype switch (UPDATE 68: default OFF!).
++    // Accepts "1"/"all" (both GU & Down), "gu" (Gate/Up only), or "down" (Down only).
++    static bool q8_dot4_gu_enabled() {
++        const bool on = [] {
++            const char* e = std::getenv("VJ_IQ1S_Q8_DOT4");
++            return e && (std::strcmp(e, "1") == 0 || std::strcmp(e, "all") == 0 || std::strcmp(e, "gu") == 0);
++        }();
++        return on;
++    }
++    static bool q8_dot4_down_enabled() {
++        const bool on = [] {
++            const char* e = std::getenv("VJ_IQ1S_Q8_DOT4");
++            return e && (std::strcmp(e, "1") == 0 || std::strcmp(e, "all") == 0 || std::strcmp(e, "down") == 0);
++        }();
++        return on;
++    }
++    static bool q8_dot4_any_enabled() {
++        return q8_dot4_gu_enabled() || q8_dot4_down_enabled();
++    }
++
+     // Stateless 1-rank 6-row routed experts builder (Experts frozen IqM6Task ABI; supports IQ1/2 + Q1_0=41).
+     template <class EnqueueCopy, class EnqueueKernel>
+     static bool enqueue_rank_routed(uint32_t r, const FlowM6Layout& lay0, const FlowM6RankWsLayout& ws,
+@@ -1416,7 +1436,8 @@ struct FlowM6Dispatch {
+                                     uint64_t stage_va, uint32_t gu_type, uint32_t down_type,
+                                     float clamp, uint32_t n_tasks, uint32_t max_inter,
+                                     uint32_t m, bool add_to_out, bool is_cold_phase,
+-                                    EnqueueCopy copy, EnqueueKernel launch, bool has_gu_row1 = false) {
++                                    EnqueueCopy copy, EnqueueKernel launch, bool has_gu_row1 = false,
++                                    bool has_gu_q8 = false, bool has_down_q8 = false) {
+         if (r >= 3u || !m || m > FlowM6Layout::kMaxTokens || !n_tasks || n_tasks > flow6_wire::kM6MaxTasks)
+             return false;
+         const char* gu_sym = flow6_wire::m6_routed_symbol(gu_type, false);
+@@ -1436,8 +1457,18 @@ struct FlowM6Dispatch {
+         gu.ea_stride_elems = 1024u;
+         gu.clamp = clamp;
+         gu.abi = flow6_wire::kM6AbiMagic;
+-        const bool use_row1 = has_gu_row1 && gu_row1_enabled(m) && gu_type == 19u;
+-        if (use_row1) {
++        const bool use_gu_q8 = has_gu_q8 && q8_dot4_gu_enabled() && gu_type == 19u;
++        const bool use_row1 = !use_gu_q8 && has_gu_row1 && gu_row1_enabled(m) && gu_type == 19u;
++        if (use_gu_q8) {
++            const uint32_t room = 180u;
++            const uint32_t wg_per_task = (room >= n_tasks) ? (room / n_tasks) : 1u;
++            uint32_t rpg = (max_inter + wg_per_task - 1u) / wg_per_task;
++            if (rpg < 4u) rpg = 4u;
++            if (rpg > 96u) rpg = 96u;
++            gu.ea_stride_elems = 1024u | (rpg << 16);
++            if (!launch("vj_ds41_iq1m_gu_m6_q8_iq1s", ((max_inter + rpg - 1u) / rpg) * 320u, n_tasks, gu, 320u))
++                return false;
++        } else if (use_row1) {
+             // Fill all 60 CUs cleanly (3 WGs/CU = 180 WGs for Mode 0 20.5 KiB LDS, 46 VGPR).
+             const uint32_t room = 180u;
+             const uint32_t wg_per_task = (room >= n_tasks) ? (room / n_tasks) : 1u;
+@@ -1462,6 +1493,12 @@ struct FlowM6Dispatch {
+         dn.ea_stride_elems = 1024u;
+         dn.y_stride_elems = vjiqpost6::kMailRowFloats; // 5248: accumulates directly in mailbox stride!
+         dn.abi = flow6_wire::kM6AbiMagic;
++        const bool use_down_q8 = has_down_q8 && q8_dot4_down_enabled() && down_type == 19u;
++        if (use_down_q8) {
++            constexpr uint32_t kDownQ8G = 120u; // 2 WGs/CU x 60 CUs, block=768 (24 waves/CU)
++            dn.pad0 = kDownQ8G;
++            return launch("vj_ds41_iq1m_down_m6_q8_iq1s", kDownQ8G * 768u, 1u, dn, 768u);
++        }
+         return launch(dn_sym, (FlowM6Layout::kDim / 8u) * 256u, 1u, dn);
+     }
+ 
+diff --git a/core/ds41_iq1m_kfd_backend.cpp b/core/ds41_iq1m_kfd_backend.cpp
+index d63371ff..030d314f 100644
+--- a/core/ds41_iq1m_kfd_backend.cpp
++++ b/core/ds41_iq1m_kfd_backend.cpp
+@@ -1881,6 +1881,18 @@ bool KfdTp3Backend::enable_flow_m6(const std::string& dir, std::string* err) {
+                 (void)load_opt(r, dir + "/" + mod);
+             }
+         }
++        // Opt-in IQ1_S Q8_1 + v_dot4_i32_i8 prototype (UPDATE 68: default OFF; only loaded when enabled).
++        static const char* const kM6Q8ExpMods[] = {
++            "vj_ds41_iq1m_gu_m6_q8_iq1s.hsaco",
++            "vj_ds41_iq1m_down_m6_q8_iq1s.hsaco",
++        };
++        if (FlowM6Dispatch::q8_dot4_any_enabled()) {
++            for (const char* mod : kM6Q8ExpMods) {
++                for (unsigned r = 0; r < kTpWorld; ++r) {
++                    (void)load_opt(r, dir + "/" + mod);
++                }
++            }
++        }
+     }
+     if (!kernel(0, "vj_ds41_iq1m_dense_q8_0_f32"))
+         return set_err(err, "enable_flow_m6: missing vj_ds41_iq1m_dense_q8_0_f32");
+@@ -2039,7 +2051,13 @@ bool KfdTp3Backend::enable_flow_m6(const std::string& dir, std::string* err) {
+             kc.routed_down[i] = ds ? kernel(r, ds) : nullptr;
+         }
+         kc.routed_gu_row1_iq1s = kernel(r, "vj_ds41_iq1m_gu_row1_m6_f32_iq1s");
++        kc.routed_gu_q8_iq1s = kernel(r, "vj_ds41_iq1m_gu_m6_q8_iq1s");
++        kc.routed_down_q8_iq1s = kernel(r, "vj_ds41_iq1m_down_m6_q8_iq1s");
+         if (strict_paths.on) {
++            if (FlowM6Dispatch::q8_dot4_gu_enabled() && !kc.routed_gu_q8_iq1s)
++                strict_paths.refuse("kernel gu_m6_q8_iq1s missing on rank " + std::to_string(r));
++            if (FlowM6Dispatch::q8_dot4_down_enabled() && !kc.routed_down_q8_iq1s)
++                strict_paths.refuse("kernel down_m6_q8_iq1s missing on rank " + std::to_string(r));
+             const std::pair<const char*, const kfd::LoadedKernel*> need[] = {
+                 {"p2p_pub_m6", kc.p2p_pub_m6}, {"p2p_wait_m6", kc.p2p_wait_m6}, {"gtt_pub_m6", kc.gtt_pub_m6},
+                 {"argmax_m6", kc.argmax_m6}, {"q5k_m6", kc.q5k_m6}, {"q5k_row1", kc.q5k_row1},
+@@ -2116,6 +2134,8 @@ const kfd::LoadedKernel* KfdTp3Backend::resolve_flow6_kernel(uint32_t rank, cons
+     if (std::strcmp(name, "vj_ds41_iq1m_radix_emit_m6") == 0) return kc.radix_emit_m6;
+     if (std::strcmp(name, "kfd_memcpy_u32") == 0) return kc.memcpy_u32;
+     if (std::strcmp(name, "vj_ds41_iq1m_gu_row1_m6_f32_iq1s") == 0) return kc.routed_gu_row1_iq1s;
++    if (std::strcmp(name, "vj_ds41_iq1m_gu_m6_q8_iq1s") == 0) return kc.routed_gu_q8_iq1s;
++    if (std::strcmp(name, "vj_ds41_iq1m_down_m6_q8_iq1s") == 0) return kc.routed_down_q8_iq1s;
+     static constexpr uint32_t kRoutedTypes[6] = {19u, 29u, 16u, 17u, 22u, 41u};
+     for (uint32_t i = 0; i < 6u; ++i) {
+         if (std::strcmp(name, flow6_wire::m6_routed_symbol(kRoutedTypes[i], false)) == 0) return kc.routed_gu[i];
+@@ -2437,11 +2457,13 @@ bool KfdTp3Backend::flow_m6_ffn_enqueue_routed(uint32_t rank, uint32_t gu_type,
+         return k && dev_.enqueue_kernel(rank, *k, gx, gy, 1u, block, 1u, 1u, &args, sizeof(args), true);
+     };
+     const bool has_gu_row1 = (gu_type == 19u && flow6_k_[rank].routed_gu_row1_iq1s != nullptr);
++    const bool has_gu_q8 = (gu_type == 19u && flow6_k_[rank].routed_gu_q8_iq1s != nullptr);
++    const bool has_down_q8 = (down_type == 19u && flow6_k_[rank].routed_down_q8_iq1s != nullptr);
+     return FlowM6Dispatch::enqueue_rank_routed(rank, flow6_layout_, flow6_ws_layout_[rank],
+                                                scratch_[rank].x_f32, scratch_[rank].ea_f32, scratch_[rank].y_f32,
+                                                host_stage_.va, gu_type, down_type, clamp,
+                                                n_tasks, max_inter, m_tokens, add_to_out, is_cold_phase,
+-                                               copy, launch, has_gu_row1);
++                                               copy, launch, has_gu_row1, has_gu_q8, has_down_q8);
+ }
+ 
+ bool KfdTp3Backend::flow_m6_ffn_ring_doorbell(uint32_t rank) {
+diff --git a/core/ds41_iq1m_kfd_backend.hpp b/core/ds41_iq1m_kfd_backend.hpp
+index b9b2e983..d8f97b44 100644
+--- a/core/ds41_iq1m_kfd_backend.hpp
++++ b/core/ds41_iq1m_kfd_backend.hpp
+@@ -295,7 +295,9 @@ private:
+         const kfd::LoadedKernel* radix_emit_m6 = nullptr;
+         const kfd::LoadedKernel* routed_gu[6]{};
+         const kfd::LoadedKernel* routed_gu_row1_iq1s = nullptr;
++        const kfd::LoadedKernel* routed_gu_q8_iq1s = nullptr;
+         const kfd::LoadedKernel* routed_down[6]{};
++        const kfd::LoadedKernel* routed_down_q8_iq1s = nullptr;
+     };
+ 
+     // Pre-reserved host staging buffer for zero-alloc prebaked AQL dispatch submission (UPDATE 31).
+diff --git a/core/ds41_iq1m_runtime.cpp b/core/ds41_iq1m_runtime.cpp
+index 16622968..2afaf280 100644
+--- a/core/ds41_iq1m_runtime.cpp
++++ b/core/ds41_iq1m_runtime.cpp
+@@ -765,6 +765,7 @@ bool Ds41Iq1mEngine::adopt_preloaded(AdoptedImage img, const GgufShardSet* small
+             lh.has_router = (lh.router_w != 0);
+         }
+         adopt_f32(p + "exp_probs_b.bias", lh.router_bias);
++        lh.router_bias_full = lh.router_bias;
+         adopt_f32(p + "ffn_norm.weight", lh.ffn_norm);
+ 
+         if (backend_.hc_mode()!=ComputeBackend::CsaMode::host) {
+@@ -861,6 +862,7 @@ bool Ds41Iq1mEngine::adopt_preloaded(AdoptedImage img, const GgufShardSet* small
+         }
+     }
+ 
++    if (const char* keep = std::getenv("VJ_IQ_EXPERT_KEEP"); keep && !set_expert_keep(keep, err)) return false;
+     init_rope_and_csa_topology();
+     loaded_ = true;
+     reset_sequence();
+@@ -1522,6 +1524,39 @@ bool Ds41Iq1mEngine::route_top_k(uint32_t layer, const float* x_norm, uint32_t*
+     return true;
+ }
+ 
++// Restrict routing to a keep list (lines "layer expert bytes keep"). Dropped experts get a
++// selection bias of -30: sigma is at most sqrt(40), so they can never win, and |bias|<=40 keeps
++// the exact screen valid. Weights of the chosen six are computed as before. nullptr: all experts.
++bool Ds41Iq1mEngine::set_expert_keep(const char* path, std::string* err, float penalty) {
++    if (!(penalty >= 0.0f && penalty <= 8.0f)) return set_err(err, "expert penalty outside 0..8");
++    const auto& m = plan_.meta;
++    std::vector<uint8_t> keep;
++    if (path) {
++        keep.assign(size_t(m.n_layers) * m.n_experts, 2);
++        std::ifstream in(path);
++        size_t l, e, bytes, n = 0;
++        int k;
++        while (in >> l >> e >> bytes >> k) {
++            if (l >= m.n_layers || e >= m.n_experts || (k != 0 && k != 1) || keep[l * m.n_experts + e] != 2)
++                return set_err(err, "invalid expert keep list");
++            keep[l * m.n_experts + e] = uint8_t(k); ++n;
++        }
++        if (!in.eof() || n != keep.size()) return set_err(err, "incomplete expert keep list");
++    }
++    for (uint32_t l = 0; l < m.n_layers; ++l) {
++        auto& lh = layer_h_[l];
++        if (lh.router_bias_full.size() != m.n_experts) return set_err(err, "expert keep list needs router biases");
++        uint32_t left = m.n_experts;
++        auto bias = lh.router_bias_full;
++        if (path) for (uint32_t e = 0; e < m.n_experts; ++e)
++            if (!keep[size_t(l) * m.n_experts + e]) { if (penalty > 0.0f) bias[e] -= penalty; else { bias[e] = -30.0f; --left; } }
++        if (left < m.top_k) return set_err(err, "expert keep list leaves too few experts");
++        lh.router_bias = std::move(bias);
++    }
++    std::fprintf(stderr, "EXPERT KEEP %s penalty=%g\n", path ? path : "all", double(penalty));
++    return true;
++}
++
+ void Ds41Iq1mEngine::issue_next_layer_guesses(uint32_t next_layer, const uint32_t* prev_ids, uint32_t k) {
+     if (next_layer >= plan_.meta.n_layers) return;
+     for (uint32_t j = 0; j < k; ++j) {
+diff --git a/core/ds41_iq1m_runtime.hpp b/core/ds41_iq1m_runtime.hpp
+index 5c8c7a64..159c72fd 100644
+--- a/core/ds41_iq1m_runtime.hpp
++++ b/core/ds41_iq1m_runtime.hpp
+@@ -305,6 +305,7 @@ public:
+ 
+     // Reset KV cache / sequence position for a new conversation.
+     void reset_sequence();
++    bool set_expert_keep(const char* path, std::string* err = nullptr, float penalty = 0.0f); // penalty > 0: experts off the list stay, but their selection key is lowered by it
+ 
+     // Forward M=1 raw decode step at position `pos`, returning full vocab logits [vocab_size].
+     bool forward_m1(int32_t token_id, uint32_t pos, std::vector<float>& logits,
+@@ -353,7 +354,7 @@ private:
+         uint64_t shexp_up[kTpWorld] = {0, 0, 0};
+         uint64_t shexp_down[kTpWorld] = {0, 0, 0};
+         uint64_t router_w = 0; // BF16 [hidden, n_experts] (replicated)
+-        std::vector<float> router_bias;
++        std::vector<float> router_bias, router_bias_full;
+         std::vector<float> ffn_norm;
+         uint32_t shexp_inter[kTpWorld] = {0, 0, 0};
+         bool has_shexp = false;
+diff --git a/core/offload/ram_engine.hpp b/core/offload/ram_engine.hpp
+index c6e610f3..f314d930 100644
+--- a/core/offload/ram_engine.hpp
++++ b/core/offload/ram_engine.hpp
+@@ -182,6 +182,32 @@ inline bool verified_open(GgufShardSet& g,const std::string& path,std::string& e
+     return g.open_all_shards(path,&err);
+ }
+ 
++// Quality test only: Q5_K weights reduced to 16 levels per group of 32 while loading (VJ_IQ_FAKE_W4=attn|all).
++// Kernels and speed stay those of Q5_K. Every second level is kept, starting at 0 or 1 per group, whichever
++// changes less; ties alternate up and down. Error against the original is above that of a real 4-bit conversion.
++inline bool fake_w4_wanted(const std::string& name,uint32_t type) {
++    const char* e=std::getenv("VJ_IQ_FAKE_W4");
++    if (!e || type!=uint32_t(GgmlType::Q5_K)) return false;
++    auto has=[&](const char* s){ return name.find(s)!=std::string::npos; };
++    const bool attn=has(".attn_q_b.") || has(".attn_output_a.") || has(".attn_output_b.");
++    return attn || (!std::strcmp(e,"all") && has("_shexp."));
++}
++inline void fake_w4(uint8_t* p,size_t bytes) { // blocks of 256: d, dmin (4 B), 12 B scales, 32 B high bits, 128 B low nibbles
++    for (uint8_t* b=p;b<p+bytes;b+=176) for (unsigned g=0;g<8;g++) {
++        uint8_t q[32]; unsigned odd=0;
++        const unsigned block=g/2,shift=(g%2)*4,bit=g; // 64 values share 32 low bytes and two high bits
++        uint8_t *lo=b+48+block*32,*hi=b+16;
++        for (unsigned i=0;i<32;i++) { q[i]=uint8_t(((lo[i]>>shift)&15)|(((hi[i]>>bit)&1)<<4)); odd+=q[i]&1; }
++        const unsigned base=odd>16; // keep odd levels when most values are odd
++        for (unsigned i=0;i<32;i++) {
++            int v=q[i];
++            if ((unsigned(v)&1)!=base) { v+=(i&1)?1:-1; if (v<int(base)) v+=2; if (v>int(30+base)) v-=2; }
++            lo[i]=uint8_t((lo[i]&~(15u<<shift))|((v&15)<<shift));
++            hi[i]=uint8_t((hi[i]&~(1u<<bit))|((v>>4)<<bit));
++        }
++    }
++}
++
+ // KFD creates a queue on sdma_copy, NOT sdma_upload. Prime each on a
+ // disposable slot before the dense stream. The post-registration USERPTR
+ // warmup is separate and still required before reading the registered pool.
+@@ -217,14 +243,18 @@ class RamEngine {
+         Sizes scratch;
+         for (unsigned r=0;r<3;r++) scratch[r]=base[r]+image.slot[r];
+         if (!prime_uploads(dev,scratch)) return false;
+-        std::vector<uint8_t> staging;
++        std::vector<uint8_t> staging; size_t w4_bytes=0;
+         for (auto& d:image.dense) {
+             if (dev.drain_requested()) return false;
+             if (d.info.mode==DenseSplitMode::CpuRam) {
+                 if (!g.stream_dense_slice(d.info.name,0,embedding,nullptr,&err) || embedding.size()!=image.cpu) return false;
+             } else for (unsigned r=0;r<3;r++) {
+-                if (!g.stream_dense_slice(d.info.name,r,staging,&d.slice[r],&err) || staging.size()!=d.info.card_bytes[r] ||
+-                    !dev.sdma_upload(r,base[r]+d.offset[r],staging.data(),staging.size())) return false;
++                if (!g.stream_dense_slice(d.info.name,r,staging,&d.slice[r],&err) || staging.size()!=d.info.card_bytes[r]) return false;
++                if (fake_w4_wanted(d.info.name,d.info.type)) {
++                    if (staging.size()%176) return false;
++                    fake_w4(staging.data(),staging.size()); w4_bytes+=staging.size();
++                }
++                if (!dev.sdma_upload(r,base[r]+d.offset[r],staging.data(),staging.size())) return false;
+                 if (!r && d.info.type==uint32_t(GgmlType::F32)) {
+                     if (staging.size()!=d.info.full_bytes || staging.size()%4) return false;
+                     d.host_f32.resize(staging.size()/4);
+@@ -232,6 +262,7 @@ class RamEngine {
+                 }
+             }
+         }
++        if (std::getenv("VJ_IQ_FAKE_W4")) { std::fprintf(stderr,"FAKE W4 bytes=%zu\n",w4_bytes); if (!w4_bytes) return false; }
+         std::vector<uint8_t>().swap(staging);
+         return embedding.size()==image.cpu && session.start(image.plan,resident,slots,image.cache_slots,
+             [&](const ram::LoadPlan::Blob& b,void* p)->size_t {
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index 5a260dc8..8c0c1a17 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1299,6 +1299,8 @@ vj_ds41_iq1m_gu_row1_f32_iq2xs tiled
+ vj_ds41_iq1m_gu_row1_m6_f32_iq2xs tiled
+ vj_ds41_iq1m_down_m6_f32_iq1m stream
+ vj_ds41_iq1m_down_m6_f32_iq1s stream
++vj_ds41_iq1m_down_m6_q8_iq1s stream
++vj_ds41_iq1m_gu_m6_q8_iq1s tiled
+ vj_ds41_iq1m_down_m6_f32_iq2s stream
+ vj_ds41_iq1m_down_m6_f32_iq2xs stream
+ vj_ds41_iq1m_down_m6_f32_iq2xxs stream
+diff --git a/ops/kernels/vj_ds41_iq1m_down6_iq1s_q8.hip b/ops/kernels/vj_ds41_iq1m_down6_iq1s_q8.hip
+new file mode 100644
+index 00000000..97a92ffd
+--- /dev/null
++++ b/ops/kernels/vj_ds41_iq1m_down6_iq1s_q8.hip
+@@ -0,0 +1,580 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Opt-in (VJ_IQ1S_Q8_DOT4=1, default OFF) IQ1_S Routed Down+Combine prototype v2 with
++// on-the-fly per-16-element Q8_1 (Q8_16) activation quantization and native gfx906
++// v_dot4_i32_i8 (IqDownM6F32Args ABI, zero extra launches, zero extra VRAM buffers).
++//
++// v2 Structural Upgrade (16 lanes/row = 16 weights = 2 octets/lane):
++// - block = 768 (12 waves = 48 x 16-lane sub-waves/WG), default G = 120 WGs (2 WGs/CU =
++//   24 waves/CU = 6 waves/SIMD at <= 40 VGPR, 26,752 B LDS <= 32 KiB).
++// - Each 16-lane sub-wave owns EXACTLY 1 output row (42..43 rows/WG <= 48 sub-waves ->
++//   ZERO has1 branch, ZERO dual-row register pressure, AHEAD=1 prefetch in ALL m=1..6 paths!).
++// - Half the VMEM loads (3 ushorts per 16w vs 6), half the scale/delta/cvt VALU (all 4 sdot4
++//   accumulate into one int32 dp), 4-step zero-swizzle DPP sum16!
++// - Direct 16 KiB int8x8 tab8[2048] + 9,216 B ea_q16[6][64] (6*64 = 384 <= 768 threads ->
++//   at most 1 Q8_16 group quantized per thread, zero loop!).
++#if !defined(VJ_IQ_CPU_CHECK) && !defined(VJ_DENSE_HOST_CHECK)
++#include <hip/hip_runtime.h>
++#endif
++#include <stdint.h>
++#include <math.h>
++#include "core/ggml_iq_tables.hpp"
++#include "ops/kernels/vj_ds41_iq1m_m6_abi.hpp"
++#include "ops/kernels/vj_ds41_iq1m_typed.hpp"
++
++#ifndef VJ_Q8_CACHE
++#define VJ_Q8_CACHE 2
++#endif
++
++using namespace vegajet::ds41_iq1m_abi;
++namespace iqt = vegajet::ggml_tables;
++
++namespace {
++
++constexpr unsigned kBlkBytes = 50u;
++constexpr unsigned kBlockThreads = 768u; // 12 waves = 48 x 16-lane sub-waves
++constexpr unsigned kSubWaves = 48u;      // 1 output row per 16-lane sub-wave (G >= 107 for H=5120)
++constexpr unsigned kDefaultGrid = 120u;  // 2 WGs/CU x 60 CUs = 24 waves/CU
++
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++#define GLOBAL
++#define CONST_PTR
++#else
++#define GLOBAL __attribute__((address_space(1)))
++#define CONST_PTR __attribute__((address_space(4)))
++#endif
++
++template<class T> __device__ __forceinline__ T GLOBAL* gptr(uint64_t a) {
++    return reinterpret_cast<T GLOBAL*>(a);
++}
++template<class T> __device__ __forceinline__ const T CONST_PTR* cptr(uint64_t a) {
++    return reinterpret_cast<const T CONST_PTR*>(a);
++}
++__device__ __forceinline__ unsigned u32_uni(unsigned v) {
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++    return v;
++#else
++    return __builtin_amdgcn_readfirstlane(v);
++#endif
++}
++__device__ __forceinline__ uint32_t ubfe(uint32_t v, uint32_t off, uint32_t w) {
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++    return (v >> off) & ((1u << w) - 1u);
++#else
++    return __builtin_amdgcn_ubfe(v, off, w);
++#endif
++}
++__device__ __forceinline__ int32_t sdot4(uint32_t a, uint32_t b, int32_t acc) {
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++    for (unsigned j = 0; j < 4u; ++j) {
++        const int8_t sa = int8_t((a >> (8u * j)) & 0xFFu);
++        const int8_t sb = int8_t((b >> (8u * j)) & 0xFFu);
++        acc += int32_t(sa) * int32_t(sb);
++    }
++    return acc;
++#else
++    return __builtin_amdgcn_sdot4(int32_t(a), int32_t(b), acc, false);
++#endif
++}
++
++constexpr uint32_t trit_i8_byte(unsigned c) {
++    return (c & 1u) ? 0x00u : ((c & 2u) ? 0x01u : 0xFFu);
++}
++
++struct alignas(8) Trit8 { uint32_t w0, w1; };
++struct Tab8I8Table { Trit8 e[2048]; };
++
++constexpr Tab8I8Table build_tab8_i8() {
++    Tab8I8Table t{};
++    for (unsigned i = 0; i < 2048u; ++i) {
++        const unsigned g = iqt::iq1s_grid_u16[i];
++        uint32_t w0 = 0u, w1 = 0u;
++        for (unsigned j = 0; j < 4u; ++j) {
++            w0 |= trit_i8_byte((g >> (2u * j)) & 3u) << (8u * j);
++            w1 |= trit_i8_byte((g >> (2u * (j + 4u))) & 3u) << (8u * j);
++        }
++        t.e[i] = {w0, w1};
++    }
++    return t;
++}
++alignas(16) inline constexpr Tab8I8Table kTab8I8 = build_tab8_i8();
++
++// Per-16-element Q8_1 (24 B = 1 ds_read_b128 + 1 ds_read_b64):
++// Split into two aligned arrays in LDS so both reads have zero bank conflicts across 16 lanes!
++struct alignas(16) Q8Vec4 { uint32_t a0, a1, a2, a3; }; // 16 B = 16 int8 activations
++struct alignas(8)  Q8Meta { float dx16, sx16; };         //  8 B = scale + exact 0.125*sum(x[0..15])
++
++struct alignas(16) DownQ8Lds {
++    Trit8  tab8[2048];     // 16,384 B: direct int8x8 trits
++    Q8Vec4 ea_q[6][64];    //  6,144 B: up to 6 slots x 64 groups of 16 (inter <= 1024)
++    Q8Meta ea_m[6][64];    //  3,072 B: dx16, sx16 per group
++    float  tacc[6][48];    //  1,152 B: per-token accumulators for m >= 2
++};                         // TOTAL = 26,752 B (<= 32 KiB -> 2 WGs/CU = 24 waves/CU!)
++
++__device__ __forceinline__ uint32_t pack_q8_4(float x0, float x1, float x2, float x3, float inv) {
++    const int i0 = int(fminf(127.0f, fmaxf(-127.0f, rintf(x0 * inv))));
++    const int i1 = int(fminf(127.0f, fmaxf(-127.0f, rintf(x1 * inv))));
++    const int i2 = int(fminf(127.0f, fmaxf(-127.0f, rintf(x2 * inv))));
++    const int i3 = int(fminf(127.0f, fmaxf(-127.0f, rintf(x3 * inv))));
++    return (uint32_t(i0) & 0xFFu)
++         | ((uint32_t(i1) & 0xFFu) << 8)
++         | ((uint32_t(i2) & 0xFFu) << 16)
++         | ((uint32_t(i3) & 0xFFu) << 24);
++}
++
++__device__ __forceinline__ void quant_16_to_lds(
++    const float GLOBAL* ep, DownQ8Lds& lds, unsigned slot, unsigned grp)
++{
++    float xv[16];
++    __builtin_memcpy(xv + 0,  ep + 0,  16);
++    __builtin_memcpy(xv + 4,  ep + 4,  16);
++    __builtin_memcpy(xv + 8,  ep + 8,  16);
++    __builtin_memcpy(xv + 12, ep + 12, 16);
++    const float am0 = fmaxf(fmaxf(fmaxf(fabsf(xv[0]), fabsf(xv[1])), fmaxf(fabsf(xv[2]), fabsf(xv[3]))),
++                            fmaxf(fmaxf(fabsf(xv[4]), fabsf(xv[5])), fmaxf(fabsf(xv[6]), fabsf(xv[7]))));
++    const float am1 = fmaxf(fmaxf(fmaxf(fabsf(xv[8]), fabsf(xv[9])), fmaxf(fabsf(xv[10]), fabsf(xv[11]))),
++                            fmaxf(fmaxf(fabsf(xv[12]), fabsf(xv[13])), fmaxf(fabsf(xv[14]), fabsf(xv[15]))));
++    const float amax = fmaxf(am0, am1);
++    const float dx = amax * (1.0f / 127.0f);
++    const float inv = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
++    const float s0 = ((xv[0] + xv[1]) + (xv[2] + xv[3])) + ((xv[4] + xv[5]) + (xv[6] + xv[7]));
++    const float s1 = ((xv[8] + xv[9]) + (xv[10] + xv[11])) + ((xv[12] + xv[13]) + (xv[14] + xv[15]));
++    lds.ea_q[slot][grp] = {
++        pack_q8_4(xv[0],  xv[1],  xv[2],  xv[3],  inv),
++        pack_q8_4(xv[4],  xv[5],  xv[6],  xv[7],  inv),
++        pack_q8_4(xv[8],  xv[9],  xv[10], xv[11], inv),
++        pack_q8_4(xv[12], xv[13], xv[14], xv[15], inv)
++    };
++    lds.ea_m[slot][grp] = {dx, 0.125f * (s0 + s1)};
++}
++
++__device__ __forceinline__ Trit8 read_tab8(const DownQ8Lds& lds, uint32_t idx) {
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++    return lds.tab8[idx];
++#else
++    using LdsU64 = const uint64_t __attribute__((address_space(3)));
++    uint32_t off;
++    asm("v_lshlrev_b32_e32 %0, 3, %1" : "=v"(off) : "v"(idx));
++    const uint32_t base = uint32_t(reinterpret_cast<uintptr_t>((LdsU64*)lds.tab8));
++    const uint64_t raw = *reinterpret_cast<LdsU64*>(base + off);
++    return __builtin_bit_cast(Trit8, raw);
++#endif
++}
++
++__device__ __forceinline__ Q8Vec4 read_ea_q(const DownQ8Lds& lds, unsigned slot, unsigned grp) {
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++    return lds.ea_q[slot][grp];
++#else
++    using U32x4 = uint32_t __attribute__((ext_vector_type(4)));
++    using LdsU128 = const U32x4 __attribute__((address_space(3)));
++    const uint32_t base = uint32_t(reinterpret_cast<uintptr_t>((LdsU128*)&lds.ea_q[slot][0]));
++    const U32x4 v = *reinterpret_cast<LdsU128*>(base + (grp << 4));
++    return __builtin_bit_cast(Q8Vec4, v);
++#endif
++}
++
++__device__ __forceinline__ Q8Meta read_ea_m(const DownQ8Lds& lds, unsigned slot, unsigned grp) {
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++    return lds.ea_m[slot][grp];
++#else
++    using LdsU64 = const uint64_t __attribute__((address_space(3)));
++    const uint32_t base = uint32_t(reinterpret_cast<uintptr_t>((LdsU64*)&lds.ea_m[slot][0]));
++    const uint64_t v = *reinterpret_cast<LdsU64*>(base + (grp << 3));
++    return __builtin_bit_cast(Q8Meta, v);
++#endif
++}
++
++struct Raw16 { uint32_t d, q01, h; };
++
++struct WStream {
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++    const uint8_t* ptr;
++    unsigned size;
++    WStream(uint64_t a, unsigned bytes) : ptr(reinterpret_cast<const uint8_t*>(a)), size(bytes) {}
++    Raw16 load(unsigned vd, unsigned vq, unsigned vh, unsigned soff) const {
++        if (soff + vh + 2u > size) return {0u, 0u, 0u};
++        uint16_t d, q, h;
++        __builtin_memcpy(&d, ptr + soff + vd, 2);
++        __builtin_memcpy(&q, ptr + soff + vq, 2);
++        __builtin_memcpy(&h, ptr + soff + vh, 2);
++        return {d, q, h};
++    }
++#else
++    __amdgpu_buffer_rsrc_t r;
++    __device__ __forceinline__ WStream(uint64_t a, unsigned bytes)
++        : r(__builtin_amdgcn_make_buffer_rsrc(reinterpret_cast<void*>(a), 0, bytes, kTritDescriptor)) {}
++    __device__ __forceinline__ Raw16 load(unsigned vd, unsigned vq, unsigned vh, unsigned soff) const {
++        const uint32_t d = __builtin_amdgcn_raw_buffer_load_b16(r, vd, soff, VJ_Q8_CACHE);
++        const uint32_t q = __builtin_amdgcn_raw_buffer_load_b16(r, vq, soff, VJ_Q8_CACHE);
++        const uint32_t h = __builtin_amdgcn_raw_buffer_load_b16(r, vh, soff, VJ_Q8_CACHE);
++        return {d, q, h};
++    }
++#endif
++};
++
++struct Dec16 { Trit8 e0, e1; float dl; uint32_t h_sign; };
++
++__device__ __forceinline__ Dec16 decode16(const DownQ8Lds& lds, const Raw16& f, unsigned shift0) {
++    const uint32_t h6 = f.h >> shift0;
++    const uint32_t i0 = (f.q01 & 0xFFu) | ((h6 & 7u) << 8);
++    const uint32_t i1 = (f.q01 >> 8)    | (ubfe(h6, 3u, 3u) << 8);
++    const Trit8 e0 = read_tab8(lds, i0);
++    const Trit8 e1 = read_tab8(lds, i1);
++    const float d_f = float(__builtin_bit_cast(_Float16, uint16_t(f.d)));
++    const float sc = float((ubfe(f.h, 12u, 3u) << 1) | 1u);
++    return {e0, e1, d_f * sc, (f.h & 0x8000u) << 16};
++}
++
++__device__ __forceinline__ float apply16(const Dec16& dw, const Q8Vec4& q, const Q8Meta& m, float acc) {
++    int32_t dp = sdot4(dw.e0.w0, q.a0, 0);
++    dp = sdot4(dw.e0.w1, q.a1, dp);
++    dp = sdot4(dw.e1.w0, q.a2, dp);
++    dp = sdot4(dw.e1.w1, q.a3, dp);
++    const float s_signed = __builtin_bit_cast(float, __builtin_bit_cast(uint32_t, m.sx16) ^ dw.h_sign);
++    const float dot16 = fmaf(float(dp), m.dx16, s_signed);
++    return fmaf(dw.dl, dot16, acc);
++}
++
++#if !defined(VJ_IQ_CPU_CHECK) && !defined(VJ_DENSE_HOST_CHECK)
++__device__ __forceinline__ float sum16_to_lane15(float v) {
++    asm volatile(
++        "s_nop 1\n\t"
++        "v_add_f32_dpp %0, %0, %0 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "s_nop 1\n\t"
++        "v_add_f32_dpp %0, %0, %0 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "s_nop 1\n\t"
++        "v_add_f32_dpp %0, %0, %0 row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "s_nop 1\n\t"
++        "v_add_f32_dpp %0, %0, %0 row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:0"
++        : "+v"(v));
++    return v;
++}
++__device__ __forceinline__ void sum16_pair_to_lane15(float& a, float& b) {
++    asm volatile(
++        "s_nop 1\n\t"
++        "v_add_f32_dpp %0, %0, %0 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "s_nop 0\n\t"
++        "v_add_f32_dpp %0, %0, %0 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "s_nop 0\n\t"
++        "v_add_f32_dpp %0, %0, %0 row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "s_nop 0\n\t"
++        "v_add_f32_dpp %0, %0, %0 row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:0"
++        : "+v"(a), "+v"(b));
++}
++__device__ __forceinline__ void sum16_triple_to_lane15(float& a, float& b, float& c) {
++    asm volatile(
++        "s_nop 1\n\t"
++        "v_add_f32_dpp %0, %0, %0 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %2, %2, %2 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %0, %0, %0 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %2, %2, %2 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %0, %0, %0 row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %2, %2, %2 row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %0, %0, %0 row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %2, %2, %2 row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:0"
++        : "+v"(a), "+v"(b), "+v"(c));
++}
++#endif
++
++} // namespace
++
++#if !defined(VJ_IQ_CPU_CHECK) && !defined(VJ_DENSE_HOST_CHECK)
++extern "C" __global__ __launch_bounds__(kBlockThreads, 6)
++void vj_ds41_iq1m_down_m6_q8_iq1s(IqDownM6F32Args a) {
++    if (a.abi != kM6AbiMagic || !a.hidden || !a.n_tokens || a.n_tokens > kM6MaxRows) return;
++    const unsigned G = u32_uni(a.pad0 ? a.pad0 : kDefaultGrid);
++    const unsigned wg = u32_uni(blockIdx.x);
++    if (wg >= G) return;
++    const unsigned hidden = u32_uni(a.hidden);
++    const unsigned r_begin = u32_uni((hidden * wg) / G);
++    const unsigned r_end = u32_uni((hidden * (wg + 1u)) / G);
++    const unsigned n_rows = u32_uni(r_end - r_begin);
++    if (!n_rows || n_rows > kSubWaves) return;
++
++    const unsigned tid = threadIdx.x;
++    const unsigned wave = u32_uni(tid >> 6); // 0..11
++
++    __shared__ DownQ8Lds lds;
++    {
++        auto* dst = reinterpret_cast<uint8_t*>(lds.tab8);
++        const auto* src = reinterpret_cast<const uint8_t*>(kTab8I8.e);
++        __builtin_memcpy(dst + tid * 16u, src + tid * 16u, 16);
++        if (tid < 256u) __builtin_memcpy(dst + (tid + 768u) * 16u, src + (tid + 768u) * 16u, 16);
++    }
++
++    const auto* tasks_u32 = cptr<uint32_t>(a.tasks_ptr);
++    const unsigned n_tasks = u32_uni(a.n_tasks);
++    const unsigned n_tokens = u32_uni(a.n_tokens);
++    const unsigned ea_stride = u32_uni(a.ea_stride_elems);
++    const unsigned y_stride = u32_uni(a.y_stride_elems);
++
++    bool fast_m1 = (n_tokens == 1u && n_tasks <= 6u);
++    if (fast_m1) {
++        for (unsigned i = 0; i < n_tasks; ++i) {
++            const auto* tw = tasks_u32 + (uint64_t(i) << 4);
++            const unsigned meta = u32_uni(tw[7]);
++            const unsigned tok0 = u32_uni(tw[8]) & 0xFFu;
++            if ((meta & 0xFFFFu) != 1u || tok0 != 0u) { fast_m1 = false; break; }
++        }
++    }
++
++    const unsigned r_wave = u32_uni(r_begin + (wave << 2)); // 4 rows per Wave64
++    const unsigned rows_span_uni = u32_uni((r_end > r_wave) ? (r_end - r_wave) : 0u);
++
++    if (fast_m1) {
++        // Quantize ALL <=6 slots' ea_f32 in 1 shot: 6 * 64 = 384 <= 768 threads!
++        if (tid < n_tasks * 64u) {
++            const unsigned q_slot = tid >> 6;
++            const unsigned q_grp = tid & 63u;
++            const auto* tw = tasks_u32 + (uint64_t(q_slot) << 4);
++            const unsigned inter = tw[6];
++            if (inter <= 1024u && (inter & 255u) == 0u && q_grp < (inter >> 4)) {
++                const unsigned ea_base = tw[7] >> 16;
++                const auto* ep = gptr<const float>(a.ea_f32)
++                               + uint64_t(ea_base) * ea_stride + (q_grp << 4);
++                quant_16_to_lds(ep, lds, q_slot, q_grp);
++            }
++        }
++        __syncthreads();
++
++        const unsigned sw = tid >> 4; // 0..47 (1 row per 16-lane sub-wave!)
++        if (sw >= n_rows) return;
++        const unsigned q_in_wave = sw & 3u;
++        const unsigned l = tid & 15u;
++        const unsigned shift0 = 6u * (l & 1u);
++
++        float acc = 0.0f;
++        unsigned active = 0u;
++        #pragma nounroll
++        for (unsigned i = 0u; i < n_tasks; ++i) {
++            const auto* tw = tasks_u32 + (uint64_t(i) << 4);
++            const unsigned inter = u32_uni(tw[6]);
++            if (!inter || (inter & 255u) != 0u || inter > 1024u) continue;
++            const uint64_t down_ptr = uint64_t(u32_uni(tw[4])) | (uint64_t(u32_uni(tw[5])) << 32);
++            const float wt = __builtin_bit_cast(float, u32_uni(tw[10]));
++            active = 1u;
++            const unsigned n = inter >> 8;
++            const unsigned stride = u32_uni((n << 5) + (n << 4) + (n << 1)); // n * 50
++            const WStream ws(down_ptr + uint64_t(r_wave) * stride, u32_uni(rows_span_uni * stride));
++            unsigned roff;
++            asm("v_mul_u32_u24_e32 %0, %1, %2" : "=v"(roff) : "s"(stride), "v"(q_in_wave));
++            const unsigned vd = roff;
++            const unsigned vq = roff + 2u + (l << 1);
++            const unsigned vh = roff + 34u + 2u * (l >> 1);
++
++            float s = 0.0f;
++            Raw16 f = ws.load(vd, vq, vh, 0u);
++            unsigned soff = 0u;
++            #pragma nounroll
++            for (unsigned b = 0u; b + 1u < n; ++b) {
++                const unsigned nsoff = soff + kBlkBytes;
++                const Raw16 nf = ws.load(vd, vq, vh, nsoff);
++                const unsigned grp = (b << 4) + l;
++                const Q8Vec4 qv = read_ea_q(lds, i, grp);
++                const Q8Meta mv = read_ea_m(lds, i, grp);
++                __builtin_amdgcn_sched_barrier(0);
++                const Dec16 dw = decode16(lds, f, shift0);
++                __builtin_amdgcn_sched_barrier(0);
++                s = apply16(dw, qv, mv, s);
++                f = nf; soff = nsoff;
++            }
++            const unsigned grp = ((n - 1u) << 4) + l;
++            const Q8Vec4 qv = read_ea_q(lds, i, grp);
++            const Q8Meta mv = read_ea_m(lds, i, grp);
++            __builtin_amdgcn_sched_barrier(0);
++            const Dec16 dw = decode16(lds, f, shift0);
++            __builtin_amdgcn_sched_barrier(0);
++            s = apply16(dw, qv, mv, s);
++            acc = fmaf(wt, s, acc);
++        }
++        acc = sum16_to_lane15(acc);
++        if (l == 15u && (!a.add_to_out || active)) {
++            float GLOBAL* y0 = gptr<float>(a.y_out) + (r_begin + sw);
++            *y0 = a.add_to_out ? (*y0 + acc) : acc;
++        }
++        return;
++    }
++
++    // General path (m = 2..6 or n_tasks > 6): 1 row/sub-wave + AHEAD=1 prefetch + 3-token sharing!
++    if (tid < kM6MaxRows * kSubWaves) {
++        (&lds.tacc[0][0])[tid] = 0.0f;
++    }
++    __syncthreads();
++
++    unsigned active = 0u;
++    #pragma nounroll
++    for (unsigned i = 0u; i < n_tasks; ++i) {
++        const auto* tw = tasks_u32 + (uint64_t(i) << 4);
++        const unsigned inter = u32_uni(tw[6]);
++        const unsigned meta = u32_uni(tw[7]);
++        const unsigned m_rows = meta & 0xFFFFu;
++        const unsigned ea_base = meta >> 16;
++        const unsigned tok03 = u32_uni(tw[8]);
++        const unsigned tok47 = u32_uni(tw[9]);
++        const uint64_t down_ptr = uint64_t(u32_uni(tw[4])) | (uint64_t(u32_uni(tw[5])) << 32);
++        if (!inter || (inter & 255u) != 0u || inter > 1024u || !m_rows || m_rows > kM6MaxRows) continue;
++
++        if (i > 0u) __syncthreads();
++        {
++            unsigned qtid = tid;
++            asm("" : "+v"(qtid));
++            if (qtid < m_rows * 64u) {
++                const unsigned q_k = qtid >> 6;
++                const unsigned q_grp = qtid & 63u;
++                if (q_grp < (inter >> 4)) {
++                    const auto* ep = gptr<const float>(a.ea_f32)
++                                   + uint64_t(ea_base + q_k) * ea_stride + (q_grp << 4);
++                    quant_16_to_lds(ep, lds, q_k, q_grp);
++                }
++            }
++        }
++        __syncthreads();
++
++        unsigned ctid = tid;
++        asm("" : "+v"(ctid));
++        const unsigned sw = ctid >> 4;
++        if (sw >= n_rows) continue;
++        const unsigned q_in_wave = sw & 3u;
++        const unsigned l = ctid & 15u;
++        const unsigned shift0 = 6u * (l & 1u);
++
++        const unsigned n = inter >> 8;
++        const unsigned stride = u32_uni((n << 5) + (n << 4) + (n << 1));
++        const WStream ws(down_ptr + uint64_t(r_wave) * stride, u32_uni(rows_span_uni * stride));
++        unsigned roff;
++        asm("v_mul_u32_u24_e32 %0, %1, %2" : "=v"(roff) : "s"(stride), "v"(q_in_wave));
++        const unsigned vd = roff;
++        const unsigned vq = roff + 2u + (l << 1);
++        const unsigned vh = roff + 34u + 2u * (l >> 1);
++
++        auto get_tok = [&](unsigned kk) {
++            return (kk < 4u) ? ((tok03 >> (8u * kk)) & 0xFFu)
++                             : ((tok47 >> (8u * (kk - 4u))) & 0xFFu);
++        };
++
++        unsigned k = 0u;
++        #pragma nounroll
++        while (k + 2u < m_rows) {
++            const unsigned tokA = get_tok(k), tokB = get_tok(k + 1u), tokC = get_tok(k + 2u);
++            if (tokA >= n_tokens || tokB >= n_tokens || tokC >= n_tokens) { k += 3u; continue; }
++            active |= (1u << tokA) | (1u << tokB) | (1u << tokC);
++            const float wA = __builtin_bit_cast(float, u32_uni(tw[10u + k]));
++            const float wB = __builtin_bit_cast(float, u32_uni(tw[11u + k]));
++            const float wC = __builtin_bit_cast(float, u32_uni(tw[12u + k]));
++            float sA = 0.0f, sB = 0.0f, sC = 0.0f;
++            Raw16 f = ws.load(vd, vq, vh, 0u);
++            unsigned soff = 0u;
++            #pragma nounroll
++            for (unsigned b = 0u; b + 1u < n; ++b) {
++                const unsigned nsoff = soff + kBlkBytes;
++                const Raw16 nf = ws.load(vd, vq, vh, nsoff);
++                __builtin_amdgcn_sched_barrier(0);
++                const Dec16 dw = decode16(lds, f, shift0);
++                const unsigned grp = (b << 4) + l;
++                sA = apply16(dw, read_ea_q(lds, k,      grp), read_ea_m(lds, k,      grp), sA);
++                sB = apply16(dw, read_ea_q(lds, k + 1u, grp), read_ea_m(lds, k + 1u, grp), sB);
++                sC = apply16(dw, read_ea_q(lds, k + 2u, grp), read_ea_m(lds, k + 2u, grp), sC);
++                f = nf; soff = nsoff;
++            }
++            {
++                const Dec16 dw = decode16(lds, f, shift0);
++                const unsigned grp = ((n - 1u) << 4) + l;
++                sA = apply16(dw, read_ea_q(lds, k,      grp), read_ea_m(lds, k,      grp), sA);
++                sB = apply16(dw, read_ea_q(lds, k + 1u, grp), read_ea_m(lds, k + 1u, grp), sB);
++                sC = apply16(dw, read_ea_q(lds, k + 2u, grp), read_ea_m(lds, k + 2u, grp), sC);
++            }
++            sum16_triple_to_lane15(sA, sB, sC);
++            if (l == 15u) {
++                lds.tacc[tokA][sw] = fmaf(wA, sA, lds.tacc[tokA][sw]);
++                lds.tacc[tokB][sw] = fmaf(wB, sB, lds.tacc[tokB][sw]);
++                lds.tacc[tokC][sw] = fmaf(wC, sC, lds.tacc[tokC][sw]);
++            }
++            k += 3u;
++        }
++        #pragma nounroll
++        for (; k + 1u < m_rows; k += 2u) {
++            const unsigned tokA = get_tok(k), tokB = get_tok(k + 1u);
++            if (tokA >= n_tokens || tokB >= n_tokens) continue;
++            active |= (1u << tokA) | (1u << tokB);
++            const float wA = __builtin_bit_cast(float, u32_uni(tw[10u + k]));
++            const float wB = __builtin_bit_cast(float, u32_uni(tw[11u + k]));
++            float sA = 0.0f, sB = 0.0f;
++            Raw16 f = ws.load(vd, vq, vh, 0u);
++            unsigned soff = 0u;
++            #pragma nounroll
++            for (unsigned b = 0u; b + 1u < n; ++b) {
++                const unsigned nsoff = soff + kBlkBytes;
++                const Raw16 nf = ws.load(vd, vq, vh, nsoff);
++                __builtin_amdgcn_sched_barrier(0);
++                const Dec16 dw = decode16(lds, f, shift0);
++                const unsigned grp = (b << 4) + l;
++                sA = apply16(dw, read_ea_q(lds, k,      grp), read_ea_m(lds, k,      grp), sA);
++                sB = apply16(dw, read_ea_q(lds, k + 1u, grp), read_ea_m(lds, k + 1u, grp), sB);
++                f = nf; soff = nsoff;
++            }
++            {
++                const Dec16 dw = decode16(lds, f, shift0);
++                const unsigned grp = ((n - 1u) << 4) + l;
++                sA = apply16(dw, read_ea_q(lds, k,      grp), read_ea_m(lds, k,      grp), sA);
++                sB = apply16(dw, read_ea_q(lds, k + 1u, grp), read_ea_m(lds, k + 1u, grp), sB);
++            }
++            sum16_pair_to_lane15(sA, sB);
++            if (l == 15u) {
++                lds.tacc[tokA][sw] = fmaf(wA, sA, lds.tacc[tokA][sw]);
++                lds.tacc[tokB][sw] = fmaf(wB, sB, lds.tacc[tokB][sw]);
++            }
++        }
++        if (k < m_rows) {
++            const unsigned tok = get_tok(k);
++            if (tok < n_tokens) {
++                active |= (1u << tok);
++                const float wt = __builtin_bit_cast(float, u32_uni(tw[10u + k]));
++                float s = 0.0f;
++                Raw16 f = ws.load(vd, vq, vh, 0u);
++                unsigned soff = 0u;
++                #pragma nounroll
++                for (unsigned b = 0u; b + 1u < n; ++b) {
++                    const unsigned nsoff = soff + kBlkBytes;
++                    const Raw16 nf = ws.load(vd, vq, vh, nsoff);
++                    const unsigned grp = (b << 4) + l;
++                    const Q8Vec4 qv = read_ea_q(lds, k, grp);
++                    const Q8Meta mv = read_ea_m(lds, k, grp);
++                    __builtin_amdgcn_sched_barrier(0);
++                    const Dec16 dw = decode16(lds, f, shift0);
++                    __builtin_amdgcn_sched_barrier(0);
++                    s = apply16(dw, qv, mv, s);
++                    f = nf; soff = nsoff;
++                }
++                {
++                    const unsigned grp = ((n - 1u) << 4) + l;
++                    const Q8Vec4 qv = read_ea_q(lds, k, grp);
++                    const Q8Meta mv = read_ea_m(lds, k, grp);
++                    __builtin_amdgcn_sched_barrier(0);
++                    const Dec16 dw = decode16(lds, f, shift0);
++                    __builtin_amdgcn_sched_barrier(0);
++                    s = apply16(dw, qv, mv, s);
++                }
++                s = sum16_to_lane15(s);
++                if (l == 15u) lds.tacc[tok][sw] = fmaf(wt, s, lds.tacc[tok][sw]);
++            }
++        }
++    }
++    __syncthreads();
++    if (tid < n_tokens * kSubWaves) {
++        const unsigned tok = tid / kSubWaves;
++        const unsigned rl = tid - tok * kSubWaves;
++        if (rl < n_rows && (!a.add_to_out || (active & (1u << tok)))) {
++            const float v = lds.tacc[tok][rl];
++            float GLOBAL* out = gptr<float>(a.y_out) + uint64_t(tok) * y_stride + r_begin + rl;
++            *out = a.add_to_out ? (*out + v) : v;
++        }
++    }
++}
++#endif
+diff --git a/ops/kernels/vj_ds41_iq1m_gu6_iq1s_q8.hip b/ops/kernels/vj_ds41_iq1m_gu6_iq1s_q8.hip
+new file mode 100644
+index 00000000..61b9ddae
+--- /dev/null
++++ b/ops/kernels/vj_ds41_iq1m_gu6_iq1s_q8.hip
+@@ -0,0 +1,520 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Opt-in (VJ_IQ1S_Q8_DOT4=1, default OFF) IQ1_S Routed Gate+Up+SwiGLU prototype v2 with
++// stationary on-the-fly per-16-element Q8_1 (Q8_16) activation quantization and native
++// gfx906 v_dot4_i32_i8 (IqGuM6F32Args ABI, zero extra launches, zero extra VRAM buffers).
++//
++// v2 Occupancy & Pipeline Upgrade:
++// - Q8_16 (6 VGPRs/token: a0..a3, dx16, exact FP32 sx16): all 4 sdot4 accumulate into ONE
++//   int32 dp -> 1 v_cvt_f32_i32 + 1 v_fmac_f32 per 16 weights!
++// - Peak VGPR <= 40 (6 waves/SIMD -> GUARANTEED 3 WGs/CU = 15 waves/CU, 1 residency batch
++//   for 180 WGs at m=1! v1 had 62 VGPR which capped 5-wave WGs at 2 WGs/CU = 2 batches!).
++// - kPartSlots = 26 (20,544 B LDS, identical to gu_row1 -> 1 tile pass, 1 barrier at m=1!).
++// - m_rows>=2 shares Gate/Up decode across 2 tokens at a time (12 VGPRs for xA+xB -> <=40 VGPR!).
++#if !defined(VJ_IQ_CPU_CHECK) && !defined(VJ_DENSE_HOST_CHECK)
++#include <hip/hip_runtime.h>
++#endif
++#include <stdint.h>
++#include <math.h>
++#include "core/ggml_iq_tables.hpp"
++#include "ops/kernels/vj_ds41_iq1m_m6_abi.hpp"
++#include "ops/kernels/vj_ds41_iq1m_typed.hpp"
++
++#ifndef VJ_Q8_CACHE
++#define VJ_Q8_CACHE 2
++#endif
++
++using namespace vegajet::ds41_iq1m_abi;
++namespace iqt = vegajet::ggml_tables;
++
++namespace {
++
++constexpr unsigned kBlkBytes = 50u;
++constexpr unsigned kMaxBlks = 20u;     // hidden <= 5120
++constexpr unsigned kThreads = 320u;    // 5 waves = 20 superblocks * 16 lanes
++constexpr unsigned kPartSlots = 26u;   // part[26][2][20] = 4,160 B -> total LDS 20,544 B (3 WGs/CU!)
++constexpr unsigned kDefaultRpg = 26u;  // 768 / 26 -> 30 WGs/task x 6 = 180 WGs (1 exact batch!)
++
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++#define GLOBAL
++#define CONST_PTR
++#else
++#define GLOBAL __attribute__((address_space(1)))
++#define CONST_PTR __attribute__((address_space(4)))
++#endif
++
++template<class T> __device__ __forceinline__ T GLOBAL* gptr(uint64_t a) {
++    return reinterpret_cast<T GLOBAL*>(a);
++}
++template<class T> __device__ __forceinline__ const T CONST_PTR* cptr(uint64_t a) {
++    return reinterpret_cast<const T CONST_PTR*>(a);
++}
++__device__ __forceinline__ unsigned u32_uni(unsigned v) {
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++    return v;
++#else
++    return __builtin_amdgcn_readfirstlane(v);
++#endif
++}
++__device__ __forceinline__ uint32_t ubfe(uint32_t v, uint32_t off, uint32_t w) {
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++    return (v >> off) & ((1u << w) - 1u);
++#else
++    return __builtin_amdgcn_ubfe(v, off, w);
++#endif
++}
++__device__ __forceinline__ int32_t sdot4(uint32_t a, uint32_t b, int32_t acc) {
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++    for (unsigned j = 0; j < 4u; ++j) {
++        const int8_t sa = int8_t((a >> (8u * j)) & 0xFFu);
++        const int8_t sb = int8_t((b >> (8u * j)) & 0xFFu);
++        acc += int32_t(sa) * int32_t(sb);
++    }
++    return acc;
++#else
++    return __builtin_amdgcn_sdot4(int32_t(a), int32_t(b), acc, false);
++#endif
++}
++
++__device__ __forceinline__ float swiglu(float g, float u, float c) {
++    if (c > 0.0f) {
++        g = fminf(c, g); // DS4.1-1214: upper limit only on gate
++        u = fminf(c, fmaxf(-c, u));
++    }
++    return (g * (1.0f / (1.0f + __expf(-g)))) * u;
++}
++
++constexpr uint32_t trit_i8_byte(unsigned c) {
++    return (c & 1u) ? 0x00u : ((c & 2u) ? 0x01u : 0xFFu);
++}
++
++struct alignas(8) Trit8 { uint32_t w0, w1; };
++struct Tab8I8Table { Trit8 e[2048]; };
++
++constexpr Tab8I8Table build_tab8_i8() {
++    Tab8I8Table t{};
++    for (unsigned i = 0; i < 2048u; ++i) {
++        const unsigned g = iqt::iq1s_grid_u16[i];
++        uint32_t w0 = 0u, w1 = 0u;
++        for (unsigned j = 0; j < 4u; ++j) {
++            w0 |= trit_i8_byte((g >> (2u * j)) & 3u) << (8u * j);
++            w1 |= trit_i8_byte((g >> (2u * (j + 4u))) & 3u) << (8u * j);
++        }
++        t.e[i] = {w0, w1};
++    }
++    return t;
++}
++alignas(16) inline constexpr Tab8I8Table kTab8I8 = build_tab8_i8();
++
++struct alignas(16) GuQ8Lds {
++    Trit8 tab8[2048];                    // 16,384 B
++    float part[kPartSlots][2][kMaxBlks]; //  4,160 B -> 20,544 B (3 WGs/CU = 15 waves/CU!)
++};
++
++__device__ __forceinline__ void init_lds(GuQ8Lds& lds, unsigned tid) {
++    auto* dst = reinterpret_cast<uint8_t*>(lds.tab8);
++    const auto* src = reinterpret_cast<const uint8_t*>(kTab8I8.e);
++    __builtin_memcpy(dst + tid * 16u, src + tid * 16u, 16);
++    __builtin_memcpy(dst + (tid + 320u) * 16u, src + (tid + 320u) * 16u, 16);
++    __builtin_memcpy(dst + (tid + 640u) * 16u, src + (tid + 640u) * 16u, 16);
++    if (tid < 64u) __builtin_memcpy(dst + (tid + 960u) * 16u, src + (tid + 960u) * 16u, 16);
++}
++
++__device__ __forceinline__ Trit8 read_tab8(const GuQ8Lds& lds, uint32_t idx) {
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++    return lds.tab8[idx];
++#else
++    using LdsU64 = const uint64_t __attribute__((address_space(3)));
++    uint32_t off;
++    asm("v_lshlrev_b32_e32 %0, 3, %1" : "=v"(off) : "v"(idx));
++    const uint32_t base = uint32_t(reinterpret_cast<uintptr_t>((LdsU64*)lds.tab8));
++    const uint64_t raw = *reinterpret_cast<LdsU64*>(base + off);
++    return __builtin_bit_cast(Trit8, raw);
++#endif
++}
++
++__device__ __forceinline__ uint32_t pack_q8_4(float x0, float x1, float x2, float x3, float inv) {
++    const int i0 = int(fminf(127.0f, fmaxf(-127.0f, rintf(x0 * inv))));
++    const int i1 = int(fminf(127.0f, fmaxf(-127.0f, rintf(x1 * inv))));
++    const int i2 = int(fminf(127.0f, fmaxf(-127.0f, rintf(x2 * inv))));
++    const int i3 = int(fminf(127.0f, fmaxf(-127.0f, rintf(x3 * inv))));
++    return (uint32_t(i0) & 0xFFu)
++         | ((uint32_t(i1) & 0xFFu) << 8)
++         | ((uint32_t(i2) & 0xFFu) << 16)
++         | ((uint32_t(i3) & 0xFFu) << 24);
++}
++
++// 6 VGPRs per token!
++struct Q8X16 {
++    uint32_t a0, a1, a2, a3;
++    float    dx16;
++    float    sx16; // exact 0.125f * sum(x[0..15])
++};
++
++__device__ __forceinline__ Q8X16 load_q8x16(uint64_t x_row_va, unsigned blk, unsigned l, unsigned nblk) {
++    if (blk >= nblk) return {0u, 0u, 0u, 0u, 0.0f, 0.0f};
++    const auto* xp = gptr<const float>(x_row_va) + (blk << 8) + (l << 4);
++    float xv[16];
++    __builtin_memcpy(xv + 0,  xp + 0,  16);
++    __builtin_memcpy(xv + 4,  xp + 4,  16);
++    __builtin_memcpy(xv + 8,  xp + 8,  16);
++    __builtin_memcpy(xv + 12, xp + 12, 16);
++
++    const float am0 = fmaxf(fmaxf(fmaxf(fabsf(xv[0]), fabsf(xv[1])), fmaxf(fabsf(xv[2]), fabsf(xv[3]))),
++                            fmaxf(fmaxf(fabsf(xv[4]), fabsf(xv[5])), fmaxf(fabsf(xv[6]), fabsf(xv[7]))));
++    const float am1 = fmaxf(fmaxf(fmaxf(fabsf(xv[8]), fabsf(xv[9])), fmaxf(fabsf(xv[10]), fabsf(xv[11]))),
++                            fmaxf(fmaxf(fabsf(xv[12]), fabsf(xv[13])), fmaxf(fabsf(xv[14]), fabsf(xv[15]))));
++    const float amax = fmaxf(am0, am1);
++    const float dx = amax * (1.0f / 127.0f), inv = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
++    const float s0 = ((xv[0] + xv[1]) + (xv[2] + xv[3])) + ((xv[4] + xv[5]) + (xv[6] + xv[7]));
++    const float s1 = ((xv[8] + xv[9]) + (xv[10] + xv[11])) + ((xv[12] + xv[13]) + (xv[14] + xv[15]));
++    return {pack_q8_4(xv[0],  xv[1],  xv[2],  xv[3],  inv),
++            pack_q8_4(xv[4],  xv[5],  xv[6],  xv[7],  inv),
++            pack_q8_4(xv[8],  xv[9],  xv[10], xv[11], inv),
++            pack_q8_4(xv[12], xv[13], xv[14], xv[15], inv),
++            dx,
++            0.125f * (s0 + s1)};
++}
++
++struct Raw16 { uint32_t d, q01, h; };
++
++struct WStream {
++#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
++    const uint8_t* ptr;
++    unsigned size;
++    WStream(uint64_t a, unsigned bytes) : ptr(reinterpret_cast<const uint8_t*>(a)), size(bytes) {}
++    Raw16 load(unsigned vd, unsigned vq, unsigned vh, unsigned soff) const {
++        if (soff + vh + 2u > size) return {0u, 0u, 0u};
++        uint16_t d, q, h;
++        __builtin_memcpy(&d, ptr + soff + vd, 2);
++        __builtin_memcpy(&q, ptr + soff + vq, 2);
++        __builtin_memcpy(&h, ptr + soff + vh, 2);
++        return {d, q, h};
++    }
++#else
++    __amdgpu_buffer_rsrc_t r;
++    __device__ __forceinline__ WStream(uint64_t a, unsigned bytes)
++        : r(__builtin_amdgcn_make_buffer_rsrc(reinterpret_cast<void*>(a), 0, bytes, kTritDescriptor)) {}
++    __device__ __forceinline__ Raw16 load(unsigned vd, unsigned vq, unsigned vh, unsigned soff) const {
++        const uint32_t d = __builtin_amdgcn_raw_buffer_load_b16(r, vd, soff, VJ_Q8_CACHE);
++        const uint32_t q = __builtin_amdgcn_raw_buffer_load_b16(r, vq, soff, VJ_Q8_CACHE);
++        const uint32_t h = __builtin_amdgcn_raw_buffer_load_b16(r, vh, soff, VJ_Q8_CACHE);
++        return {d, q, h};
++    }
++#endif
++};
++
++struct Dec16 { Trit8 e0, e1; float dl; uint32_t h_sign; };
++
++__device__ __forceinline__ Dec16 decode16(const GuQ8Lds& lds, const Raw16& r, unsigned shift0) {
++    const uint32_t h6 = r.h >> shift0;
++    const uint32_t i0 = (r.q01 & 0xFFu) | ((h6 & 7u) << 8);
++    const uint32_t i1 = (r.q01 >> 8)    | (ubfe(h6, 3u, 3u) << 8);
++    const Trit8 e0 = read_tab8(lds, i0);
++    const Trit8 e1 = read_tab8(lds, i1);
++    const float d_f = float(__builtin_bit_cast(_Float16, uint16_t(r.d)));
++    const float sc = float((ubfe(r.h, 12u, 3u) << 1) | 1u);
++    return {e0, e1, d_f * sc, (r.h & 0x8000u) << 16};
++}
++
++__device__ __forceinline__ float apply16(const Dec16& w, const Q8X16& x) {
++    int32_t dp = sdot4(w.e0.w0, x.a0, 0);
++    dp = sdot4(w.e0.w1, x.a1, dp);
++    dp = sdot4(w.e1.w0, x.a2, dp);
++    dp = sdot4(w.e1.w1, x.a3, dp);
++    const float s_signed = __builtin_bit_cast(float, __builtin_bit_cast(uint32_t, x.sx16) ^ w.h_sign);
++    return w.dl * fmaf(float(dp), x.dx16, s_signed);
++}
++
++__device__ __forceinline__ float eval_one16(
++    const GuQ8Lds& lds, const Raw16& r, unsigned shift0, const Q8X16& x)
++{
++    const Dec16 w = decode16(lds, r, shift0);
++    __builtin_amdgcn_sched_barrier(0);
++    return apply16(w, x);
++}
++
++#if !defined(VJ_IQ_CPU_CHECK) && !defined(VJ_DENSE_HOST_CHECK)
++__device__ __forceinline__ void sum16_pair_to_lane15(float& g, float& u) {
++    asm volatile(
++        "s_nop 1\n\t"
++        "v_add_f32_dpp %0, %0, %0 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "s_nop 0\n\t"
++        "v_add_f32_dpp %0, %0, %0 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "s_nop 0\n\t"
++        "v_add_f32_dpp %0, %0, %0 row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "s_nop 0\n\t"
++        "v_add_f32_dpp %0, %0, %0 row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:0"
++        : "+v"(g), "+v"(u));
++}
++
++__device__ __forceinline__ void sum16_quad_to_lane15(float& g0, float& u0, float& g1, float& u1) {
++    asm volatile(
++        "s_nop 1\n\t"
++        "v_add_f32_dpp %0, %0, %0 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %2, %2, %2 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %3, %3, %3 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %0, %0, %0 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %2, %2, %2 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %3, %3, %3 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %0, %0, %0 row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %2, %2, %2 row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %3, %3, %3 row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %0, %0, %0 row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %1, %1, %1 row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %2, %2, %2 row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:0\n\t"
++        "v_add_f32_dpp %3, %3, %3 row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:0"
++        : "+v"(g0), "+v"(u0), "+v"(g1), "+v"(u1));
++}
++#endif
++
++} // namespace
++
++#if !defined(VJ_IQ_CPU_CHECK) && !defined(VJ_DENSE_HOST_CHECK)
++extern "C" __global__ __launch_bounds__(kThreads, 5)
++void vj_ds41_iq1m_gu_m6_q8_iq1s(IqGuM6F32Args a) {
++    const unsigned slot = u32_uni(blockIdx.y);
++    if (a.abi != kM6AbiMagic || slot >= u32_uni(a.n_tasks)) return;
++    const auto* td = cptr<IqM6Task>(a.tasks_ptr) + slot;
++    const unsigned inter = u32_uni(td->inter);
++    const unsigned m_rows = u32_uni(td->m_rows);
++    const unsigned ea_base = u32_uni(td->ea_base);
++    const uint64_t gate_base = td->gate_ptr;
++    const uint64_t up_base = td->up_ptr;
++    if (!inter || !m_rows || m_rows > kM6MaxRows) return;
++
++    const unsigned nblk = u32_uni(a.hidden) >> 8;
++    if (!nblk || nblk > kMaxBlks) return;
++    const unsigned ea_stride = u32_uni(a.ea_stride_elems & 0xFFFFu);
++    const unsigned rpg_arg = u32_uni(a.ea_stride_elems >> 16);
++    const unsigned rpg = rpg_arg ? rpg_arg : kDefaultRpg;
++    const unsigned row0 = u32_uni(blockIdx.x) * rpg;
++    if (row0 >= inter) return;
++    const unsigned total_n = (inter - row0 < rpg) ? (inter - row0) : rpg;
++    const unsigned x_stride = u32_uni(a.x_stride_elems);
++
++    const unsigned tid = threadIdx.x;
++    const unsigned blk = tid >> 4;
++    const unsigned l = tid & 15u;
++
++    __shared__ GuQ8Lds lds;
++    init_lds(lds, tid);
++
++    const unsigned row_bytes = (nblk << 5) + (nblk << 4) + (nblk << 1); // nblk * 50
++    const unsigned voff_d = (blk << 5) + (blk << 4) + (blk << 1);
++    const unsigned voff_q = voff_d + 2u + (l << 1);
++    const unsigned voff_h = voff_d + 34u + 2u * (l >> 1);
++    const unsigned shift0 = 6u * (l & 1u);
++
++    const auto* td_u32 = reinterpret_cast<const uint32_t CONST_PTR*>(td);
++    const unsigned tok03 = u32_uni(td_u32[8]);
++    const unsigned tok47 = u32_uni(td_u32[9]);
++    auto get_tok = [&](unsigned kk) {
++        return (kk < 4u) ? ((tok03 >> (8u * kk)) & 0xFFu)
++                         : ((tok47 >> (8u * (kk - 4u))) & 0xFFu);
++    };
++
++    // Fast path for m_rows == 1 (100% of m=1 and all singleton experts in 22x36!).
++    // 1 single tile pass for rpg <= 26, 1 barrier total, <= 40 VGPR -> 3 WGs/CU = 15 waves/CU!
++    if (m_rows == 1u) {
++        const unsigned tok0 = get_tok(0u);
++        const Q8X16 x0 = load_q8x16(a.x_f32 + uint64_t(tok0) * x_stride * 4u, blk, l, nblk);
++        __syncthreads();
++
++        const uint64_t out_base = a.ea_out + uint64_t(ea_base) * ea_stride * 4u;
++        const __amdgpu_buffer_rsrc_t out_rsrc = __builtin_amdgcn_make_buffer_rsrc(
++            reinterpret_cast<void*>(out_base), 0, inter * 4u, kTritDescriptor);
++
++        for (unsigned base_r = 0u; base_r < total_n; base_r += kPartSlots) {
++            const unsigned cur_n = (total_n - base_r < kPartSlots) ? (total_n - base_r) : kPartSlots;
++            const uint64_t tile_off = uint64_t(row0 + base_r) * row_bytes;
++            const unsigned tile_bytes = cur_n * row_bytes;
++            const WStream gs(gate_base + tile_off, tile_bytes);
++            const WStream us(up_base + tile_off, tile_bytes);
++
++            if (blk < nblk) {
++                unsigned soff = 0u;
++                Raw16 g_next = gs.load(voff_d, voff_q, voff_h, 0u);
++                unsigned r = 0u;
++                #pragma nounroll
++                for (; r + 1u < cur_n; r += 2u) {
++                    const Raw16 gr0 = g_next;
++                    const Raw16 ur0 = us.load(voff_d, voff_q, voff_h, soff);
++                    __builtin_amdgcn_sched_barrier(0);
++                    float g0 = eval_one16(lds, gr0, shift0, x0);
++                    soff += row_bytes;
++                    const Raw16 gr1 = gs.load(voff_d, voff_q, voff_h, soff);
++                    __builtin_amdgcn_sched_barrier(0);
++                    float u0 = eval_one16(lds, ur0, shift0, x0);
++                    const Raw16 ur1 = us.load(voff_d, voff_q, voff_h, soff);
++                    __builtin_amdgcn_sched_barrier(0);
++                    float g1 = eval_one16(lds, gr1, shift0, x0);
++                    soff += row_bytes;
++                    g_next = gs.load(voff_d, voff_q, voff_h, soff);
++                    __builtin_amdgcn_sched_barrier(0);
++                    float u1 = eval_one16(lds, ur1, shift0, x0);
++                    sum16_quad_to_lane15(g0, u0, g1, u1);
++                    if (l == 15u) {
++                        lds.part[r][0][blk] = g0;
++                        lds.part[r][1][blk] = u0;
++                        lds.part[r + 1u][0][blk] = g1;
++                        lds.part[r + 1u][1][blk] = u1;
++                    }
++                }
++                if (r < cur_n) {
++                    const Raw16 ur0 = us.load(voff_d, voff_q, voff_h, soff);
++                    __builtin_amdgcn_sched_barrier(0);
++                    float g0 = eval_one16(lds, g_next, shift0, x0);
++                    float u0 = eval_one16(lds, ur0, shift0, x0);
++                    sum16_pair_to_lane15(g0, u0);
++                    if (l == 15u) {
++                        lds.part[r][0][blk] = g0;
++                        lds.part[r][1][blk] = u0;
++                    }
++                }
++            }
++            __syncthreads();
++            if (tid < cur_n) {
++                unsigned ep_tid = tid;
++                unsigned ep_off;
++                asm("" : "+v"(ep_tid));
++                asm("v_mul_u32_u24_e32 %0, 40, %1" : "=v"(ep_off) : "v"(ep_tid));
++                const float* prow = &lds.part[0][0][0] + ep_off;
++                float gsum = 0.0f, usum = 0.0f;
++                #pragma nounroll
++                for (unsigned b = 0u; b < nblk; ++b) {
++                    gsum += prow[b];
++                    usum += prow[kMaxBlks + b];
++                }
++                const float val = swiglu(gsum, usum, a.clamp);
++                __builtin_amdgcn_raw_buffer_store_b32(
++                    __builtin_bit_cast(uint32_t, val), out_rsrc, ep_tid << 2, (row0 + base_r) << 2, 0);
++            }
++            if (base_r + kPartSlots < total_n) __syncthreads();
++        }
++        return;
++    }
++
++    // Shared-weight path for m_rows >= 2 (2 tokens/pass -> 12 VGPRs for xA+xB -> <=40 VGPR!).
++    __syncthreads();
++    unsigned k = 0u;
++    #pragma nounroll
++    while (k < m_rows) {
++        const unsigned rem = m_rows - k;
++        if (rem >= 2u) {
++            const Q8X16 xA = load_q8x16(a.x_f32 + uint64_t(get_tok(k))      * x_stride * 4u, blk, l, nblk);
++            const Q8X16 xB = load_q8x16(a.x_f32 + uint64_t(get_tok(k + 1u)) * x_stride * 4u, blk, l, nblk);
++            constexpr unsigned kTile2 = kPartSlots / 2u; // 13 rows x 2 tokens = 26 slots!
++            for (unsigned base_r = 0u; base_r < total_n; base_r += kTile2) {
++                const unsigned cur_n = (total_n - base_r < kTile2) ? (total_n - base_r) : kTile2;
++                const uint64_t tile_off = uint64_t(row0 + base_r) * row_bytes;
++                const unsigned tile_bytes = cur_n * row_bytes;
++                const WStream gs(gate_base + tile_off, tile_bytes);
++                const WStream us(up_base + tile_off, tile_bytes);
++                if (blk < nblk) {
++                    unsigned soff = 0u;
++                    Raw16 g_next = gs.load(voff_d, voff_q, voff_h, 0u);
++                    #pragma nounroll
++                    for (unsigned r = 0u; r < cur_n; ++r) {
++                        const Raw16 gr = g_next;
++                        const Raw16 ur = us.load(voff_d, voff_q, voff_h, soff);
++                        __builtin_amdgcn_sched_barrier(0);
++                        const Dec16 wg = decode16(lds, gr, shift0);
++                        soff += row_bytes;
++                        g_next = gs.load(voff_d, voff_q, voff_h, soff);
++                        __builtin_amdgcn_sched_barrier(0);
++                        float gA = apply16(wg, xA), gB = apply16(wg, xB);
++                        const Dec16 wu = decode16(lds, ur, shift0);
++                        __builtin_amdgcn_sched_barrier(0);
++                        float uA = apply16(wu, xA), uB = apply16(wu, xB);
++                        sum16_quad_to_lane15(gA, uA, gB, uB);
++                        if (l == 15u) {
++                            const unsigned s = r << 1;
++                            lds.part[s + 0u][0][blk] = gA; lds.part[s + 0u][1][blk] = uA;
++                            lds.part[s + 1u][0][blk] = gB; lds.part[s + 1u][1][blk] = uB;
++                        }
++                    }
++                }
++                __syncthreads();
++                const unsigned total_slots = cur_n << 1;
++                if (tid < total_slots) {
++                    unsigned ep_tid = tid;
++                    unsigned ep_off;
++                    asm("" : "+v"(ep_tid));
++                    asm("v_mul_u32_u24_e32 %0, 40, %1" : "=v"(ep_off) : "v"(ep_tid));
++                    const float* prow = &lds.part[0][0][0] + ep_off;
++                    float gsum = 0.0f, usum = 0.0f;
++                    #pragma nounroll
++                    for (unsigned b = 0u; b < nblk; ++b) {
++                        gsum += prow[b];
++                        usum += prow[kMaxBlks + b];
++                    }
++                    const float val = swiglu(gsum, usum, a.clamp);
++                    const unsigned r = tid >> 1;
++                    const unsigned kk = tid & 1u;
++                    float GLOBAL* dst = gptr<float>(a.ea_out)
++                                      + uint64_t(ea_base + k + kk) * ea_stride + row0 + base_r + r;
++                    *dst = val;
++                }
++                __syncthreads();
++            }
++            k += 2u;
++        } else {
++            const Q8X16 x0 = load_q8x16(a.x_f32 + uint64_t(get_tok(k)) * x_stride * 4u, blk, l, nblk);
++            for (unsigned base_r = 0u; base_r < total_n; base_r += kPartSlots) {
++                const unsigned cur_n = (total_n - base_r < kPartSlots) ? (total_n - base_r) : kPartSlots;
++                const uint64_t tile_off = uint64_t(row0 + base_r) * row_bytes;
++                const unsigned tile_bytes = cur_n * row_bytes;
++                const WStream gs(gate_base + tile_off, tile_bytes);
++                const WStream us(up_base + tile_off, tile_bytes);
++                if (blk < nblk) {
++                    unsigned soff = 0u;
++                    Raw16 g_next = gs.load(voff_d, voff_q, voff_h, 0u);
++                    #pragma nounroll
++                    for (unsigned r = 0u; r < cur_n; ++r) {
++                        const Raw16 gr = g_next;
++                        const Raw16 ur = us.load(voff_d, voff_q, voff_h, soff);
++                        __builtin_amdgcn_sched_barrier(0);
++                        float g0 = eval_one16(lds, gr, shift0, x0);
++                        soff += row_bytes;
++                        g_next = gs.load(voff_d, voff_q, voff_h, soff);
++                        __builtin_amdgcn_sched_barrier(0);
++                        float u0 = eval_one16(lds, ur, shift0, x0);
++                        sum16_pair_to_lane15(g0, u0);
++                        if (l == 15u) {
++                            lds.part[r][0][blk] = g0;
++                            lds.part[r][1][blk] = u0;
++                        }
++                    }
++                }
++                __syncthreads();
++                if (tid < cur_n) {
++                    unsigned ep_tid = tid;
++                    unsigned ep_off;
++                    asm("" : "+v"(ep_tid));
++                    asm("v_mul_u32_u24_e32 %0, 40, %1" : "=v"(ep_off) : "v"(ep_tid));
++                    const float* prow = &lds.part[0][0][0] + ep_off;
++                    float gsum = 0.0f, usum = 0.0f;
++                    #pragma nounroll
++                    for (unsigned b = 0u; b < nblk; ++b) {
++                        gsum += prow[b];
++                        usum += prow[kMaxBlks + b];
++                    }
++                    const float val = swiglu(gsum, usum, a.clamp);
++                    float GLOBAL* dst = gptr<float>(a.ea_out)
++                                      + uint64_t(ea_base + k) * ea_stride + row0 + base_r + tid;
++                    *dst = val;
++                }
++                __syncthreads();
++            }
++            k += 1u;
++        }
++    }
++}
++#endif
+diff --git a/tools/ram_t1_decode.cpp b/tools/ram_t1_decode.cpp
+index 17226a2e..530ffc61 100644
+--- a/tools/ram_t1_decode.cpp
++++ b/tools/ram_t1_decode.cpp
+@@ -25,8 +25,61 @@ template<class Engine,class Fn> auto observer(Engine& e,Fn fn,int) -> decltype(e
+ }
+ template<class Engine,class Fn> bool observer(Engine&,Fn,long) {return false;}
+ 
++// Greedy answers (VJ_GEN_JOBS: "ARM NAME KEEPLIST|- COUNT ids..."). Finished jobs are skipped, so a run that
++// reaches its time limit is continued by the next one. Engram rows come from a helper process over two pipes.
++bool generate(kfd::Device& dev,KfdTp3Backend& backend,RamEngine& session,Ds41Iq1mPlan plan,const fs::path& out,std::string& err) {
++    AdoptedImage image; auto* tier=session.get();
++    if (!tier || !transfer_target(session,std::move(plan),image)) return false;
++    T1Trace tap(backend);
++    if (!tap.open(image,(out/"unused").string(),tier)) return false;
++    Ds41Iq1mEngine engine(tap,*tier);
++    if (!engine.adopt_preloaded(std::move(image),nullptr,&err)) return false;
++    auto env=[](const char* n){ const char* v=std::getenv(n); return std::string(v?v:""); };
++    FILE *ask=std::fopen(env("VJ_GEN_REQ").c_str(),"wb"), *get=std::fopen(env("VJ_GEN_ROWS").c_str(),"rb");
++    if (!ask || !get) { err="engram pipes"; return false; }
++    std::vector<int32_t> ids; std::vector<float> rows(12288),logits;
++    engine.set_engram_provider([&](uint32_t l,int32_t t,uint32_t p,std::vector<float>& v,std::string*) {
++        if (p>=ids.size() || ids[p]!=t || (l!=1 && l!=14)) return false;
++        if (l==1) {
++            int32_t m[5]={int32_t(std::min(p+1,4u)),0,0,0,0};
++            for (int i=0;i<m[0];i++) m[1+i]=ids[p+1-m[0]+i];
++            if (std::fwrite(m,4,5,ask)!=5 || std::fflush(ask) || std::fread(rows.data(),4,12288,get)!=12288) return false;
++        }
++        v.assign(rows.begin()+(l==14?6144:0),rows.begin()+(l==14?12288:6144)); return true;
++    });
++    const auto t0=std::chrono::steady_clock::now();
++    const int budget=std::atoi(env("VJ_GEN_SEC").c_str()),rest=std::atoi(env("VJ_GEN_PAUSE").c_str());
++    const unsigned want=unsigned(std::atoi(env("VJ_GEN_MAX").c_str()));
++    std::ifstream list(env("VJ_GEN_JOBS")); std::string arm,name,keep; unsigned np;
++    while (list>>arm>>name>>keep>>np) {
++        ids.resize(np); for (auto& t:ids) list>>t;
++        if (!list || !np) return false;
++        const fs::path file=fs::path(env("VJ_GEN_DIR"))/(arm+"@"+name+".ids");
++        if (fs::exists(file)) continue;
++        engine.reset_sequence();
++        if (!tap.reset((out/"unused").string(),tier) || !engine.set_expert_keep(keep=="-"?nullptr:keep.c_str(),&err)) return false;
++        bool ended=false;
++        for (unsigned pos=0;pos<ids.size();pos++) {
++            if (std::chrono::steady_clock::now()-t0>std::chrono::seconds(budget)) { std::fprintf(stderr,"T1 capture complete: time used, continue later\n"); return true; }
++            if (dev.drain_requested() || !session.reserve_context(pos+1) || !ram::host_room(0)) { err="drain or room"; return false; }
++            tap.prefix={}; tap.clock.begin(tier->stats());
++            if (!engine.forward_m1(ids[pos],pos,logits,nullptr,&err)) return false;
++            if (!std::all_of(logits.begin(),logits.end(),[](float x){return std::isfinite(x);})) { err="logits"; return false; }
++            const int32_t top=int32_t(std::max_element(logits.begin(),logits.end())-logits.begin());
++            if (pos+1==ids.size()) { if (top==1) ended=true; else if (pos+1<np+want) ids.push_back(top); }
++        }
++        std::ofstream f(file.string()+".tmp"); f<<ended<<' '<<np; for (auto t:ids) f<<' '<<t; f<<'\n'; f.close();
++        if (!f) return false;
++        fs::rename(file.string()+".tmp",file);
++        std::fprintf(stderr,"MEASURED answer %s@%s tokens=%zu ended=%d\n",arm.c_str(),name.c_str(),ids.size()-np,int(ended));
++        std::this_thread::sleep_for(std::chrono::seconds(rest));
++    }
++    std::fprintf(stderr,"T1 capture complete: all answers\n");
++    return true;
++}
+ bool decode(kfd::Device& dev,KfdTp3Backend& backend,RamEngine& session,Ds41Iq1mPlan plan,
+             T1Survey& data,unsigned count,const fs::path& out,bool timed,bool survey,bool paired,std::string& err) {
++    if (std::getenv("VJ_GEN_JOBS")) return generate(dev,backend,session,std::move(plan),out,err);
+     AdoptedImage image;
+     auto* tier=session.get();
+     if (!tier || !backend.fp32_act_ref() || !transfer_target(session,std::move(plan),image)) return false;
+@@ -61,12 +114,12 @@ bool decode(kfd::Device& dev,KfdTp3Backend& backend,RamEngine& session,Ds41Iq1mP
+     unsigned step=0;
+     std::ofstream segments;
+     if (survey) segments.open(out/"segments");
+-    for (unsigned i=0;i<(survey?6u:1u);i++) {
++    for (unsigned i=0;i<(survey?unsigned(data.names.size()+2):1u);i++) {
+         const bool domain=i>=2;
+         const bool measure=timed || (survey && !i);
+         capturing=!measure && !domain;
+-        const char* name=domain?data.names[i-2]:(measure?"time":"text");
+-        if (domain) input=&data.domain[i-2];
++        const char* name=domain?data.names[i-2].c_str():(measure?"time":"text");
++        if (domain) { input=&data.docs[data.jobs[i-2].second]; const auto& a=data.jobs[i-2].first; if (!engine.set_expert_keep(a.empty()?nullptr:a.c_str(),&err)) return false; }
+         if (const char* pause=std::getenv("VJ_IQ_PAUSE_SEC"); pause && domain) {
+             // Cooling time between documents of a long sample, not measured.
+             const auto rest=std::chrono::seconds(std::clamp(std::atoi(pause),0,60));
+@@ -86,7 +139,7 @@ bool decode(kfd::Device& dev,KfdTp3Backend& backend,RamEngine& session,Ds41Iq1mP
+         std::ofstream timing;
+         if (!capturing) timing.open(out/(domain?std::string(name)+".tsv":"layers.tsv"));
+         auto now=Clock::now();
+-        auto stop=domain?now+(deadline-now)/(6-i):deadline;
++        auto stop=domain?now+(deadline-now)/(int(data.names.size())+2-int(i)):deadline;
+         unsigned start=step;
+         // Late MRI is a separate time-only diagnostic. Positions 1000..1007
+         // include stamp overhead and must not enter clean throughput numbers.
+@@ -141,6 +194,10 @@ bool decode(kfd::Device& dev,KfdTp3Backend& backend,RamEngine& session,Ds41Iq1mP
+             std::fprintf(stderr,"MEASURED T1 phase=%s pos=%u forward_us=%.3f timed=%d greedy=%td requests=%llu bytes=%llu wait_ns=%llu\n",name,pos,stats.wall_ms*1000,int(measure),
+                 std::max_element(scores.begin(),scores.end())-scores.begin(),(unsigned long long)stats.tier_requests_delta,
+                 (unsigned long long)stats.tier_bytes_delta,(unsigned long long)stats.tier_wait_ns_delta);
++            if (domain && std::getenv("VJ_SURVEY_LOGITS")) {
++                std::ofstream dump(out/(std::string(name)+".f32"),std::ios::binary|(pos?std::ios::app:std::ios::trunc));
++                if (!dump.write(reinterpret_cast<const char*>(scores.data()),4*scores.size())) return false;
++            }
+             if (domain && pos+1<input->ids.size()) {
+                 // Quality of this path on real text, comparable between placements.
+                 float top=-INFINITY,second=-INFINITY;
+diff --git a/tools/ram_t1_survey.hpp b/tools/ram_t1_survey.hpp
+index 3cdc1164..7f6d6e24 100644
+--- a/tools/ram_t1_survey.hpp
++++ b/tools/ram_t1_survey.hpp
+@@ -6,6 +6,10 @@
+ #include <cstdint>
+ #include <filesystem>
+ #include <fstream>
++#include <cstdlib>
++#include <sstream>
++#include <string>
++#include <utility>
+ #include <vector>
+ 
+ namespace vegajet::ds41_iq1m {
+@@ -29,17 +33,33 @@ struct T1Input {
+         values.assign(first,first+6144); ++seen; return true;
+     }
+ };
++// Documents (VJ_SURVEY_DOCS=a,b) crossed with expert keep lists (VJ_SURVEY_ARMS=name=path,full=).
+ struct T1Survey {
+-    static constexpr std::array<const char*,4> names={"fit-code","fit-prose","test-code","test-prose"};
++    std::vector<std::string> names;
++    std::vector<std::pair<std::string,size_t>> jobs; // keep list, document
+     T1Input text;
+-    std::array<T1Input,4> domain;
++    std::vector<T1Input> docs;
++    static std::vector<std::string> split(const char* env,const char* standard) {
++        const char* v=std::getenv(env);
++        std::stringstream in(v?v:standard); std::string s; std::vector<std::string> out;
++        while (std::getline(in,s,',')) out.push_back(s);
++        return out;
++    }
+     bool open(const std::filesystem::path& root) {
+         if (!text.open(root/"text.in")) return false;
+-        for (size_t i=0;i<names.size();i++) {
+-            if (!domain[i].open(root/(std::string(names[i])+".in"),4096)) return false;
+-            for (size_t j=0;j<i;j++) if (domain[j].ids==domain[i].ids) return false;
++        const auto list=split("VJ_SURVEY_DOCS","fit-code,fit-prose,test-code,test-prose"), arms=split("VJ_SURVEY_ARMS","=");
++        docs.resize(list.size());
++        for (size_t i=0;i<list.size();i++) {
++            if (!docs[i].open(root/(list[i]+".in"),4096)) return false;
++            for (size_t j=0;j<i;j++) if (docs[j].ids==docs[i].ids) return false;
++            for (const auto& a:arms) {
++                const auto eq=a.find('=');
++                if (eq==std::string::npos) return false;
++                names.push_back((eq?a.substr(0,eq)+"@":std::string())+list[i]);
++                jobs.push_back({a.substr(eq+1),i});
++            }
+         }
+-        return true;
++        return !names.empty();
+     }
+ };
+ } // namespace vegajet::ds41_iq1m

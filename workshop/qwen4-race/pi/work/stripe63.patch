@@ -1,0 +1,150 @@
+--- a/ops/kernels/q4/vj_q4_hc_ple.hip
++++ b/ops/kernels/q4/vj_q4_hc_ple.hip
+@@ -397,6 +397,63 @@
+                          active && !lane ? VJ_GLOBAL_PTR(int32_t, a.out_xs) + m*64u+blockIdx.x : nullptr);
+     }
+ }
++// Weight rows are [column][stream][256]. Each half wave owns all four
++// gates of one column. Duplicate the 256-value quantizer within a wave:
++// only the final 32-column output quantization needs a block barrier.
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_stripe1(const HcUpMixKA a) {
++    __shared__ uint4 q[16][16];
++    __shared__ float d[16][8], mixed[32];
++    const uint32_t t = threadIdx.x, wave = t >> 6, lane = t & 63u;
++    const uint32_t g = lane & 7u, j = t >> 5, col = blockIdx.x*32u+j;
++    const float* raw = VJ_GLOBAL_PTR(const float, a.raw);
++    float activation[4], residual[4];
++#pragma unroll
++    for (uint32_t i = 0; i < 4; ++i) {
++        activation[i] = raw[i*64+lane];
++        residual[i] = VJ_GLOBAL_PTR(const float,a.xn)[i*kD+col];
++    }
++    const uint32_t block = blockIdx.x*1024u+t;
++    const Srd sq = make_srd(VJ_GLOBAL_PTR(const void,a.wq), kHcDim*256u);
++    const Srd sd = make_srd(VJ_GLOBAL_PTR(const void,a.wd), kHcDim*16u);
++    const uint4 w0 = buf_ld<uint4,3>(sq, block*32u);
++    const uint4 w1 = buf_ld<uint4,3>(sq, block*32u+16u);
++    const uint16_t scale = buf_ld<uint16_t,3>(sd, block*2u);
++    Q4_SCHED_BARRIER();
++#pragma unroll
++    for (uint32_t i = 0; i < 4; ++i) {
++        const uint32_t k = i*64+lane;
++        quant32_halfwave(silu_dev(activation[i]*.25f), reinterpret_cast<int8_t*>(q[wave])+k,
++                         (lane&31u) ? nullptr : &d[wave][k>>5], nullptr);
++    }
++    if (!blockIdx.x && a.inject && t < kHc)
++        VJ_GLOBAL_PTR(float,a.inject)[t] = 2.f*sigmoid_dev(raw[kHcLr+t]*.25f);
++#ifdef Q4_EMU
++    __syncthreads();
++#else
++    __builtin_amdgcn_wave_barrier();
++#endif
++    const int32_t dot = dot16_q8_i32(w0,q[wave][2*g])+dot16_q8_i32(w1,q[wave][2*g+1]);
++    const float gate = sigmoid_dev(vjred::sum8_dpp((f16_bits_to_f32(scale)*d[wave][g])*float(dot)));
++    const float gate1 = vjred::lane_xor<8>(gate);
++    const float gate2 = vjred::lane_xor<16>(gate);
++    const float gate3 = vjred::lane_xor<16>(gate1);
++    if (!(lane&31u)) {
++        float v = fmaf(residual[0],gate,0.f);
++        v = fmaf(residual[1],gate1,v);
++        v = fmaf(residual[2],gate2,v);
++        mixed[j] = fmaf(residual[3],gate3,v)*.25f;
++    }
++    __syncthreads();
++    if (t < 64) {
++        const uint32_t out = blockIdx.x*32u+t;
++        const float v = mixed[t&31];
++        if (t < 32 && a.out_f32) VJ_GLOBAL_PTR(float,a.out_f32)[out] = v;
++        quant32_halfwave(v, t < 32 ? VJ_GLOBAL_PTR(int8_t,a.out_xq)+out : nullptr,
++            t ? nullptr : VJ_GLOBAL_PTR(float,a.out_xd)+blockIdx.x,
++            t ? nullptr : VJ_GLOBAL_PTR(int32_t,a.out_xs)+blockIdx.x);
++    }
++}
++
+ // Issue the output half-wave's four residual reads before the gate join.
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_gate_first(const HcUpMixKA a) { hc_up_streams<1, true, true>(a); }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_raw_first(const HcUpMixKA a) { hc_up_streams<1, true>(a); }
+--- a/tools/q4/q4_gguf_load.hpp
++++ b/tools/q4/q4_gguf_load.hpp
+@@ -42,6 +42,7 @@
+     uint64_t norm = 0;       // [8192] f32
+     DevMat down_inject;      // [260, 8192] or [256, 8192]
+     DevMat up;               // [8192, 256]
++    DevMat stripe;           // optional Q8 raw-only [2048, 4, 256]
+     bool has_inject = true;
+ };
+ 
+@@ -713,6 +714,12 @@
+         const std::string dname = has_inj ? (pfx + "down_inject.weight") : (pfx + "down.weight");
+         dh.down_inject = load_mat_rows(dname, range_rows(0, has_inj ? 260u : 256u), 0, kHcDim);
+         dh.up = load_mat_rows(pfx + "up.weight", range_rows(0, kHcDim), 0, kHcLr);
++        if (dh.up.fmt == kWFmtQ8 && !std::getenv("VJ_Q4_OLD_HC_STRIPE1") &&
++            !std::getenv("VJ_Q4_OLD_HC1") && !std::getenv("VJ_Q4_OLD_GATE1")) {
++            auto rows = range_rows(0, kHcDim);
++            for (auto& i : rows) i = (i % kHc) * kD + i / kHc;
++            dh.stripe = load_mat_rows(pfx + "up.weight", rows, 0, kHcLr);
++        }
+         return dh;
+     };
+ 
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -26,7 +26,7 @@
+ struct KernelSet {
+     vjhsa::Kernel hc_down_tile1, hc_down_tile8, down_full8, hc_down_ahead8, hc_down_tile4, gemv_m1_q8, gemv_m1_q8_4w, gemv_m4_q8_4w, gemv_m1_q4, gemv_m4_q8, gemv_m8_q8, gemv_m16_q8, out8_pair, out16_pair, gemv_m4_q4;
+     vjhsa::Kernel out1_full, out1_tile, set1_tile, set1_eight, set8_pair, set16_pair, gemv_set_m1_q8, gemv_set_m1_q4, gemv_set_m4_q8, gemv_set_m8_q8, gemv_set_m16_q8, gemv_set_m4_q4;
+-    vjhsa::Kernel hc_full8, hc_down_quad4, draft_norm, norm_q8, hc_down_epi, hc_up_streams, hc_up_mix_q8, hc_up_mix_q4, hc_up_mix_m4_q8, hc_up_mix_m4_q4, hc_up_mix_m8_q8, hc_up_mix_m8_q4, hc_combine;
++    vjhsa::Kernel hc_full8, hc_down_quad4, draft_norm, norm_q8, hc_down_epi, hc_stripe1, hc_up_streams, hc_up_mix_q8, hc_up_mix_q4, hc_up_mix_m4_q8, hc_up_mix_m4_q4, hc_up_mix_m8_q8, hc_up_mix_m8_q4, hc_combine;
+     vjhsa::Kernel ple_gate, ple_conv, mtp_add_streams, lm_head_q8, lm_head_q4, lm_head_m4_q8, lm_head_m4_q4, lm_head_m8_q8, lm_head_m8_q4, argmax_final, allreduce;
+     vjhsa::Kernel rollback_conv, ar_hc_combine;
+     vjhsa::Kernel site_out, site_out_ar, site_moe_q5k, site_moe_ar_q5k, site_moe_q6k, site_moe_ar_q6k;
+@@ -88,6 +88,7 @@
+         norm_q8 = L("vj_q4_hc_ple", "vj_q4_norm_q8");
+         draft_norm = L("vj_q4_hc_ple", "vj_q4_draft_norm");
+         hc_down_epi = L("vj_q4_hc_ple", "vj_q4_hc_down_epi");
++        hc_stripe1 = L("vj_q4_hc_ple", "vj_q4_hc_stripe1");
+         hc_up_streams = L("vj_q4_hc_ple", std::getenv("VJ_Q4_OLD_HC1") ? "vj_q4_hc_up_streams" :
+                             std::getenv("VJ_Q4_OLD_GATE1") ? "vj_q4_hc_raw_first" : "vj_q4_hc_gate_first");
+         hc_up_mix_q8 = L("vj_q4_hc_ple", "vj_q4_hc_up_mix_q8");
+@@ -688,7 +689,11 @@
+                           R.xn, R.mixed, R.mix_xq, R.mix_xd, R.mix_xs, M, H.down_inject.rows, H.up.fmt, 0};
+             static const bool full8 = !std::getenv("VJ_Q4_OLD_HC_FULL8") && !std::getenv("VJ_Q4_OLD_HC8") && !std::getenv("VJ_Q4_OLD_QUARTET8");
+             if (one_row(M, kMultiUp)) {
+-                if (H.up.fmt == kWFmtQ8) R.q.dispatch(R.k.hc_up_streams, uka, true, 64, 1, 1, 1024);
++                if (H.stripe.wq) {
++                    uka.wq = H.stripe.wq;
++                    uka.wd = H.stripe.wd;
++                    R.q.dispatch(R.k.hc_stripe1, uka, true, 64, 1, 1, 1024);
++                } else if (H.up.fmt == kWFmtQ8) R.q.dispatch(R.k.hc_up_streams, uka, true, 64, 1, 1, 1024);
+                 else R.q.dispatch(R.k.hc_up_mix_q4, uka, true, 64, 1, 1, 256);
+             } else if (full8 && M == 8u && H.up.fmt == kWFmtQ8) {
+                 R.q.dispatch(R.k.hc_full8, uka, true, 64, 1, 1, 1024);
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -264,6 +264,26 @@
+ 
+ static void test_emu_hc_streams() {
+     auto w = synth_qmat(kHcDim, kHcLr, kWFmtQ8, 8401, .02f);
++    auto stripe = w;
++    for (uint32_t j = 0; j < kD; ++j) for (uint32_t s = 0; s < kHc; ++s) {
++        std::copy_n(w.wq.data()+(s*kD+j)*256, 256, stripe.wq.data()+(j*kHc+s)*256);
++        std::copy_n(w.wd.data()+(s*kD+j)*8, 8, stripe.wd.data()+(j*kHc+s)*8);
++    }
++    for (uint32_t stride : {256u,260u}) {
++        auto raw = synth_f32(stride, 8407, -1.f, 1.f);
++        auto xn = synth_f32(kHcDim, 8408, -1.f, 1.f);
++        auto run = [&](bool packed) {
++            auto& mat = packed ? stripe : w;
++            std::vector<uint32_t> out(kD + kD/4 + 128 + kHc);
++            auto* d = out.data()+kD+kD/4;
++            HcUpMixKA a{addr(mat.wq.data()),addr(mat.wd.data()),addr(raw.data()),stride == 260 ? addr(d+128) : 0,
++                        addr(xn.data()),addr(out.data()),addr(out.data()+kD),addr(d),addr(d+64),1,stride,kWFmtQ8,0};
++            if (packed) emu::launch(64,1,1,1024,[&] { vj_q4_hc_stripe1(a); });
++            else emu::launch(64,1,1,1024,[&] { vj_q4_hc_gate_first(a); });
++            return out;
++        };
++        assert(run(true) == run(false));
++    }
+     for (uint32_t m : {3u, 4u, 8u, 9u, 32u}) {
+         const uint32_t stride = m == 9 ? 256 : 260;
+         auto raw = synth_f32(m*stride, 8402, -1.f, 1.f), xn = synth_f32(m*kHcDim, 8403, -1.f, 1.f);

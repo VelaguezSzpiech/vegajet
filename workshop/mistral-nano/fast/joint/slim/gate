@@ -1,0 +1,13 @@
+set -eu
+cd "$B/joint/slim"
+export TMPDIR="$PWD/tmp" VJ_ALLOW_GPU=0
+export PATH="/srv/dev/opt/therock-7.12/bin:/srv/dev/opt/therock-7.12/lib/llvm/bin:$PATH"
+d="$B/gates/work/slim"
+src=ops/kernels/m5n/vj_m5n_slim_down.hip
+for m in "$@"; do
+o="$d/long20_slim$m"
+bash "$B/verified-build" slim$m hipcc --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$P" -I"$P/ops/kernels/m5n" -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DSLIM_M=$m -x hip "$src" -o "$o.hsaco"
+bash "$B/verified-build" slim$m-extract clang-offload-bundler --type=o --unbundle --input="$o.hsaco" --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$o.co"
+llvm-objdump -d --mcpu=gfx906 "$o.co" >"$o.isa"
+python3 -B "$P/tools/vj_strict_gate.py" --max-vgpr 40 --no-atomics --src "$src" --kernarg-map abi --require-abi-set --gate-bin-dir "$PWD/bin" "$o.co"
+done

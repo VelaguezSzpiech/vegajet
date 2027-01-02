@@ -1,0 +1,658 @@
+time	variant	change	us_round	bits	kept	simulator
+00:51	base	krow1b code weighted round baseline	12294.000	equal	yes	3d90b9a1ce3b
+00:52	d5	IQ4XS decode share cost five	12269.255	equal	yes	3d90b9a1ce3b
+00:52	d8	IQ4XS decode share cost eight	12267.933	equal	yes	3d90b9a1ce3b
+00:52	d14	IQ4XS decode share cost fourteen	12291.215	equal	no	3d90b9a1ce3b
+00:52	d16	IQ4XS decode share cost sixteen	12296.925	equal	no	3d90b9a1ce3b
+00:53	d24	IQ4XS decode share cost 24	12321.740	equal	no	3d90b9a1ce3b
+00:53	d32	IQ4XS decode share cost 32	12323.307	equal	no	3d90b9a1ce3b
+00:53	s6	IQ3S decode share cost six	12290.957	equal	no	3d90b9a1ce3b
+00:53	s15	IQ3S decode share cost fifteen	12309.127	equal	no	3d90b9a1ce3b
+00:53	s24	IQ3S decode share cost 24	12310.907	equal	no	3d90b9a1ce3b
+00:53	x5	IQ3XXS decode share cost five	12297.147	equal	no	3d90b9a1ce3b
+00:53	x16	IQ3XXS decode share cost sixteen	12290.421	equal	no	3d90b9a1ce3b
+00:53	x24	IQ3XXS decode share cost 24	12286.855	equal	no	3d90b9a1ce3b
+00:53	p1	pair loads by two pieces	12307.914	equal	no	3d90b9a1ce3b
+00:54	v56	limit IQ4XS to 56 registers	12296.437	equal	no	3d90b9a1ce3b
+00:54	c5	d8 nearest task boundary cuts	12283.705	equal	no	3d90b9a1ce3b
+00:54	c2	d8 20 percent upward bias	12290.026	equal	no	3d90b9a1ce3b
+00:54	c8	d8 80 percent upward bias	12271.903	equal	no	3d90b9a1ce3b
+00:55	c0	d8 floor task boundary cuts	12315.663	equal	no	3d90b9a1ce3b
+00:55	c6	d8 60 percent upward bias	12279.156	equal	no	3d90b9a1ce3b
+00:57	t2	retain scalar group interval endpoints	12248.323	equal	yes	3d90b9a1ce3b
+00:57	t3	derive first strip from group	12260.808	equal	no	3d90b9a1ce3b
+00:58	t4	volatile reduction loads stride three	12406.125	equal	no	3d90b9a1ce3b
+00:58	t5	volatile reduction loads stride nine	12407.992	equal	no	3d90b9a1ce3b
+00:58	t6	volatile reduction loads stride seventeen	12423.323	equal	no	3d90b9a1ce3b
+00:58	t7	issue header after second piece	12265.501	equal	no	3d90b9a1ce3b
+00:58	t8	issue header after third piece	12252.927	equal	no	3d90b9a1ce3b
+00:58	t9	issue header after fourth piece	12251.897	equal	no	3d90b9a1ce3b
+00:58	t207	retained interval second piece header	12257.691	equal	no	3d90b9a1ce3b
+00:58	t208	retained interval third piece header	12240.468	equal	yes	3d90b9a1ce3b
+00:58	t209	retained interval fourth piece header	12242.072	equal	no	3d90b9a1ce3b
+00:59	t307	derived strip second piece header	12257.808	equal	no	3d90b9a1ce3b
+00:59	t308	derived strip third piece header	12254.007	equal	no	3d90b9a1ce3b
+00:59	t309	derived strip fourth piece header	12256.549	equal	no	3d90b9a1ce3b
+00:59	t11	broadcast boost words per wave	12268.551	equal	no	3d90b9a1ce3b
+00:59	t2011	broadcast boost with retained interval	12248.917	equal	no	3d90b9a1ce3b
+00:59	t208011	broadcast boosts third piece header	12242.667	equal	no	3d90b9a1ce3b
+01:00	t209011	broadcast boosts fourth piece header	12256.145	equal	no	3d90b9a1ce3b
+01:02	g230	tile-first gate/up tile rotation 0	12301.689	equal	no	3d90b9a1ce3b
+01:02	g232	tile-first gate/up tile rotation 2	12297.110	equal	no	3d90b9a1ce3b
+01:02	g233	tile-first gate/up tile rotation 3	12295.199	equal	no	3d90b9a1ce3b
+01:02	g234	tile-first gate/up tile rotation 4	12305.975	equal	no	3d90b9a1ce3b
+01:02	g235	tile-first gate/up tile rotation 5	12299.939	equal	no	3d90b9a1ce3b
+01:02	g236	tile-first gate/up tile rotation 6	12298.113	equal	no	3d90b9a1ce3b
+01:02	g237	tile-first gate/up tile rotation 7	12301.433	equal	no	3d90b9a1ce3b
+01:02	g238	chunk-first gate/up tile rotation 0	12299.014	equal	no	3d90b9a1ce3b
+01:02	g239	chunk-first gate/up tile rotation 1	12299.750	equal	no	3d90b9a1ce3b
+01:03	g2310	chunk-first gate/up tile rotation 2	12299.291	equal	no	3d90b9a1ce3b
+01:03	g2311	chunk-first gate/up tile rotation 3	12301.014	equal	no	3d90b9a1ce3b
+01:03	g2312	chunk-first gate/up tile rotation 4	12302.610	equal	no	3d90b9a1ce3b
+01:03	g2313	chunk-first gate/up tile rotation 5	12297.938	equal	no	3d90b9a1ce3b
+01:03	g2314	chunk-first gate/up tile rotation 6	12296.316	equal	no	3d90b9a1ce3b
+01:03	g2315	chunk-first gate/up tile rotation 7	12300.718	equal	no	3d90b9a1ce3b
+01:03	g2317	gate/up metadata reuse mask 1	12291.030	equal	yes	3d90b9a1ce3b
+01:03	g2318	gate/up metadata reuse mask 2	12304.256	equal	no	3d90b9a1ce3b
+01:04	g2320	gate/up metadata reuse mask 4	12296.967	equal	no	3d90b9a1ce3b
+01:04	g2324	gate/up metadata reuse mask 8	12293.376	equal	no	3d90b9a1ce3b
+01:04	g2319	gate/up metadata reuse mask 3	12296.136	equal	no	3d90b9a1ce3b
+01:04	g2325	gate/up metadata reuse mask 9	12298.065	equal	no	3d90b9a1ce3b
+01:04	g2326	gate/up metadata reuse mask 10	12298.476	equal	no	3d90b9a1ce3b
+01:04	g2331	gate/up metadata reuse mask 15	12297.430	equal	no	3d90b9a1ce3b
+01:05	g2117	gate/up metadata reuse mask 1	12291.237	equal	yes	3d90b9a1ce3b
+01:05	g2124	gate/up metadata reuse mask 8	12292.718	equal	no	3d90b9a1ce3b
+01:05	g2120	gate/up metadata reuse mask 4	12293.241	equal	no	3d90b9a1ce3b
+01:05	g2217	gate/up metadata reuse mask 1	12295.387	equal	no	3d90b9a1ce3b
+01:06	g2224	gate/up metadata reuse mask 8	12297.916	equal	no	3d90b9a1ce3b
+01:06	g2220	gate/up metadata reuse mask 4	12293.006	equal	yes	3d90b9a1ce3b
+01:08	g1817	gate/up metadata reuse mask 1	12293.250	equal	yes	3d90b9a1ce3b
+01:08	g1824	gate/up metadata reuse mask 8	12293.385	equal	no	3d90b9a1ce3b
+01:09	g1820	gate/up metadata reuse mask 4	12293.416	equal	no	3d90b9a1ce3b
+01:09	g1617	gate/up metadata reuse mask 1	12294.101	equal	no	3d90b9a1ce3b
+01:09	g1624	gate/up metadata reuse mask 8	12293.995	equal	yes	3d90b9a1ce3b
+01:09	g1620	gate/up metadata reuse mask 4	12293.674	equal	yes	3d90b9a1ce3b
+01:10	g2332	boost halfword stride 2 original	12301.532	equal	no	3d90b9a1ce3b
+01:10	g2333	boost byte stride 4 original	12297.456	equal	no	3d90b9a1ce3b
+01:10	g2334	boost halfword stride 5 original	12298.331	equal	no	3d90b9a1ce3b
+01:12	g2335	boost byte stride 5 original	12298.464	equal	no	3d90b9a1ce3b
+01:12	g2340	boost halfword stride 2 reuse	12303.004	equal	no	3d90b9a1ce3b
+01:12	g2341	boost byte stride 4 reuse	12297.037	equal	no	3d90b9a1ce3b
+01:12	g2132	boost halfword stride 2 original	12289.797	equal	yes	3d90b9a1ce3b
+01:12	g2133	boost byte stride 4 original	12292.285	equal	no	3d90b9a1ce3b
+01:13	g2232	boost halfword stride 2 original	12295.707	equal	no	3d90b9a1ce3b
+01:13	g2233	boost byte stride 4 original	12296.544	equal	no	3d90b9a1ce3b
+01:13	o44	omit scheduling boundaries mask 1	12291.440	equal	yes	3d90b9a1ce3b
+01:13	o45	omit scheduling boundaries mask 2	12290.558	equal	yes	3d90b9a1ce3b
+01:14	o46	omit scheduling boundaries mask 3	12293.419	equal	no	3d90b9a1ce3b
+01:14	o47	omit scheduling boundaries mask 4	12297.809	equal	no	3d90b9a1ce3b
+01:14	o48	omit scheduling boundaries mask 5	12297.743	equal	no	3d90b9a1ce3b
+01:14	o49	omit scheduling boundaries mask 6	12299.918	equal	no	3d90b9a1ce3b
+01:14	o410	omit scheduling boundaries mask 7	12300.912	equal	no	3d90b9a1ce3b
+01:14	o411	scale refill after piece 1	12286.491	equal	yes	3d90b9a1ce3b
+01:14	o412	scale refill after piece 2	12284.870	equal	yes	3d90b9a1ce3b
+01:15	o413	scale refill after piece 3	12288.621	equal	no	3d90b9a1ce3b
+01:15	o415	group weight refill pattern 15	12296.155	equal	no	3d90b9a1ce3b
+01:15	o416	group weight refill pattern 16	12306.842	equal	no	3d90b9a1ce3b
+01:15	o430	whole record ahead point 0	12296.331	equal	no	3d90b9a1ce3b
+01:15	o431	whole record ahead point 1	12295.773	equal	no	3d90b9a1ce3b
+01:15	o432	whole record ahead point 2	12300.817	equal	no	3d90b9a1ce3b
+01:16	o433	whole record ahead point 3	12307.584	equal	no	3d90b9a1ce3b
+01:16	o434	whole record ahead point 4	12305.847	equal	no	3d90b9a1ce3b
+01:16	o312	scale refill after piece 2	12293.255	equal	yes	3d90b9a1ce3b
+01:16	o212	scale refill after piece 2	12291.782	equal	yes	3d90b9a1ce3b
+01:16	o311	scale refill after piece 1	12292.033	equal	yes	3d90b9a1ce3b
+01:16	o211	scale refill after piece 1	12291.687	equal	yes	3d90b9a1ce3b
+01:16	o313	scale refill after piece 3	12292.644	equal	no	3d90b9a1ce3b
+01:16	o213	scale refill after piece 3	12292.314	equal	no	3d90b9a1ce3b
+01:16	o35	omit scheduling boundaries mask 2	12293.490	equal	no	3d90b9a1ce3b
+01:17	o25	omit scheduling boundaries mask 2	12292.504	equal	no	3d90b9a1ce3b
+01:17	o34	omit scheduling boundaries mask 1	12293.924	equal	no	3d90b9a1ce3b
+01:17	o24	omit scheduling boundaries mask 1	12292.835	equal	no	3d90b9a1ce3b
+01:17	o440	scale piece 2 mask 1	12286.326	equal	no	3d90b9a1ce3b
+01:17	o441	scale piece 2 mask 2	12284.966	equal	no	3d90b9a1ce3b
+01:17	o442	scale piece 2 mask 3	12287.194	equal	no	3d90b9a1ce3b
+01:17	o450	scale piece 1 mask 1	12286.995	equal	no	3d90b9a1ce3b
+01:17	o451	scale piece 1 mask 2	12287.098	equal	no	3d90b9a1ce3b
+01:18	o452	scale piece 1 mask 3	12289.874	equal	no	3d90b9a1ce3b
+01:18	o350	scale piece 1 mask 1	12291.740	equal	yes	3d90b9a1ce3b
+01:18	o250	scale piece 1 mask 1	12291.790	equal	no	3d90b9a1ce3b
+01:18	o460	interleaved LDS reduction pattern 60	12284.911	equal	no	3d90b9a1ce3b
+01:18	o461	interleaved LDS reduction pattern 61	12285.026	equal	no	3d90b9a1ce3b
+01:18	o462	interleaved LDS reduction pattern 62	12286.177	equal	no	3d90b9a1ce3b
+01:18	o463	interleaved LDS reduction pattern 63	12288.541	equal	no	3d90b9a1ce3b
+01:20	o464	interleaved LDS reduction pattern 64	12285.118	equal	no	3d90b9a1ce3b
+01:20	o465	interleaved LDS reduction pattern 65	12285.233	equal	no	3d90b9a1ce3b
+01:20	o466	interleaved LDS reduction pattern 66	12286.289	equal	no	3d90b9a1ce3b
+01:21	o467	interleaved LDS reduction pattern 67	12288.397	equal	no	3d90b9a1ce3b
+01:22	o470	tile dependent wave shift 1	12274.682	equal	yes	3d90b9a1ce3b
+01:22	o471	tile dependent wave shift 2	12279.121	equal	no	3d90b9a1ce3b
+01:22	o472	tile dependent wave shift 3	12273.156	equal	yes	3d90b9a1ce3b
+01:22	o473	tile dependent wave shift 4	12273.609	equal	no	3d90b9a1ce3b
+01:22	o474	tile dependent wave shift 5	12282.769	equal	no	3d90b9a1ce3b
+01:22	o475	tile dependent wave shift 6	12273.188	equal	no	3d90b9a1ce3b
+01:22	o476	tile dependent wave shift 7	12280.620	equal	no	3d90b9a1ce3b
+01:22	o477	tile dependent wave shift 8	12269.502	equal	yes	3d90b9a1ce3b
+01:22	o478	whole tile permutation stride 5	12283.926	equal	no	3d90b9a1ce3b
+01:22	o479	whole tile permutation stride 7	12271.519	equal	no	3d90b9a1ce3b
+01:22	o480	whole tile permutation stride 11	12277.392	equal	no	3d90b9a1ce3b
+01:23	o481	whole tile permutation stride 13	12274.933	equal	no	3d90b9a1ce3b
+01:23	o482	whole tile permutation stride 17	12272.887	equal	no	3d90b9a1ce3b
+01:23	o483	whole tile permutation stride 19	12275.100	equal	no	3d90b9a1ce3b
+01:23	o484	whole tile permutation stride 23	12271.142	equal	no	3d90b9a1ce3b
+01:23	o485	whole tile permutation stride 25	12285.513	equal	no	3d90b9a1ce3b
+01:23	o491	single segment scale 2 activation-first	12266.362	equal	yes	3d90b9a1ce3b
+01:24	o490	single segment scale 1 activation-first	12266.834	equal	no	3d90b9a1ce3b
+01:24	o492	single segment scale 3 activation-first	12267.243	equal	no	3d90b9a1ce3b
+01:24	o493	single segment scale 4 activation-first	12270.816	equal	no	3d90b9a1ce3b
+01:24	o495	single segment scale 2 weight-first	12265.775	equal	yes	3d90b9a1ce3b
+01:24	o494	single segment scale 1 weight-first	12266.288	equal	no	3d90b9a1ce3b
+01:24	o496	single segment scale 3 weight-first	12268.169	equal	no	3d90b9a1ce3b
+01:24	o497	single segment scale 4 weight-first	12270.717	equal	no	3d90b9a1ce3b
+01:24	o390	single segment scale 1 activation-first	12272.128	equal	yes	3d90b9a1ce3b
+01:24	o290	single segment scale 1 activation-first	12271.752	equal	yes	3d90b9a1ce3b
+01:24	o391	single segment scale 2 activation-first	12273.473	equal	no	3d90b9a1ce3b
+01:24	o291	single segment scale 2 activation-first	12272.286	equal	no	3d90b9a1ce3b
+01:27	q0	draft regular scale piece 1	12272.352	equal	yes	3d90b9a1ce3b
+01:28	q1	draft regular scale piece 2	12272.082	equal	yes	3d90b9a1ce3b
+01:28	q2	draft regular scale piece 3	12273.055	equal	no	3d90b9a1ce3b
+01:28	q3	draft regular scale piece 4	12277.617	equal	no	3d90b9a1ce3b
+01:28	q4	draft fixed-six scale piece 1	12271.094	equal	yes	3d90b9a1ce3b
+01:28	q5	draft fixed-six scale piece 2	12270.867	equal	yes	3d90b9a1ce3b
+01:28	q6	draft fixed-six scale piece 3	12273.345	equal	no	3d90b9a1ce3b
+01:28	q7	draft fixed-six scale piece 4	12275.125	equal	no	3d90b9a1ce3b
+01:29	q68	draft two-record scale piece 1	12290.452	equal	no	3d90b9a1ce3b
+01:29	q69	draft two-record scale piece 2	12290.987	equal	no	3d90b9a1ce3b
+01:29	q70	draft two-record scale piece 3	12291.117	equal	no	3d90b9a1ce3b
+01:29	q71	draft two-record scale piece 4	12292.139	equal	no	3d90b9a1ce3b
+01:29	q132	draft no-tail scale piece 1	12270.330	equal	yes	3d90b9a1ce3b
+01:29	q133	draft no-tail scale piece 2	12270.365	equal	no	3d90b9a1ce3b
+01:29	q134	draft no-tail scale piece 3	12272.003	equal	no	3d90b9a1ce3b
+01:29	q135	draft no-tail scale piece 4	12275.560	equal	no	3d90b9a1ce3b
+01:29	q36	draft staggered scale piece 1	12271.663	equal	no	3d90b9a1ce3b
+01:29	q37	draft staggered scale piece 2	12271.991	equal	no	3d90b9a1ce3b
+01:29	q38	draft staggered scale piece 3	12272.066	equal	no	3d90b9a1ce3b
+01:29	q39	draft staggered scale piece 4	12272.988	equal	no	3d90b9a1ce3b
+01:29	q12	draft weights-first scale piece 1	12272.243	equal	no	3d90b9a1ce3b
+01:30	q13	draft weights-first scale piece 2	12270.985	equal	no	3d90b9a1ce3b
+01:30	q14	draft weights-first scale piece 3	12273.370	equal	no	3d90b9a1ce3b
+01:30	q15	draft weights-first scale piece 4	12275.692	equal	no	3d90b9a1ce3b
+01:33	a0	query shuffle late reduction 0	12267.405	equal	yes	3d90b9a1ce3b
+01:33	b0	value shuffle late reduction 0	12268.932	equal	yes	3d90b9a1ce3b
+01:33	a1	query tree late reduction 1	12267.134	equal	yes	3d90b9a1ce3b
+01:33	b1	value tree late reduction 1	12267.933	equal	yes	3d90b9a1ce3b
+01:33	b2	value shuffle late reduction 2	12268.154	equal	no	3d90b9a1ce3b
+01:33	b3	value tree late reduction 3	12262.856	equal	yes	3d90b9a1ce3b
+01:33	a4	query shuffle early reduction 4	12267.083	equal	yes	3d90b9a1ce3b
+01:33	b4	value shuffle early reduction 4	12266.854	equal	no	3d90b9a1ce3b
+01:33	a5	query tree early reduction 5	12266.885	equal	yes	3d90b9a1ce3b
+01:33	b5	value tree early reduction 5	12266.945	equal	no	3d90b9a1ce3b
+01:33	b6	value shuffle early reduction 6	12266.714	equal	no	3d90b9a1ce3b
+01:33	b7	value tree early reduction 7	12265.923	equal	no	3d90b9a1ce3b
+01:35	a17	query tree late reduction 17	12267.380	equal	no	3d90b9a1ce3b
+01:35	b19	value tree late reduction 19	12263.663	equal	no	3d90b9a1ce3b
+01:35	a21	query tree early reduction 21	12266.233	equal	yes	3d90b9a1ce3b
+01:35	b23	value tree early reduction 23	12262.298	equal	yes	3d90b9a1ce3b
+01:35	a9	query tree late reduction 9	12266.712	equal	no	3d90b9a1ce3b
+01:35	b11	value tree late reduction 11	12262.856	equal	no	3d90b9a1ce3b
+01:35	a13	query tree early reduction 13	12266.568	equal	no	3d90b9a1ce3b
+01:35	b15	value tree early reduction 15	12265.923	equal	no	3d90b9a1ce3b
+01:39	r40	uniform overflow split condition	12275.871	equal	no	3d90b9a1ce3b
+01:39	r377	rotate waves by tile	12275.338	equal	no	3d90b9a1ce3b
+01:39	r378	rotate waves by tile	12272.556	equal	yes	3d90b9a1ce3b
+01:39	r379	rotate waves by tile	12275.093	equal	no	3d90b9a1ce3b
+01:39	r48	swap initial weight and input	12274.492	equal	no	3d90b9a1ce3b
+01:39	r45	advance normalization scale	12277.834	equal	no	3d90b9a1ce3b
+01:39	r46	advance normalization scale	12277.834	equal	no	3d90b9a1ce3b
+01:40	r47	advance normalization scale	12277.954	equal	no	3d90b9a1ce3b
+01:40	r465	rotate waves by head	12273.209	equal	no	3d90b9a1ce3b
+01:40	r466	rotate waves by head	12276.907	equal	no	3d90b9a1ce3b
+01:40	r467	rotate waves by head	12278.953	equal	no	3d90b9a1ce3b
+01:40	r468	rotate waves by head	12278.689	equal	no	3d90b9a1ce3b
+01:40	r469	rotate waves by head	12275.372	equal	no	3d90b9a1ce3b
+01:40	r470	rotate waves by head	12273.847	equal	no	3d90b9a1ce3b
+01:40	r471	rotate waves by head	12276.700	equal	no	3d90b9a1ce3b
+01:40	r473	rotate waves by tile	12273.559	equal	no	3d90b9a1ce3b
+01:40	r474	rotate waves by tile	12276.733	equal	no	3d90b9a1ce3b
+01:40	r475	rotate waves by tile	12277.144	equal	no	3d90b9a1ce3b
+01:40	r476	rotate waves by tile	12276.333	equal	no	3d90b9a1ce3b
+01:40	r380	permute heavy query groups	12275.744	equal	no	3d90b9a1ce3b
+01:40	r381	permute heavy query groups	12275.984	equal	no	3d90b9a1ce3b
+01:40	r382	permute heavy query groups	12273.561	equal	no	3d90b9a1ce3b
+01:40	r383	permute heavy query groups	12275.278	equal	no	3d90b9a1ce3b
+01:40	r488	rotate query groups	12297.248	equal	no	3d90b9a1ce3b
+01:40	r489	rotate query groups	12295.709	equal	no	3d90b9a1ce3b
+01:40	r490	rotate query groups	12295.633	equal	no	3d90b9a1ce3b
+01:40	r477	rotate waves by tile	12275.404	equal	no	3d90b9a1ce3b
+01:40	r478	rotate waves by tile	12274.718	equal	no	3d90b9a1ce3b
+01:40	r496	change input column width	12278.242	equal	no	3d90b9a1ce3b
+01:40	r497	change input column width	12277.848	equal	no	3d90b9a1ce3b
+01:40	r479	rotate waves by tile	12271.177	equal	yes	3d90b9a1ce3b
+01:40	r38	swap initial weight and input	12275.079	equal	no	3d90b9a1ce3b
+01:40	r35	advance normalization scale	12275.040	equal	no	3d90b9a1ce3b
+01:40	r4100	change input column width	12275.871	equal	no	3d90b9a1ce3b
+01:40	r4101	change input column width	12275.341	equal	no	3d90b9a1ce3b
+01:40	r296	change input column width	12275.181	equal	no	3d90b9a1ce3b
+01:40	r2100	change input column width	12275.000	equal	no	3d90b9a1ce3b
+01:40	r36	advance normalization scale	12275.040	equal	no	3d90b9a1ce3b
+01:41	r37	advance normalization scale	12275.401	equal	no	3d90b9a1ce3b
+01:42	l40	single read all rows 0	12277.982	equal	no	3d90b9a1ce3b
+01:42	l41	single read all rows 1	12277.246	equal	no	3d90b9a1ce3b
+01:42	l42	single read all rows 2	12281.364	equal	no	3d90b9a1ce3b
+01:42	l43	single read all rows 3	12281.661	equal	no	3d90b9a1ce3b
+01:42	l44	single read all rows 4	12281.710	equal	no	3d90b9a1ce3b
+01:42	l45	single read all rows 5	12281.660	equal	no	3d90b9a1ce3b
+01:42	l48	single read all rows 8	12276.227	equal	no	3d90b9a1ce3b
+01:42	l49	single read all rows 9	12274.400	equal	no	3d90b9a1ce3b
+01:43	l432	independent row wave teams 0	12309.302	equal	no	3d90b9a1ce3b
+01:43	l433	independent row wave teams 1	12309.002	equal	no	3d90b9a1ce3b
+01:43	l434	independent row wave teams 2	12318.002	equal	no	3d90b9a1ce3b
+01:43	l436	independent row wave teams 4	12315.335	equal	no	3d90b9a1ce3b
+01:43	l440	independent row wave teams 8	12289.766	equal	no	3d90b9a1ce3b
+01:43	l441	independent row wave teams 9	12289.895	equal	no	3d90b9a1ce3b
+01:43	l442	independent row wave teams 10	12296.327	equal	no	3d90b9a1ce3b
+01:43	l444	independent row wave teams 12	12292.894	equal	no	3d90b9a1ce3b
+01:43	l30	single read all rows 0	12277.424	equal	no	3d90b9a1ce3b
+01:43	l31	single read all rows 1	12278.396	equal	no	3d90b9a1ce3b
+01:43	l38	single read all rows 8	12275.676	equal	no	3d90b9a1ce3b
+01:43	l39	single read all rows 9	12275.393	equal	no	3d90b9a1ce3b
+01:43	l332	independent row wave teams 0	12295.550	equal	no	3d90b9a1ce3b
+01:43	l333	independent row wave teams 1	12294.820	equal	no	3d90b9a1ce3b
+01:43	l340	independent row wave teams 8	12286.269	equal	no	3d90b9a1ce3b
+01:43	l341	independent row wave teams 9	12285.758	equal	no	3d90b9a1ce3b
+01:43	l232	independent row wave teams 0	12283.857	equal	no	3d90b9a1ce3b
+01:43	l233	independent row wave teams 1	12284.415	equal	no	3d90b9a1ce3b
+01:43	l448	interleave neighboring row pairs 0	12263.304	equal	no	3d90b9a1ce3b
+01:43	l449	interleave neighboring row pairs 1	12263.848	equal	no	3d90b9a1ce3b
+01:43	l450	interleave neighboring row pairs 2	12266.337	equal	no	3d90b9a1ce3b
+01:43	l240	independent row wave teams 8	12282.566	equal	no	3d90b9a1ce3b
+01:43	l241	independent row wave teams 9	12282.538	equal	no	3d90b9a1ce3b
+01:43	l217	schedule original pairs 1	12275.377	equal	no	3d90b9a1ce3b
+01:43	l225	schedule original pairs 9	12276.006	equal	no	3d90b9a1ce3b
+01:43	l451	interleave neighboring row pairs 3	12263.221	equal	yes	3d90b9a1ce3b
+01:43	l452	interleave neighboring row pairs 4	12263.459	equal	no	3d90b9a1ce3b
+01:43	l453	interleave neighboring row pairs 5	12263.808	equal	no	3d90b9a1ce3b
+01:43	l454	interleave neighboring row pairs 6	12265.299	equal	no	3d90b9a1ce3b
+01:43	l455	interleave neighboring row pairs 7	12266.801	equal	no	3d90b9a1ce3b
+01:43	l348	interleave neighboring row pairs 0	12274.008	equal	no	3d90b9a1ce3b
+01:43	l349	interleave neighboring row pairs 1	12274.167	equal	no	3d90b9a1ce3b
+01:43	l350	interleave neighboring row pairs 2	12274.139	equal	no	3d90b9a1ce3b
+01:43	l351	interleave neighboring row pairs 3	12273.816	equal	yes	3d90b9a1ce3b
+01:44	va3v	combine QK and values rotations	12255.771	equal	yes	3d90b9a1ce3b
+01:47	i41	schedule pairs and weights 1	12283.838	equal	no	3d90b9a1ce3b
+01:47	i43	schedule pairs and weights 3	12282.988	equal	no	3d90b9a1ce3b
+01:47	i42	schedule pairs and weights 2	12283.438	equal	no	3d90b9a1ce3b
+01:47	i45	half scalar width 5	12300.299	equal	no	3d90b9a1ce3b
+01:47	i44	half scalar width 4	12302.855	equal	no	3d90b9a1ce3b
+01:47	i416	earlier scale refill 16	12286.016	equal	no	3d90b9a1ce3b
+01:47	i417	earlier scale refill 17	12284.092	equal	no	3d90b9a1ce3b
+01:47	i418	earlier scale refill 18	12283.556	equal	no	3d90b9a1ce3b
+01:47	i419	earlier scale refill 19	12282.877	equal	no	3d90b9a1ce3b
+01:47	i432	rotate waves by group 32	12271.981	equal	no	3d90b9a1ce3b
+01:47	i496	rotate waves by group 96	12270.672	equal	yes	3d90b9a1ce3b
+01:47	i4160	rotate waves by group 160	12274.098	equal	no	3d90b9a1ce3b
+01:47	i4224	rotate waves by group 224	12271.739	equal	no	3d90b9a1ce3b
+01:47	i41024	stage to SIMD mapping 1024	12284.730	equal	no	3d90b9a1ce3b
+01:47	i42048	stage to SIMD mapping 2048	12280.030	equal	no	3d90b9a1ce3b
+01:47	i43072	stage to SIMD mapping 3072	12282.713	equal	no	3d90b9a1ce3b
+01:47	i44096	stage to SIMD mapping 4096	12283.612	equal	no	3d90b9a1ce3b
+01:47	i41040	stage to SIMD mapping 1040	12285.275	equal	no	3d90b9a1ce3b
+01:47	i42064	stage to SIMD mapping 2064	12280.259	equal	no	3d90b9a1ce3b
+01:48	i43088	stage to SIMD mapping 3088	12282.623	equal	no	3d90b9a1ce3b
+01:48	i44112	stage to SIMD mapping 4112	12283.354	equal	no	3d90b9a1ce3b
+01:48	i31024	stage to SIMD mapping 1024	12279.687	equal	no	3d90b9a1ce3b
+01:48	i32048	stage to SIMD mapping 2048	12277.715	equal	no	3d90b9a1ce3b
+01:48	i21024	stage to SIMD mapping 1024	12281.920	equal	no	3d90b9a1ce3b
+01:48	i22048	stage to SIMD mapping 2048	12278.964	equal	no	3d90b9a1ce3b
+01:48	i4288	rotate waves by group 288	12273.906	equal	no	3d90b9a1ce3b
+01:48	i4352	rotate waves by group 352	12274.690	equal	no	3d90b9a1ce3b
+01:48	i4416	rotate waves by group 416	12277.856	equal	no	3d90b9a1ce3b
+01:48	i4480	rotate waves by group 480	12270.970	equal	no	3d90b9a1ce3b
+01:48	i396	rotate waves by group 96	12272.555	equal	yes	3d90b9a1ce3b
+01:48	i3224	rotate waves by group 224	12273.524	equal	no	3d90b9a1ce3b
+01:48	i3352	rotate waves by group 352	12275.001	equal	no	3d90b9a1ce3b
+01:48	i3480	rotate waves by group 480	12273.597	equal	no	3d90b9a1ce3b
+01:48	i296	rotate waves by group 96	12272.445	equal	yes	3d90b9a1ce3b
+01:48	i2224	rotate waves by group 224	12273.054	equal	no	3d90b9a1ce3b
+01:48	i2352	rotate waves by group 352	12274.912	equal	no	3d90b9a1ce3b
+01:48	i2480	rotate waves by group 480	12273.246	equal	no	3d90b9a1ce3b
+01:48	i4512	shift second pair phase 512	12275.339	equal	no	3d90b9a1ce3b
+01:48	i4544	shift second pair phase 544	12276.097	equal	no	3d90b9a1ce3b
+01:48	i4608	shift second pair phase 608	12284.277	equal	no	3d90b9a1ce3b
+01:48	i4736	shift second pair phase 736	12296.314	equal	no	3d90b9a1ce3b
+01:48	i4864	shift second pair phase 864	12285.707	equal	no	3d90b9a1ce3b
+01:48	i4960	shift second pair phase 960	12274.106	equal	no	3d90b9a1ce3b
+01:50	i497	rotate waves by group 97	12274.779	equal	no	3d90b9a1ce3b
+01:50	i499	rotate waves by group 99	12274.758	equal	no	3d90b9a1ce3b
+01:53	f40	order scales data activations 0	12272.765	equal	no	3d90b9a1ce3b
+01:53	f41	order scales data activations 1	12263.441	equal	no	3d90b9a1ce3b
+01:53	f42	order scales data activations 2	12272.292	equal	no	3d90b9a1ce3b
+01:53	f43	order scales data activations 3	12263.125	equal	no	3d90b9a1ce3b
+01:53	f44	reverse two data halves 4	12276.895	equal	no	3d90b9a1ce3b
+01:53	f45	reverse two data halves 5	12267.093	equal	no	3d90b9a1ce3b
+01:53	f46	reverse two data halves 6	12276.993	equal	no	3d90b9a1ce3b
+01:53	f47	reverse two data halves 7	12267.325	equal	no	3d90b9a1ce3b
+01:53	f48	refill each chain 8	12282.796	equal	no	3d90b9a1ce3b
+01:53	f49	refill each chain 9	12273.612	equal	no	3d90b9a1ce3b
+01:53	f410	refill each chain 10	12284.871	equal	no	3d90b9a1ce3b
+01:53	f411	refill each chain 11	12275.711	equal	no	3d90b9a1ce3b
+01:53	f21	order scales data activations 1	12274.257	equal	no	3d90b9a1ce3b
+01:53	f31	order scales data activations 1	12271.195	equal	no	3d90b9a1ce3b
+01:53	f23	order scales data activations 3	12274.217	equal	no	3d90b9a1ce3b
+01:53	f33	order scales data activations 3	12271.068	equal	no	3d90b9a1ce3b
+01:53	f25	reverse two data halves 5	12275.204	equal	no	3d90b9a1ce3b
+01:53	f35	reverse two data halves 5	12270.997	equal	no	3d90b9a1ce3b
+01:53	f27	reverse two data halves 7	12275.133	equal	no	3d90b9a1ce3b
+01:53	f37	reverse two data halves 7	12271.050	equal	no	3d90b9a1ce3b
+01:53	f412	refill each chain 12	12290.080	equal	no	3d90b9a1ce3b
+01:53	f413	refill each chain 13	12280.069	equal	no	3d90b9a1ce3b
+01:53	f414	refill each chain 14	12283.762	equal	no	3d90b9a1ce3b
+01:53	f415	refill each chain 15	12274.609	equal	no	3d90b9a1ce3b
+01:53	f416	rotate joined blocks 16	12239.917	equal	no	3d90b9a1ce3b
+01:53	f29	refill each chain 9	12282.105	equal	no	3d90b9a1ce3b
+01:53	f39	refill each chain 9	12276.418	equal	no	3d90b9a1ce3b
+01:53	f211	refill each chain 11	12283.069	equal	no	3d90b9a1ce3b
+01:53	f311	refill each chain 11	12277.232	equal	no	3d90b9a1ce3b
+01:53	f432	rotate joined blocks 32	12237.609	equal	yes	3d90b9a1ce3b
+01:53	f448	rotate joined blocks 48	12241.898	equal	no	3d90b9a1ce3b
+01:53	f464	rotate joined blocks 64	12242.198	equal	no	3d90b9a1ce3b
+01:54	f480	rotate joined blocks 80	12243.811	equal	no	3d90b9a1ce3b
+01:53	f216	rotate joined blocks 16	12260.292	equal	yes	3d90b9a1ce3b
+01:54	f316	rotate joined blocks 16	12259.813	equal	no	3d90b9a1ce3b
+01:54	f496	rotate joined blocks 96	12241.159	equal	no	3d90b9a1ce3b
+01:54	f4112	rotate joined blocks 112	12243.153	equal	no	3d90b9a1ce3b
+01:54	f417	rotate joined blocks 17	12239.818	equal	no	3d90b9a1ce3b
+01:54	f419	rotate joined blocks 19	12240.233	equal	no	3d90b9a1ce3b
+01:54	f232	rotate joined blocks 32	12261.105	equal	no	3d90b9a1ce3b
+01:54	f332	rotate joined blocks 32	12258.869	equal	yes	3d90b9a1ce3b
+01:54	f248	rotate joined blocks 48	12262.131	equal	no	3d90b9a1ce3b
+01:54	f348	rotate joined blocks 48	12260.999	equal	no	3d90b9a1ce3b
+01:54	f264	rotate joined blocks 64	12262.070	equal	no	3d90b9a1ce3b
+01:54	f364	rotate joined blocks 64	12259.508	equal	no	3d90b9a1ce3b
+01:54	f280	rotate joined blocks 80	12262.091	equal	no	3d90b9a1ce3b
+01:54	f380	rotate joined blocks 80	12261.035	equal	no	3d90b9a1ce3b
+01:54	f296	rotate joined blocks 96	12263.128	equal	no	3d90b9a1ce3b
+01:54	f396	rotate joined blocks 96	12260.487	equal	no	3d90b9a1ce3b
+01:54	f2112	rotate joined blocks 112	12262.048	equal	no	3d90b9a1ce3b
+01:54	f3112	rotate joined blocks 112	12261.082	equal	no	3d90b9a1ce3b
+01:55	va3f	combine staggered FFN outputs	12206.770	equal	yes	3d90b9a1ce3b
+01:58	w432	first weights before activations 32	12269.856	equal	no	d6476e8ccf61
+01:58	w448	first weights before activations 48	12272.486	equal	no	d6476e8ccf61
+01:58	w232	first weights before activations 32	12267.983	equal	no	d6476e8ccf61
+01:58	w248	first weights before activations 48	12268.008	equal	no	d6476e8ccf61
+01:58	w40	shift sixteen lane blocks 0	12275.057	equal	no	d6476e8ccf61
+01:58	w41	shift sixteen lane blocks 1	12275.368	equal	no	d6476e8ccf61
+01:58	w42	shift sixteen lane blocks 2	12275.368	equal	no	d6476e8ccf61
+01:58	w43	shift sixteen lane blocks 3	12275.368	equal	no	d6476e8ccf61
+01:58	w44	shift sixteen lane blocks 4	12275.368	equal	no	d6476e8ccf61
+01:58	w45	shift sixteen lane blocks 5	12275.368	equal	no	d6476e8ccf61
+01:58	w46	shift sixteen lane blocks 6	12275.368	equal	no	d6476e8ccf61
+01:58	w47	shift sixteen lane blocks 7	12275.254	equal	no	d6476e8ccf61
+01:58	w4160	rotate shared groups 160	12279.859	equal	no	d6476e8ccf61
+01:58	w4288	rotate shared groups 288	12279.481	equal	no	d6476e8ccf61
+01:58	w4416	rotate shared groups 416	12279.864	equal	no	d6476e8ccf61
+01:58	w4544	rotate shared groups 544	12280.749	equal	no	d6476e8ccf61
+01:58	w48	reverse activation loads 8	12275.057	equal	no	d6476e8ccf61
+01:58	w416	scale before data 16	12275.616	equal	no	d6476e8ccf61
+01:58	w28	reverse activation loads 8	12275.020	equal	no	d6476e8ccf61
+01:59	w216	scale before data 16	12273.670	equal	no	d6476e8ccf61
+01:58	w4672	rotate shared groups 672	12278.731	equal	no	d6476e8ccf61
+01:58	w4800	rotate shared groups 800	12276.298	equal	no	d6476e8ccf61
+01:58	w4928	rotate shared groups 928	12275.896	equal	no	d6476e8ccf61
+01:59	w41056	rotate shared groups 1056	12274.274	equal	no	d6476e8ccf61
+01:59	w2160	rotate shared groups 160	12271.965	equal	no	d6476e8ccf61
+01:59	w44128	pipeline first records 4128	12257.029	equal	yes	d6476e8ccf61
+01:59	w2288	rotate shared groups 288	12270.924	equal	no	d6476e8ccf61
+01:59	w2416	rotate shared groups 416	12271.096	equal	no	d6476e8ccf61
+01:59	w2544	rotate shared groups 544	12270.363	equal	no	d6476e8ccf61
+01:59	w48224	pipeline first records 8224	12278.326	equal	no	d6476e8ccf61
+01:59	w412320	pipeline first records 12320	12279.421	equal	no	d6476e8ccf61
+01:59	w416416	pipeline first records 16416	12284.560	equal	no	d6476e8ccf61
+01:59	w24128	pipeline first records 4128	12267.537	equal	no	d6476e8ccf61
+01:59	w28224	pipeline first records 8224	12268.598	equal	no	d6476e8ccf61
+01:59	w212320	pipeline first records 12320	12262.362	equal	yes	d6476e8ccf61
+01:59	w216416	pipeline first records 16416	12274.875	equal	no	d6476e8ccf61
+01:59	w440	first weights before activations 40	12269.504	equal	no	d6476e8ccf61
+01:59	w240	first weights before activations 40	12267.754	equal	no	d6476e8ccf61
+02:02	a0	replay after simulator update	12267.405	equal	yes	d6476e8ccf61
+02:02	b0	replay after simulator update	12268.932	equal	yes	d6476e8ccf61
+02:02	a1	replay after simulator update	12267.134	equal	yes	d6476e8ccf61
+02:02	b1	replay after simulator update	12267.933	equal	yes	d6476e8ccf61
+02:02	a4	replay after simulator update	12267.083	equal	yes	d6476e8ccf61
+02:02	a21	replay after simulator update	12266.233	equal	yes	d6476e8ccf61
+02:02	b23	replay after simulator update	12262.298	equal	yes	d6476e8ccf61
+02:02	qbase	replay after simulator update	12275.000	equal	no	d6476e8ccf61
+02:02	q0	replay after simulator update	12272.352	equal	yes	d6476e8ccf61
+02:02	q1	replay after simulator update	12272.082	equal	yes	d6476e8ccf61
+02:02	q4	replay after simulator update	12271.094	equal	yes	d6476e8ccf61
+02:02	q5	replay after simulator update	12270.867	equal	yes	d6476e8ccf61
+02:02	q132	replay after simulator update	12270.330	equal	yes	d6476e8ccf61
+02:02	base	replay after simulator update	12294.000	equal	yes	d6476e8ccf61
+02:02	d8	replay after simulator update	12266.141	equal	yes	d6476e8ccf61
+02:02	t2	replay after simulator update	12246.326	equal	yes	d6476e8ccf61
+02:02	d5	replay after simulator update	12266.822	equal	yes	d6476e8ccf61
+02:02	t208	replay after simulator update	12253.773	equal	yes	d6476e8ccf61
+02:02	base-rev	replay after simulator update	12294.000	equal	no	d6476e8ccf61
+02:02	d8-rev	replay after simulator update	12276.551	equal	no	d6476e8ccf61
+02:02	t2-rev	replay after simulator update	12254.256	equal	no	d6476e8ccf61
+02:02	d5-rev	replay after simulator update	12267.719	equal	no	d6476e8ccf61
+02:02	t208-rev	replay after simulator update	12246.198	equal	no	d6476e8ccf61
+02:02	gbase23	replay after simulator update	12294.000	equal	no	d6476e8ccf61
+02:02	gbase21	replay after simulator update	12294.000	equal	no	d6476e8ccf61
+02:02	gbase22	replay after simulator update	12294.000	equal	no	d6476e8ccf61
+02:02	gbase18	replay after simulator update	12294.000	equal	no	d6476e8ccf61
+02:02	gbase16	replay after simulator update	12294.000	equal	no	d6476e8ccf61
+02:02	g2317	replay after simulator update	12291.786	equal	yes	d6476e8ccf61
+02:02	g2117	replay after simulator update	12294.161	equal	no	d6476e8ccf61
+02:02	g2220	replay after simulator update	12294.184	equal	no	d6476e8ccf61
+02:02	g1817	replay after simulator update	12293.433	equal	yes	d6476e8ccf61
+02:02	g1624	replay after simulator update	12293.612	equal	yes	d6476e8ccf61
+02:02	g1620	replay after simulator update	12293.381	equal	yes	d6476e8ccf61
+02:02	g2132	replay after simulator update	12289.408	equal	yes	d6476e8ccf61
+02:02	fbase	replay after simulator update	12275.000	equal	no	d6476e8ccf61
+02:02	f216	replay after simulator update	12260.292	equal	yes	d6476e8ccf61
+02:02	f332	replay after simulator update	12258.869	equal	yes	d6476e8ccf61
+02:02	f432	replay after simulator update	12237.609	equal	yes	d6476e8ccf61
+02:02	lbase	replay after simulator update	12275.000	equal	no	d6476e8ccf61
+02:02	l351	replay after simulator update	12273.816	equal	yes	d6476e8ccf61
+02:02	l451	replay after simulator update	12263.221	equal	yes	d6476e8ccf61
+02:02	rbase	replay after simulator update	12275.000	equal	no	d6476e8ccf61
+02:02	r378	replay after simulator update	12272.556	equal	yes	d6476e8ccf61
+02:02	r479	replay after simulator update	12271.177	equal	yes	d6476e8ccf61
+02:02	ibase	replay after simulator update	12275.000	equal	no	d6476e8ccf61
+02:02	i296	replay after simulator update	12272.445	equal	yes	d6476e8ccf61
+02:02	i396	replay after simulator update	12272.555	equal	yes	d6476e8ccf61
+02:02	i496	replay after simulator update	12270.672	equal	yes	d6476e8ccf61
+02:02	obase	replay after simulator update	12275.000	equal	no	d6476e8ccf61
+02:02	o495	replay after simulator update	12265.775	equal	yes	d6476e8ccf61
+02:02	o390	replay after simulator update	12272.128	equal	yes	d6476e8ccf61
+02:02	o290	replay after simulator update	12271.752	equal	yes	d6476e8ccf61
+02:02	o44	replay after simulator update	12272.440	equal	yes	d6476e8ccf61
+02:02	o45	replay after simulator update	12271.558	equal	yes	d6476e8ccf61
+02:02	o411	replay after simulator update	12267.491	equal	yes	d6476e8ccf61
+02:02	o412	replay after simulator update	12265.870	equal	yes	d6476e8ccf61
+02:02	o312	replay after simulator update	12274.255	equal	yes	d6476e8ccf61
+02:02	o212	replay after simulator update	12272.782	equal	yes	d6476e8ccf61
+02:02	o311	replay after simulator update	12273.033	equal	yes	d6476e8ccf61
+02:02	o211	replay after simulator update	12272.687	equal	yes	d6476e8ccf61
+02:02	o350	replay after simulator update	12272.740	equal	yes	d6476e8ccf61
+02:02	o470	replay after simulator update	12274.682	equal	yes	d6476e8ccf61
+02:02	o472	replay after simulator update	12273.156	equal	yes	d6476e8ccf61
+02:02	o477	replay after simulator update	12269.502	equal	yes	d6476e8ccf61
+02:02	o491	replay after simulator update	12266.362	equal	yes	d6476e8ccf61
+02:02	abase	replay after simulator update	12275.000	equal	no	d6476e8ccf61
+02:02	a5	replay after simulator update	12266.885	equal	yes	d6476e8ccf61
+02:02	b3	replay after simulator update	12262.856	equal	yes	d6476e8ccf61
+02:02	va3o	replay after simulator update	12259.655	equal	yes	d6476e8ccf61
+02:02	va3p	replay after simulator update	12256.438	equal	yes	d6476e8ccf61
+02:02	va3f	replay after simulator update	12206.770	equal	yes	d6476e8ccf61
+02:02	va3t2	replay after simulator update	12258.894	equal	yes	d6476e8ccf61
+02:02	va3v	replay after simulator update	12255.771	equal	yes	d6476e8ccf61
+02:02	va3w	stage first router weights	12243.994	equal	yes	d6476e8ccf61
+02:04	z0	schedule score and cache 0	12275.041	equal	no	d6476e8ccf61
+02:04	z1	schedule score and cache 1	12270.074	equal	no	d6476e8ccf61
+02:04	z3	schedule score and cache 3	12270.074	equal	no	d6476e8ccf61
+02:05	z4	schedule score and cache 4	12274.491	equal	no	d6476e8ccf61
+02:05	z5	schedule score and cache 5	12269.453	equal	no	d6476e8ccf61
+02:05	z8	schedule score and cache 8	12274.764	equal	no	d6476e8ccf61
+02:05	z9	schedule score and cache 9	12269.722	equal	no	d6476e8ccf61
+02:05	z11	schedule score and cache 11	12269.722	equal	no	d6476e8ccf61
+02:05	z12	schedule score and cache 12	12274.334	equal	no	d6476e8ccf61
+02:05	z13	schedule score and cache 13	12269.275	equal	no	d6476e8ccf61
+02:05	z15	schedule score and cache 15	12269.275	equal	no	d6476e8ccf61
+02:04	z7	schedule score and cache 7	12269.453	equal	no	d6476e8ccf61
+02:04	z16	prefetch next pool index 0	12274.067	equal	no	d6476e8ccf61
+02:04	z17	prefetch next pool index 1	12269.264	equal	yes	d6476e8ccf61
+02:04	z19	prefetch next pool index 3	12269.264	equal	no	d6476e8ccf61
+02:05	z20	prefetch next pool index 4	12272.912	equal	no	d6476e8ccf61
+02:05	z21	prefetch next pool index 5	12269.351	equal	no	d6476e8ccf61
+02:05	z23	prefetch next pool index 7	12269.351	equal	no	d6476e8ccf61
+02:05	z32	preload two pool indices 0	12273.180	equal	no	d6476e8ccf61
+02:05	z33	preload two pool indices 1	12269.706	equal	no	d6476e8ccf61
+02:05	z35	preload two pool indices 3	12269.706	equal	no	d6476e8ccf61
+02:05	z37	preload two pool indices 5	12269.976	equal	no	d6476e8ccf61
+02:05	z39	preload two pool indices 7	12269.976	equal	no	d6476e8ccf61
+02:05	z49	load pool before scores 1	12270.726	equal	no	d6476e8ccf61
+02:05	z53	load pool before scores 5	12270.547	equal	no	d6476e8ccf61
+02:05	z57	load pool before scores 9	12270.481	equal	no	d6476e8ccf61
+02:05	z61	load pool before scores 13	12270.483	equal	no	d6476e8ccf61
+02:05	z64	prefetch next latent row 0	12273.552	equal	no	d6476e8ccf61
+02:05	z65	prefetch next latent row 1	12271.772	equal	no	d6476e8ccf61
+02:05	z68	prefetch next latent row 4	12273.779	equal	no	d6476e8ccf61
+02:05	z69	prefetch next latent row 5	12272.147	equal	no	d6476e8ccf61
+02:05	z72	prefetch next latent row 8	12273.253	equal	no	d6476e8ccf61
+02:05	z73	prefetch next latent row 9	12271.410	equal	no	d6476e8ccf61
+02:06	z76	prefetch next latent row 12	12273.509	equal	no	d6476e8ccf61
+02:06	z77	prefetch next latent row 13	12271.859	equal	no	d6476e8ccf61
+02:07	va3z	combine staggered inputs draft sum	12257.740	equal	yes	d6476e8ccf61
+02:09	j0	score query and reduction 0	12275.000	equal	no	d6476e8ccf61
+02:09	j16	score query and reduction 16	12270.579	equal	no	d6476e8ccf61
+02:09	j32	score query and reduction 32	12274.728	equal	no	d6476e8ccf61
+02:09	j48	score query and reduction 48	12270.026	equal	yes	d6476e8ccf61
+02:09	j64	score query and reduction 64	12276.591	equal	no	d6476e8ccf61
+02:09	j80	score query and reduction 80	12271.211	equal	no	d6476e8ccf61
+02:09	j96	score query and reduction 96	12275.262	equal	no	d6476e8ccf61
+02:09	j112	score query and reduction 112	12270.437	equal	no	d6476e8ccf61
+02:09	j128	score query and reduction 128	12283.370	equal	no	d6476e8ccf61
+02:09	j129	score query and reduction 129	12289.368	equal	no	d6476e8ccf61
+02:09	j137	score query and reduction 137	12289.816	equal	no	d6476e8ccf61
+02:09	j144	score query and reduction 144	12275.308	equal	no	d6476e8ccf61
+02:09	j145	score query and reduction 145	12284.457	equal	no	d6476e8ccf61
+02:09	j153	score query and reduction 153	12284.879	equal	no	d6476e8ccf61
+02:10	j160	score query and reduction 160	12282.791	equal	no	d6476e8ccf61
+02:10	j176	score query and reduction 176	12274.800	equal	no	d6476e8ccf61
+02:10	j192	score query and reduction 192	12282.870	equal	no	d6476e8ccf61
+02:10	j208	score query and reduction 208	12275.226	equal	no	d6476e8ccf61
+02:10	h0	wave softmax and cache 0	12270.708	equal	no	d6476e8ccf61
+02:10	h1	wave softmax and cache 1	12269.043	equal	no	d6476e8ccf61
+02:10	h2	wave softmax and cache 2	12269.271	equal	no	d6476e8ccf61
+02:10	h3	wave softmax and cache 3	12269.683	equal	no	d6476e8ccf61
+02:10	h4	wave softmax and cache 4	12269.764	equal	no	d6476e8ccf61
+02:10	h5	wave softmax and cache 5	12268.085	equal	no	d6476e8ccf61
+02:10	h6	wave softmax and cache 6	12268.314	equal	no	d6476e8ccf61
+02:10	h7	wave softmax and cache 7	12268.725	equal	no	d6476e8ccf61
+02:10	h8	wave softmax and cache 8	12269.909	equal	no	d6476e8ccf61
+02:10	h9	wave softmax and cache 9	12268.230	equal	no	d6476e8ccf61
+02:10	h10	wave softmax and cache 10	12268.459	equal	no	d6476e8ccf61
+02:10	h11	wave softmax and cache 11	12268.870	equal	no	d6476e8ccf61
+02:10	h12	wave softmax and cache 12	12268.923	equal	no	d6476e8ccf61
+02:10	h13	wave softmax and cache 13	12267.243	equal	yes	d6476e8ccf61
+02:11	h14	wave softmax and cache 14	12267.472	equal	no	d6476e8ccf61
+02:11	h15	wave softmax and cache 15	12267.883	equal	no	d6476e8ccf61
+02:12	va3j	combine score softmax Q8	12256.060	equal	yes	d6476e8ccf61
+02:16	m210	shift metadata loads 0	12294.457	equal	no	d6476e8ccf61
+02:16	m211	shift metadata loads 1	12299.885	equal	no	d6476e8ccf61
+02:16	m212	shift metadata loads 2	12298.485	equal	no	d6476e8ccf61
+02:16	m180	shift metadata loads 0	12293.999	equal	no	d6476e8ccf61
+02:16	m181	shift metadata loads 1	12293.524	equal	no	d6476e8ccf61
+02:16	m182	shift metadata loads 2	12294.399	equal	no	d6476e8ccf61
+02:16	m21320	plan table quarter flags 1	12293.681	equal	no	d6476e8ccf61
+02:16	m21384	plan table quarter flags 2	12289.670	equal	no	d6476e8ccf61
+02:17	m213	shift metadata loads 3	12299.017	equal	no	d6476e8ccf61
+02:17	m216	shift metadata loads 6	12293.847	equal	no	d6476e8ccf61
+02:16	m183	shift metadata loads 3	12293.058	equal	no	d6476e8ccf61
+02:17	m186	shift metadata loads 6	12291.070	equal	no	d6476e8ccf61
+02:17	m189	shift metadata loads 9	12291.938	equal	no	d6476e8ccf61
+02:17	m21512	plan table quarter flags 4	12298.730	equal	no	d6476e8ccf61
+02:17	m21768	plan table quarter flags 8	12297.264	equal	no	d6476e8ccf61
+02:17	m219	shift metadata loads 9	12293.746	equal	no	d6476e8ccf61
+02:17	m2112	shift metadata loads 12	12293.795	equal	no	d6476e8ccf61
+02:17	m2121	shift metadata loads 21	12294.653	equal	no	d6476e8ccf61
+02:17	m1812	shift metadata loads 12	12291.930	equal	no	d6476e8ccf61
+02:17	m1821	shift metadata loads 21	12292.091	equal	no	d6476e8ccf61
+02:17	m1824	shift metadata loads 24	12293.065	equal	no	d6476e8ccf61
+02:17	m21832	plan table quarter flags 9	12296.002	equal	no	d6476e8ccf61
+02:17	m18320	plan table quarter flags 1	12290.471	equal	no	d6476e8ccf61
+02:17	m18384	plan table quarter flags 2	12289.072	equal	no	d6476e8ccf61
+02:17	m2124	shift metadata loads 24	12299.288	equal	no	d6476e8ccf61
+02:17	m2164	retain exact interval 0	12289.985	equal	no	d6476e8ccf61
+02:17	m1864	retain exact interval 0	12292.568	equal	no	d6476e8ccf61
+02:17	m18128	retain strip bounds 0	12292.630	equal	no	d6476e8ccf61
+02:17	m18512	plan table quarter flags 4	12294.113	equal	no	d6476e8ccf61
+02:17	m18768	plan table quarter flags 8	12294.290	equal	no	d6476e8ccf61
+02:17	m21128	retain strip bounds 0	12292.062	equal	no	d6476e8ccf61
+02:17	m21192	broadcast boosts 0	12297.494	equal	no	d6476e8ccf61
+02:18	m21256	broadcast and retain 0	12289.528	equal	no	d6476e8ccf61
+02:17	m18192	broadcast boosts 0	12291.130	equal	no	d6476e8ccf61
+02:18	m18256	broadcast and retain 0	12289.625	equal	no	d6476e8ccf61
+02:17	m18832	plan table quarter flags 9	12293.550	equal	no	d6476e8ccf61
+02:18	m211408	plan table quarter flags 18	12287.691	equal	no	d6476e8ccf61
+02:18	m212432	plan table quarter flags 34	12287.762	equal	no	d6476e8ccf61
+02:18	m218576	plan table quarter flags 130	12291.703	equal	no	d6476e8ccf61
+02:18	m2116768	plan table quarter flags 258	12294.591	equal	no	d6476e8ccf61
+02:18	m21448	plan table quarter flags 3	12290.711	equal	no	d6476e8ccf61
+02:18	m21390	plan table quarter flags 2	12291.483	equal	no	d6476e8ccf61
+02:18	m181408	plan table quarter flags 18	12288.757	equal	no	d6476e8ccf61
+02:18	m231408	plan table quarter flags 18	12251.325	equal	no	d6476e8ccf61
+02:18	m232432	plan table quarter flags 34	12260.360	equal	no	d6476e8ccf61
+02:18	m182432	plan table quarter flags 34	12289.166	equal	no	d6476e8ccf61
+02:18	m188576	plan table quarter flags 130	12288.772	equal	no	d6476e8ccf61
+02:18	m234480	plan table quarter flags 66	12245.797	equal	no	d6476e8ccf61
+02:18	m1816768	plan table quarter flags 258	12289.358	equal	no	d6476e8ccf61
+02:19	m18448	plan table quarter flags 3	12287.795	equal	no	d6476e8ccf61
+02:19	m239600	plan table quarter flags 146	12258.794	equal	no	d6476e8ccf61
+02:19	m2317792	plan table quarter flags 274	12259.549	equal	no	d6476e8ccf61
+02:19	m18390	plan table quarter flags 2	12289.458	equal	no	d6476e8ccf61
+02:19	m231344	plan table quarter flags 17	12245.028	equal	no	d6476e8ccf61
+02:19	m231664	plan table quarter flags 22	12275.540	equal	no	d6476e8ccf61
+02:25	va3m	stage tables before route fetch	12230.223	equal	yes	d6476e8ccf61
+02:25	va3m-rev	reverse route confirmation	12240.176	equal	no	d6476e8ccf61
+02:33	cal-down_rows_iq4xs_p_va3t2	v2b flat_uniform diagnostic only	12245.690	equal	no	d6476e8ccf61
+02:33	cal-rows_q8s16_k2_va3o	v2b flat_uniform diagnostic only	12273.965	equal	no	d6476e8ccf61
+02:33	cal-rows_q8s16_k3_va3o	v2b flat_uniform diagnostic only	12273.377	equal	no	d6476e8ccf61
+02:33	cal-rows_q8s16_k4_va3o	v2b flat_uniform diagnostic only	12272.335	equal	no	d6476e8ccf61
+02:33	cal-rows_lane8_k2_va3f	v2b flat_uniform diagnostic only	12274.181	equal	no	d6476e8ccf61
+02:33	cal-rows_lane8_k3_va3f	v2b flat_uniform diagnostic only	12274.929	equal	no	d6476e8ccf61
+02:33	cal-rows_lane8_k4_va3f	v2b flat_uniform diagnostic only	12271.805	equal	no	d6476e8ccf61
+02:33	cal-rmq_k3_va3v	v2b flat_uniform diagnostic only	12275.218	equal	no	d6476e8ccf61
+02:33	cal-rmq_k4_va3v	v2b flat_uniform diagnostic only	12273.343	equal	no	d6476e8ccf61
+02:33	cal-rmi_val_k3_va3v	v2b flat_uniform diagnostic only	12271.371	equal	no	d6476e8ccf61
+02:33	cal-rmi_val_k4_va3v	v2b flat_uniform diagnostic only	12260.606	equal	no	d6476e8ccf61
+02:33	cal-draft_q_r3_va3p	v2b flat_uniform diagnostic only	12269.988	equal	no	d6476e8ccf61
+02:33	cal-draft_value_r3_va3p	v2b flat_uniform diagnostic only	12267.019	equal	no	d6476e8ccf61
+02:46:32	kg20-0/0/4	window tiles by verifier length	12232.611	equal	no	d6476e8ccf61
+02:46:32	kg20-0/0/16	window tiles by verifier length	12374.090	equal	no	d6476e8ccf61
+02:46:32	kg20-0/4/0	window tiles by verifier length	12243.940	equal	no	d6476e8ccf61
+02:46:32	kg20-0/4/4	window tiles by verifier length	12228.551	equal	no	d6476e8ccf61
+02:46:32	kg20-0/4/16	window tiles by verifier length	12370.030	equal	no	d6476e8ccf61
+02:46:32	kg20-0/16/0	window tiles by verifier length	12305.489	equal	no	d6476e8ccf61
+02:46:32	kg20-0/16/4	window tiles by verifier length	12289.959	equal	no	d6476e8ccf61
+02:46:32	kg20-0/16/16	window tiles by verifier length	12431.500	equal	no	d6476e8ccf61
+02:46:32	kg20-4/0/0	window tiles by verifier length	12242.915	equal	no	d6476e8ccf61
+02:46:32	kg20-4/0/4	window tiles by verifier length	12227.526	equal	no	d6476e8ccf61
+02:46:32	kg20-4/0/16	window tiles by verifier length	12369.006	equal	no	d6476e8ccf61
+02:46:32	kg20-4/4/0	window tiles by verifier length	12238.855	equal	no	d6476e8ccf61
+02:46:32	kg20-4/4/4	window tiles by verifier length	12223.466	equal	no	d6476e8ccf61
+02:46:32	kg20-4/4/16	window tiles by verifier length	12364.946	equal	no	d6476e8ccf61
+02:46:32	kg20-4/16/0	window tiles by verifier length	12300.342	equal	no	d6476e8ccf61
+02:46:32	kg20-4/16/4	window tiles by verifier length	12284.782	equal	no	d6476e8ccf61
+02:46:32	kg20-4/16/16	window tiles by verifier length	12426.317	equal	no	d6476e8ccf61
+02:46:32	kg20-16/0/0	window tiles by verifier length	12240.558	equal	no	d6476e8ccf61
+02:46:32	kg20-16/0/4	window tiles by verifier length	12225.168	equal	no	d6476e8ccf61
+02:46:32	kg20-16/0/16	window tiles by verifier length	12366.648	equal	no	d6476e8ccf61
+02:46:32	kg20-16/4/0	window tiles by verifier length	12236.498	equal	no	d6476e8ccf61
+02:46:32	kg20-16/4/4	window tiles by verifier length	12221.108	equal	yes	d6476e8ccf61
+02:46:32	kg20-16/4/16	window tiles by verifier length	12362.588	equal	no	d6476e8ccf61
+02:46:32	kg20-16/16/0	window tiles by verifier length	12297.629	equal	no	d6476e8ccf61
+02:46:32	kg20-16/16/4	window tiles by verifier length	12282.245	equal	no	d6476e8ccf61
+02:46:32	kg20-16/16/16	window tiles by verifier length	12423.719	equal	no	d6476e8ccf61

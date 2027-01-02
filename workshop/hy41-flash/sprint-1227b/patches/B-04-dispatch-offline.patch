@@ -1,0 +1,56 @@
+From 36509668868fa46de375366646e58e6c413999f6 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 15:28:29 +0100
+Subject: [PATCH] Pre-resolve first two verify dispatch groups off the critical
+ path (opt-in)
+
+---
+ tools/hy41_engine_rows.inc | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/tools/hy41_engine_rows.inc b/tools/hy41_engine_rows.inc
+index 65193f48..83d71917 100644
+--- a/tools/hy41_engine_rows.inc
++++ b/tools/hy41_engine_rows.inc
+@@ -48,6 +48,13 @@
+         for (uint32_t& a : row_age) a = 0u;
+         mix_age = full_age = 0u;
+     };
++    // Resolve the prefix ending at the second @ring5 doorbell while the preceding
++    // pass/draft is in flight. Handles only: never reuse packets, tags or args.
++    // Request-local so code_form changes cannot leave a stale binding.
++    constexpr size_t prefix_size = 10;
++    const auto prefix_env = std::getenv("VJ_HY41_PREFIX_DISPATCH");
++    const bool reuse_prefix = A.keep && A.ring5 && prefix_env && !std::strcmp(prefix_env, "1");
++    const kfd::LoadedKernel* prefix[kSiteRowsMax+1][kCards][prefix_size]{};
+     static Early early[kSiteRowsMax + 1u];
+     for (Early& e : early) e.ok = false;
+     const auto fan_env = std::getenv("VJ_HY41_FAR_FAN");
+@@ -100,6 +107,9 @@
+             e.ok = good[0][k] && good[1][k] && good[2][k] && e.list[1]->size() == e.list[0]->size() && e.list[2]->size() == e.list[0]->size();
+             e.first = k == 1u && first, e.pos = pos, e.tag = start[0], e.site = start[1], e.epoch = start[2], e.sepoch = start[3];
+             e.et = end[0][0], e.es = end[0][1], e.ee = end[0][2], e.ese = end[0][3];
++            if (e.ok && reuse_prefix) for (uint32_t c=0; c<kCards; ++c)
++                for (size_t i=0; i<std::min(prefix_size,e.list[c]->size()); ++i)
++                    prefix[k][c][i] = kernel(c, (*e.list[c])[i].x.kernel);
+         }
+         early_us.push_back(us(t0, Clock::now()));
+     };
+@@ -285,7 +295,13 @@
+                     RmCoreKA g; std::memcpy(&g, q.x.ka, sizeof g); g.a.gate_tiles = 0u;
+                     launch(c, q.x.kernel, std::min(179u, rmc_groups(g, k)), 1u, q.x.block, &g, sizeof g, true); continue;
+                 }
+-                launch(c, q.x.kernel, q.x.gx, q.x.gy, q.x.block, q.x.ka, q.x.bytes, q.barrier);
++                if (reuse_prefix && fits && i < prefix_size) {
++                    const auto* handle = prefix[k][c][i];
++                    if (!handle || (compare && handle != kernel(c,q.x.kernel))) die("early dispatch: binding");
++                    in_order(q.x.kernel);
++                    if (!dev.enqueue_kernel(c, *handle, q.x.gx*q.x.block, q.x.gy, 1, q.x.block, 1, 1,
++                                            q.x.ka, q.x.bytes, q.barrier)) die(std::string("launch refused: ")+q.x.kernel);
++                } else launch(c, q.x.kernel, q.x.gx, q.x.gy, q.x.block, q.x.ka, q.x.bytes, q.barrier);
+             }
+             if (stamp && (i + 1u == n || ((out_k[0][i + 1u].site != a.site || !std::strcmp(a.x.kernel, "vj_hy41_rows_list")) && out_k[0][i + 1u].barrier))) {
+                 for (uint32_t c = 0; c < kCards; ++c) mark(c, uint32_t(names.size() + 1u));
+-- 
+2.43.0
+

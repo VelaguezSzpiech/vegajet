@@ -1,0 +1,39 @@
+{
+  "schema": "vegajet.ci.v1",
+  "mode": "cpu-only",
+  "stages": [
+    {
+      "name": "patches",
+      "ok": true,
+      "seconds": 0.0,
+      "detail": "no --patch given (skipped)"
+    },
+    {
+      "name": "opt",
+      "ok": true,
+      "seconds": 222.89,
+      "detail": "100% tests passed, 0 tests failed out of 272; 0 warnings (known ones allowed)",
+      "failed": []
+    },
+    {
+      "name": "san",
+      "ok": true,
+      "seconds": 414.84,
+      "detail": "100% tests passed, 0 tests failed out of 271; 0 warnings (known ones allowed)",
+      "failed": []
+    },
+    {
+      "name": "selftests",
+      "ok": true,
+      "seconds": 0.44,
+      "detail": "6 tool self-tests"
+    },
+    {
+      "name": "privacy",
+      "ok": true,
+      "seconds": 3.38,
+      "detail": "PRIVACY AUDIT: PASS"
+    }
+  ],
+  "ok": true
+}

@@ -1,0 +1,3 @@
+# pack.sh   Code lists for the engine: pack-base (base arm) and pack-q (split_q + lines, with the log copies' names in pack-qlog). Through ../../light.sh.
+set -e -o pipefail; cd /srv/dev/projects/hy41-flash/split/src; O=/srv/dev-bulk/builds/hy41/split7; g++ -std=c++20 -O1 -w -I. tools/hy41_arm_list.cpp core/gguf_reader.cpp -o $O/arm_list; U=ffn+dense+slice+site4+early+screen+q8attn+engram+grids+q8s+units+iq2+beside
+for a in base:$U+split_r2@card@send q:$U+split_q+split_r2@card@line; do n=${a%%:*}; $O/arm_list ${a#*:} > $O/list-$n.txt; python3 tools/hy41_icache.py $O/mod $O/list-$n.txt --emit $O/pack-$n.txt | tail -1; sed -i '1{/vj_hy41_copy/!s/^/PACK vj_hy41_copy 4 vj_hy41_begin\n/}' $O/pack-$n.txt; done

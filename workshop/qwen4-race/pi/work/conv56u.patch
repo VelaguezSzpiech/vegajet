@@ -1,0 +1,94 @@
+diff --git a/ops/kernels/q4/vj_q4_lin_attn.hip b/ops/kernels/q4/vj_q4_lin_attn.hip
+index 132dc65a..e2518a24 100644
+--- a/ops/kernels/q4/vj_q4_lin_attn.hip
++++ b/ops/kernels/q4/vj_q4_lin_attn.hip
+@@ -122,0 +123,52 @@ extern "C" __global__ __launch_bounds__(512) void vj_q4_lin_conv_check(const Lin
++// Each wave pair owns four consecutive positions, sharing the three
++// overlapping inputs. Only the last four positions write the ring.
++extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_lin_conv_check8(const LinAttnStepKA a) {
++    __shared__ float sums[16];
++    const uint32_t t = threadIdx.x, h = blockIdx.x, u = Q4_UNIFORM(t >> 7);
++    const uint32_t c = h*kLinHeadDim + (t & 127u);
++    const uint32_t* starts = VJ_GLOBAL_PTR(const uint32_t, a.seq_starts);
++    const uint32_t first = starts[blockIdx.y], rows = starts[blockIdx.y+1]-first;
++    const uint32_t sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[first];
++    const uint32_t p = VJ_GLOBAL_PTR(const uint32_t, a.positions)[first];
++    const float* w = VJ_GLOBAL_PTR(const float, a.conv_w) + c*4u;
++    float* hist = VJ_GLOBAL_PTR(float, a.conv_state) + uint64_t(sid)*4u*a.conv_dim+c;
++    float* src = VJ_GLOBAL_PTR(float, a.qkv) + uint64_t(first)*a.qkv_stride+c;
++    float* snap = VJ_GLOBAL_PTR(float, a.conv_snap) + uint64_t(sid)*(3u+kQ4MaxCheck)*a.conv_dim+c;
++    const bool norm = h < 2u*a.qk_heads;
++    auto input = [&](uint32_t j) {
++        return j < 3u ? hist[((p+j+1u)&3u)*a.conv_dim] : src[(j-3u)*a.qkv_stride];
++    };
++    float x[4]{}, y[4]{};
++    if (4*u < rows) {
++        float a0 = input(4*u), a1 = input(4*u+1), a2 = input(4*u+2);
++        if (!u) {
++            snap[0] = a0;
++            snap[a.conv_dim] = a1;
++            snap[2*a.conv_dim] = a2;
++        }
++#pragma unroll
++        for (uint32_t i = 0; i < 4; ++i) {
++            const uint32_t row = 4*u+i;
++            if (row >= rows) continue;
++            x[i] = src[row*a.qkv_stride];
++            snap[(3+row)*a.conv_dim] = x[i];
++            y[i] = silu_dev(fmaf(w[3], x[i], fmaf(w[2], a2, fmaf(w[1], a1, w[0]*a0))));
++            a0 = a1; a1 = a2; a2 = x[i];
++            if (norm) {
++                const float ss = vjred::sum64_dpp(y[i]*y[i]);
++                if (!(t&63u)) sums[2*row+((t>>6)&1u)] = ss;
++            }
++        }
++    }
++    __syncthreads();
++#pragma unroll
++    for (uint32_t i = 0; i < 4; ++i) {
++        const uint32_t row = 4*u+i;
++        if (row < rows) {
++            if (row+4 >= rows) hist[((p+row)&3u)*a.conv_dim] = x[i];
++            if (norm) y[i] *= rsqrtf(sums[2*row]+sums[2*row+1]+a.eps);
++            src[row*a.qkv_stride] = y[i];
++        }
++    }
++}
++
+diff --git a/tests/test_q4_emu.cpp b/tests/test_q4_emu.cpp
+index ba4aada6..5b18c4b9 100644
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -959 +959 @@ static void test_emu_mtp_rollback() {
+-        if (vmode && M <= 4u) {
++        if (vmode && M <= kQ4MaxCheck) {
+@@ -964 +964,3 @@ static void test_emu_mtp_rollback() {
+-            emu::launch(2 * cfg.lin_qk_heads + cfg.lin_v_heads, 1, 1, 512, [&] { vj_q4_lin_conv_check(ka); });
++            emu::launch(2 * cfg.lin_qk_heads + cfg.lin_v_heads, 1, 1, M > 4 ? 256 : 512, [&] {
++                if (M > 4) vj_q4_lin_conv_check8(ka); else vj_q4_lin_conv_check(ka);
++            });
+@@ -1086,0 +1089,6 @@ static void test_emu_mtp_rollback() {
++        for (uint32_t m : {5u, 6u, 7u}) {
++            const std::vector<uint32_t> tail(check.begin(), check.begin()+m);
++            run_lin(tail, pos, true, c1, s1, sn, pk, pv, pg, pn, q1, d1, x1);
++            pn = pend_after(pn, m);
++            pos += m;
++        }
+diff --git a/tools/q4/q4_runtime.hpp b/tools/q4/q4_runtime.hpp
+index cb7bf2df..135b993f 100644
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -33 +33 @@ struct KernelSet {
+-    vjhsa::Kernel lin_conv_check, lin_conv, lin_l2, lin_gdn_m1, lin_gdn, lin_gdn_verify, lin_norm, lin_conv_gdn_m1;
++    vjhsa::Kernel lin_conv_check8, lin_conv_check, lin_conv, lin_l2, lin_gdn_m1, lin_gdn, lin_gdn_verify, lin_norm, lin_conv_gdn_m1;
+@@ -126,0 +127 @@ struct KernelSet {
++        lin_conv_check8 = L("vj_q4_lin_attn", "vj_q4_lin_conv_check8");
+@@ -1101,3 +1102,5 @@ public:
+-                        const bool short_check = parallel_conv && verify_mode && M <= 4u;
+-                        R.q.dispatch(short_check ? R.k.lin_conv_check : R.k.lin_conv, lka, true,
+-                                     2u * R.w.shard.lin_qk + R.w.shard.lin_v, n_seqs, 1, short_check ? 512 : 128);
++                        static const bool wide = !std::getenv("VJ_Q4_OLD_CONV8");
++                        const bool short_check = parallel_conv && verify_mode && M <= (wide ? 8u : 4u);
++                        const auto& conv_check = M <= 4u ? R.k.lin_conv_check : R.k.lin_conv_check8;
++                        R.q.dispatch(short_check ? conv_check : R.k.lin_conv, lka, true,
++                                     2u * R.w.shard.lin_qk + R.w.shard.lin_v, n_seqs, 1, short_check ? (M <= 4 ? 512 : 256) : 128);

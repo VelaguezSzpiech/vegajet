@@ -1,0 +1,68 @@
+from pathlib import Path
+import os
+def read(n):
+ global p,s
+ p=Path('tools/m5n')/n;s=p.read_text()
+def swap(a,b):
+ global s
+ assert s.count(a)==1,(a,s.count(a))
+ s=s.replace(a,b)
+def save():p.write_text(s)
+read('m5n_lane_sched.hpp')
+swap('inline constexpr int kLaneDraftLimit=5;','inline constexpr int kLaneDraftLimit=5, kLaneSuffixLimit=12;')
+swap('inline constexpr int kLaneDraftLimit=kMtpDepth;','inline constexpr int kLaneDraftLimit=kMtpDepth, kLaneSuffixLimit=kMtpDepth;')
+s=s.replace('kLaneDraftLimit + 1> k_hist','kLaneSuffixLimit + 1> k_hist').replace('kLaneDraftLimit> tried','kLaneSuffixLimit> tried')
+save()
+read('m5n_fast_policy.hpp')
+swap('    static constexpr int max_depth=7;','''    bool wide_suffix=false;
+    static constexpr int max_depth=7;
+    static constexpr unsigned burst=12;
+    static constexpr bool overwritten(unsigned rows,unsigned keep){return rows>keep+5;}''')
+swap('    // At most six fed rows in one run.', '    // At most six fed rows without a rollback checkpoint.')
+swap('unsigned min_match,Stop eos){','unsigned min_match,Stop eos,bool wide=false){')
+swap('        if(cursor_==chain_.size()){','        const bool continuing=cursor_<chain_.size();\n        if(!continuing){')
+swap('        c.suffix=true;','''        c.suffix=true;
+        c.suffix_continued=continuing;
+        const unsigned cap=wide && matched>=13 ? FastPolicy::burst+1 : FastPolicy::fed;''')
+swap('std::min(room,FastPolicy::fed)','std::min(room,cap)')
+save()
+read('m5n_wide_sched.hpp')
+swap('    uint64_t continued=0;','    uint64_t continued=0, suffix_continued=0;')
+swap('inline constexpr int proposal_limit=FastPolicy::max_depth;','inline constexpr int proposal_limit=FastPolicy::burst;')
+swap('bool suffix=false, continued=false;','bool suffix=false, continued=false, suffix_continued=false;')
+swap('max_k > (calibrated?wide::proposal_limit:kMtpDepth)','max_k > (calibrated?7:kMtpDepth)')
+swap('policy.match,[&](int t){return pool.is_eos(t);});','policy.match,[&](int t){return pool.is_eos(t);},policy.wide_suffix && adaptive && active.size()==1);\n            counts.suffix_continued+=c.suffix_continued;')
+save()
+read('m5n_fast_planner.inc')
+swap('const int physical=std::min(c.depth,kLaneDraftLimit);','const int physical=c.suffix && active.size()==1 ? c.depth : std::min(c.depth,kLaneDraftLimit);')
+swap('        cost.measured.fill(false);','''        if(c==1){
+            // Measured M7/8/12 and interpolation. Include the GDP snapshot
+            // in the initial guess, updated from actual burst wall times.
+            constexpr double wide[]={11.71,12.45,13.15,13.85,14.55,15.21,16.0};
+            for(unsigned k=7;k<=13;k++)cost.ms[k]=wide[k-7]+.45;
+        }
+        cost.measured.fill(false);''')
+save()
+read('vj_m5n_engine.cpp')
+a='        return read_argmax(uint32_t(rows.size()), nullptr);\n    }'
+swap(a,a+'''
+#ifdef M5N_FAST_ARENA
+#include "tools/m5n/m5n_fast_burst.inc"
+#endif''')
+swap('            auto out = e.step_rows(rows, toks, next);','''#ifdef M5N_FAST_ARENA
+            auto out = e.verify_spec(rows, toks, next);
+#else
+            auto out = e.step_rows(rows, toks, next);
+#endif''')
+a='                     (unsigned long long)ws.continued);'
+swap(a,a+'''
+        std::fprintf(stderr,"FAST_SUFFIX continued=%llu wide_total=%llu rollback_total=%llu\\n",
+            (unsigned long long)ws.suffix_continued,(unsigned long long)e.burst_count,(unsigned long long)e.burst_retries);''')
+save()
+read('m5n_fast_bench.inc')
+swap('flags>=512','flags>=1024')
+swap('            if((e.fast_policy.calibrated','            e.fast_policy.wide_suffix=(e.low_options&512)!=0;\n            if((e.fast_policy.calibrated')
+swap('                    const auto out=e.step_rows(rows,input,{});','''                    const unsigned committed=end[j][request.at(rows.front().lane)]-rows.front().pos;
+                    const auto out=e.verify_spec(rows,input,{},committed);''')
+save()
+b=Path(os.environ['B']);p=b/'validate-plan.py';p.write_text(p.read_text().replace('0<=z<512','0<=z<1024'))

@@ -1,0 +1,206 @@
+diff --git a/core/hy41_attn_layout.hpp b/core/hy41_attn_layout.hpp
+index b62abb78..803aa65f 100644
+--- a/core/hy41_attn_layout.hpp
++++ b/core/hy41_attn_layout.hpp
+@@ -39,7 +39,7 @@ HY41_HD constexpr uint32_t per_head(uint32_t waves, uint32_t nh) { return waves
+ constexpr uint32_t kQbRows = 32;                                           // most q_b rows of a wave
+ constexpr uint32_t kH = 24;                                                // room for heads in scratch
+ constexpr uint32_t kTQr = 0, kTQ = kTQr + 1024, kTQh = kTQ + kH * 256, kTE = kTQh + kH * kKvRow, kTM = kTE + kH * kWindow,
+-                   kTZ = kTM + kH * 16, kTC = kTZ + kH * 16, kTmp = kTC + kH * kKvRank;
++                   kTZ = kTM + kH * 16, kTC = kTZ + kH * 16, kTmp = kTC + kH * 8 * kKvRank;   // sums of 8 blocks a head
+ constexpr uint32_t kSyncStep = 16, kPhases = 5, kStatus = kPhases * kSyncStep, kSync = kStatus + 16;
+ 
+ // ---- sparse cache, tiled by pool: fp16 [tile][576][4], tile = key_row(pool); starts as zeros ----
+diff --git a/ops/kernels/vj_hy41_attn_common.hiph b/ops/kernels/vj_hy41_attn_common.hiph
+index 71f898a9..2e9d1063 100644
+--- a/ops/kernels/vj_hy41_attn_common.hiph
++++ b/ops/kernels/vj_hy41_attn_common.hiph
+@@ -149,11 +149,9 @@ DI void k_rows(uint64_t k_b, uint64_t rope, uint64_t q, uint64_t qh, uint32_t h,
+     }
+ }
+ // v_b of head h, steps u of 2 rows of 512 weights
+-DI void v_rows(uint64_t v_b, uint64_t c, uint64_t out, uint32_t h, Span u, uint32_t lane) {
++DI void v_rows(uint64_t v_b, const float* x, uint64_t out, uint32_t h, Span u, uint32_t lane) {      // x: the lane's 16 inputs, from (lane & 31) * 16
+     const uint32_t l = lane & 15, r = lane >> 5, half = (lane >> 4) & 1, at = half * 256 + l * 16;
+     const uint64_t st = q8_stride(kKvRank);
+-    float x[16];
+-    { const f16v y = ld<f16v>(c + (h * kKvRank + at) * 4ull); UN for (int i = 0; i < 16; i++) x[i] = y[i]; }
+     const G<float> o = gp<float>(out) + (h * kHeadDim + 2 * u.first + r);
+     walk<4>(v_b + (h * kHeadDim + 2 * u.first) * st, 2 * st, u.n, r * st + at, r * st + kKvRank + half * 16 + (l >> 1) * 2, x, [&](uint32_t i, float v) { v += vjlane::xr<16>(v); if ((lane & 31) == 15) o[2 * i] = v; });
+ }
+diff --git a/ops/kernels/vj_hy41_sparse.hip b/ops/kernels/vj_hy41_sparse.hip
+index 6c513710..5e5a4421 100644
+--- a/ops/kernels/vj_hy41_sparse.hip
++++ b/ops/kernels/vj_hy41_sparse.hip
+@@ -160,7 +160,12 @@ template <uint32_t NH> DI void body(const Args<SparseKA> a, uint32_t id, uint32_
+     }
+     MEET(3);
+     // ---- 4: v_b
+-    if (hw < a->nh) v_rows(a->v_b, T(kUC), a->o, hw, u, lane);
++    if (hw < a->nh) {
++        const f16v y = ld<f16v>(T(kUC + hw * kKvRank + (lane & 31) * 16));
++        float x[16];
++        UN for (int i = 0; i < 16; i++) x[i] = y[i];
++        v_rows(a->v_b, x, a->o, hw, u, lane);
++    }
+ #undef T
+ #undef MEET
+ }
+diff --git a/ops/kernels/vj_hy41_window.hip b/ops/kernels/vj_hy41_window.hip
+index 9398ffe5..6f1010ed 100644
+--- a/ops/kernels/vj_hy41_window.hip
++++ b/ops/kernels/vj_hy41_window.hip
+@@ -1,14 +1,14 @@
+ // SPDX-License-Identifier: AGPL-3.0-only
+ // Hy4.1 Flash window attention of one card in one launch: q norm, q_b, k_b and rope, scores, values, v_b and output gate.
+-// Lanes are rows while scoring and dimensions while summing values, the other factor sits in scalar registers,
+-// so every multiply-add is one v_fma_mix_f32 on the FP16 cache and no loop ends in a horizontal sum.
++// Lanes are cache rows, the query sits in scalar registers: a score needs one v_fma_mix_f32 per dimension. The rows stay in registers and are
++// summed with their weights right away, so the cache is read once.
+ #include "ops/kernels/vj_hy41_attn_common.hiph"
+ using namespace vegajet::hy41;
+ using namespace vegajet::hy41::attn;
+ namespace {
+-// new cache row: latent = rms(latent) * gain, key rotated, fp16; K by row, V by column
++// new cache row: latent = rms(latent) * gain, key rotated, fp16
+ DI void append(const Args<WindowKA> a, uint32_t lane) {
+-    const uint32_t d = lane * 8, slot = a->pos % kWindowRing;
++    const uint32_t d = lane * 8;
+     const f8 x = ld<f8>(a->kv + d * 4), gm = ld<f8>(a->kv_norm + d * 4);
+     float ss = 0;
+     UN for (int i = 0; i < 8; i++) ss = __builtin_fmaf(x[i], x[i], ss);
+@@ -16,15 +16,21 @@ DI void append(const Args<WindowKA> a, uint32_t lane) {
+     h8 h;
+     UN for (int i = 0; i < 8; i++) {
+         h[i] = _Float16(x[i] * inv * gm[i]);
+-        gp<_Float16>(a->v)[(d + i) * kMirror + slot] = h[i];
+-        if (slot < kWindow) gp<_Float16>(a->v)[(d + i) * kMirror + slot + kWindowRing] = h[i];
+     }
+     *gp<h8>(a->k + win_k(a->pos, d) * 2ull) = h;
+     const G<const float> k = gp<const float>(a->kv) + kKvRank;
+     gp<_Float16>(a->k)[win_k(a->pos, kKvRank + lane)] = _Float16(rotated(k[lane], k[lane ^ 1], a->rope, lane));
+ }
++// x[16] of every lane, summed over the 16 lanes of a row by halving: lane l gets the sum of x[l]. x comes as weight e times two halves of a cache row.
++DI float fold16(h8 keep, h8 send, float e, bool b4, bool b2, bool b1) {        // keep: dims 8..15 in lanes 8..15, else 0..7; send: the other half
++    float a[8], c[4];
++    UN for (int j = 0; j < 8; j++) a[j] = __builtin_fmaf(float(keep[j]), e, 0.f) + dpz<0x140>(__builtin_fmaf(float(send[j]), e, 0.f));
++    UN for (int j = 0; j < 4; j++) c[j] = (b4 ? a[j + 4] : a[j]) + dpz<0x141>(b4 ? a[j] : a[j + 4]);
++    UN for (int j = 0; j < 2; j++) a[j] = (b2 ? c[j + 2] : c[j]) + dpz<0x1b>(b2 ? c[j] : c[j + 2]);
++    return (b1 ? a[1] : a[0]) + dpz<0xb1>(b1 ? a[0] : a[1]);
++}
+ template <uint32_t NH> DI void body(const Args<WindowKA> a, uint32_t id, uint32_t g, uint32_t b, uint32_t w, uint32_t lane, uint32_t all) {
+-    __shared__ union { float part[4][4][64]; float rows[4][kQbRows][4]; } lds;
++    __shared__ union { float part[4][4][64]; float rows[4][kQbRows][4]; float sum[NH][kKvRank][2]; } lds;
+     auto& part = lds.part;
+     const uint32_t h0 = 3 * g, wave = 4 * id + w, l = lane & 15, blk = lane >> 4;
+ #define T(off) (a->tmp + (off) * 4ull)
+@@ -42,7 +48,7 @@ template <uint32_t NH> DI void body(const Args<WindowKA> a, uint32_t id, uint32_
+     const Span u = split(128, per, wave % per);
+     if (hw < a->nh) k_rows(a->k_b, a->rope, T(kTQ), T(kTQh), hw, u, lane);
+     meet(a->sync, 1, all, a->epoch, kStatus);
+-    // ---- 2: scores of 64 rows, 144 of 576 dimensions per wave
++    // ---- 2: scores of 64 rows, 144 of 576 dimensions per wave, and the sums of these rows with weights relative to the block's best score
+     const Span sp = window_span(a->pos);
+     {
+         const Warm<9> q0(T(kTQh + h0 * kKvRow + 144 * w)), q1(T(kTQh + (h0 + 1) * kKvRow + 144 * w)), q2(T(kTQh + (h0 + 2) * kKvRow + 144 * w)), q3(T(kTQh + (h0 + NH - 1) * kKvRow + 144 * w));
+@@ -61,63 +67,54 @@ template <uint32_t NH> DI void body(const Args<WindowKA> a, uint32_t id, uint32_
+             settle(s);
+         }
+         UN for (uint32_t i = 0; i < NH; i++) part[i][w][lane] = s[i];
+-    }
+-    __syncthreads();
+-    if (w < NH) {
+-        const uint32_t h = h0 + w;
+-        float s = (part[w][0][lane] + part[w][1][lane]) + (part[w][2][lane] + part[w][3][lane]);
+-        if (64 * b + lane >= sp.n) s = -__builtin_inff();
+-        const float m = wave_max(s), e = 64 * b < sp.n ? __builtin_expf(s - m) : 0.f, z = wave_sum(e);
+-        gp<float>(T(kTE))[h * kWindow + 64 * b + lane] = e;
+-        if (lane == 0) { gp<float>(T(kTM))[h * 16 + b] = m; gp<float>(T(kTZ))[h * 16 + b] = z; }
+-    }
+-    meet(a->sync, 2, all, a->epoch, kStatus);
+-    // ---- 3: values, 64 of 512 dimensions per workgroup, 128 of 512 rows per wave
+-    {
+-        const Warm<8> p0(T(kTE + h0 * kWindow + 128 * w)), p1(T(kTE + (h0 + 1) * kWindow + 128 * w)), p2(T(kTE + (h0 + 2) * kWindow + 128 * w)), p3(T(kTE + (h0 + NH - 1) * kWindow + 128 * w));
+-        const uint64_t vr = a->v + win_v(sp.first, 128 * w, 64 * b + lane) * 2ull;
+-        h8 v[16];
+-        UN for (int i = 0; i < 16; i++) v[i] = ld_h8(vr + 16 * i);
+-        __builtin_amdgcn_sched_barrier(0);
+-        float f[NH][2], o[NH];
++        __syncthreads();
++        float e[NH];
+         UN for (uint32_t i = 0; i < NH; i++) {
+-            using vjlane::xr;
+-            const uint32_t j = lane & 7;               // block j of 8; every group of 8 lanes does the same
+-            const float m = gp<const float>(T(kTM))[(h0 + i) * 16 + j], z = gp<const float>(T(kTZ))[(h0 + i) * 16 + j], sink = gp<const float>(a->sinks)[h0 + i];
+-            float M = fmaxf(sink, m); M = fmaxf(M, xr<4>(M)); M = fmaxf(M, xr<2>(M)); M = fmaxf(M, xr<1>(M));
+-            const float e = __builtin_expf(m - M); float Z = z * e; Z += xr<4>(Z); Z += xr<2>(Z); Z += xr<1>(Z);
+-            const float y = e / (Z + __builtin_expf(sink - M));
+-            f[i][0] = __builtin_bit_cast(float, __builtin_amdgcn_readlane(__builtin_bit_cast(int, y), 2 * w));
+-            f[i][1] = __builtin_bit_cast(float, __builtin_amdgcn_readlane(__builtin_bit_cast(int, y), 2 * w + 1));
+-            o[i] = 0;
++            float t = (part[i][0][lane] + part[i][1][lane]) + (part[i][2][lane] + part[i][3][lane]);
++            if (64 * b + lane >= sp.n) t = -__builtin_inff();
++            const float m = wave_max(t);
++            e[i] = 64 * b < sp.n ? __builtin_expf(t - m) : 0.f;
++            const float z = wave_sum(e[i]);
++            if (w == i && lane == 0) { gp<float>(T(kTM))[(h0 + i) * 8 + b] = m; gp<float>(T(kTZ))[(h0 + i) * 8 + b] = z; }
+         }
+-        __builtin_amdgcn_sched_barrier(0);
+-        p0.done(); p1.done(); p2.done(); p3.done();
+-        UN for (int half = 0; half < 2; half++) {
+-            float s[NH];
+-            UN for (uint32_t i = 0; i < NH; i++) s[i] = 0;
+-            UN for (int c = 0; c < 4; c++) {
+-                const uint64_t from = again(T(kTE + h0 * kWindow + 128 * w + 64 * half + 16 * c));
+-                f16v p[NH];
+-                UN for (uint32_t i = 0; i < NH; i++) p[i] = sc<f16v>(from + i * (kWindow * 4));
+-                UN for (uint32_t i = 0; i < NH; i++) UN for (int j = 0; j < 16; j++) s[i] = __builtin_fmaf(float(v[8 * half + 2 * c + j / 8][j & 7]), p[i][j], s[i]);
+-                settle(s);
++        __syncthreads();
++        UN for (uint32_t c = 0; c < 9; c++) {
++            const uint32_t d = 144 * w + 16 * c;
++            if (d >= kKvRank) break;                       // the rest of a row is the key
++            const h8 keep = l & 8 ? k[2 * c + 1] : k[2 * c], send = l & 8 ? k[2 * c] : k[2 * c + 1];
++            UN for (uint32_t i = 0; i < NH; i++) {
++                float y = fold16(keep, send, e[i], l & 4, l & 2, l & 1);
++                y += vjlane::xr<16>(y);
++                if (!(lane & 16)) lds.sum[i][d + l][lane >> 5] = y;
+             }
+-            UN for (uint32_t i = 0; i < NH; i++) o[i] = __builtin_fmaf(s[i], f[i][half], o[i]);
+         }
+-        UN for (uint32_t i = 0; i < NH; i++) part[i][w][lane] = o[i];
+     }
+     __syncthreads();
+-    if (w < NH) gp<float>(T(kTC))[(h0 + w) * kKvRank + 64 * b + lane] = (part[w][0][lane] + part[w][1][lane]) + (part[w][2][lane] + part[w][3][lane]);
+-    meet(a->sync, 3, all, a->epoch, kStatus);
+-    // ---- 4: v_b
+-    if (hw < a->nh) v_rows(a->v_b, T(kTC), a->o, hw, u, lane);
++    UN for (uint32_t i = 0; i < NH; i++) UN for (uint32_t j = 0; j < 2; j++) {
++        const uint32_t d = 256 * j + 64 * w + lane;
++        gp<float>(T(kTC))[((h0 + i) * 8 + b) * kKvRank + d] = lds.sum[i][d][0] + lds.sum[i][d][1];
++    }
++    meet(a->sync, 2, all, a->epoch, kStatus);
++    // ---- 3: v_b on the joined sums of the 8 blocks
++    if (hw < a->nh) {
++        const f8 m = ld<f8>(T(kTM + hw * 8)), z = ld<f8>(T(kTZ + hw * 8));
++        const uint32_t at = (lane & 31) * 16;
++        f16v y[8];
++        UN for (uint32_t i = 0; i < 8; i++) y[i] = ld<f16v>(T(kTC + (hw * 8 + i) * kKvRank + at));
++        const float sink = gp<const float>(a->sinks)[hw];
++        float M = sink, Z = 0, f[8], x[16];
++        UN for (int i = 0; i < 8; i++) M = fmaxf(M, m[i]);
++        UN for (int i = 0; i < 8; i++) { f[i] = __builtin_expf(m[i] - M); Z = __builtin_fmaf(z[i], f[i], Z); }
++        Z = 1.f / (Z + __builtin_expf(sink - M));
++        UN for (int j = 0; j < 16; j++) { x[j] = 0; UN for (int i = 0; i < 8; i++) x[j] = __builtin_fmaf(y[i][j], f[i], x[j]); x[j] *= Z; }
++        v_rows(a->v_b, x, a->o, hw, u, lane);
++    }
+ #undef T
+ }
+ }  // namespace
+ 
+ #ifndef VJ_WVGPR
+-#define VJ_WVGPR 100
++#define VJ_WVGPR 128
+ #endif
+ #ifdef HY41_EMU
+ #define WINDOW_REGISTERS

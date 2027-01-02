@@ -1,0 +1,62 @@
+{
+ "claim": "q_a, kv_a and index_k are read once over the three cards instead of once per card. Each card computes its tiles beside its gate share and pushes them to both peers; the next launch collects them. Same bits as today.",
+ "baseline_us": 1184.3,
+ "forecast_us": 1004.3,
+ "inputs": [
+  {
+   "value": 31.43,
+   "label": "MEASURED",
+   "source": "core/work/cards/trace1.log, window layers, slowest card, stamp removed"
+  },
+  {
+   "value": 20.12,
+   "label": "MEASURED",
+   "source": "same log, sparse layers"
+  },
+  {
+   "value": [
+    119,
+    53
+   ],
+   "label": "DERIVED",
+   "source": "irongate/judge.py: to book for window and sparse layers; at most 178 and 59"
+  },
+  {
+   "value": 29,
+   "label": "ESTIMATE",
+   "source": "longer collecting launch; the exchange latency has not been measured, this run measures it"
+  }
+ ],
+ "iron_rule": [
+  [
+   "prove",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--proposal",
+   "p.json"
+  ]
+ ],
+ "impact": {
+  "rows": 1,
+  "parts": [
+   {
+    "op": "attn_gate",
+    "block": "q_a+kv_a+gate",
+    "layers": 42,
+    "delta_us": 4.286
+   }
+  ],
+  "step_us_saved": 180.0
+ },
+ "checks": {
+  "correct": "test_hy41_split: real weights of all 42 layers, three cards, normed query, cache row, index k, gate and all collected values bit for bit as today; late, old and lost cells give status 1 and write nothing",
+  "addresses": "test_hy41_real_arms: every launch at positions 0..1299 inside the allocations of its card, boxes only in the peer's slot, damaged launches refused; the engine repeats it on the real allocations",
+  "waits": "test_hy41_split_wait: whole step on three cards from the real lists, slots of the built modules, consumer first, lost card; one time limit in the ISA, no barrier under a partial mask"
+ },
+ "cpu_check": {
+  "log": "split/work/split-cpu.log"
+ },
+ "refuted_if": "Any best logit differs from the arm without split_q, or the paired median is less than 90 us below it in the same process"
+}

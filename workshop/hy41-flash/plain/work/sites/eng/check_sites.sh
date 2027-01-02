@@ -1,0 +1,17 @@
+#!/bin/bash
+# check_sites.sh   all CPU checks of the engine with joined sites on one page (check.log); checked.ok only if everything passed for exactly this build
+W=$(cd "$(dirname "$0")" && pwd); R=/srv/dev/projects/hy41-flash; S=/srv/dev-bulk/builds/hy41/plain/sites; O=/srv/dev-bulk/builds/hy41/plain/engine_sites1; T=/srv/dev-bulk/builds/hy41/split9/wk/tools; X=$O/mod/vj_hy41_prefill_sites_v2.hsaco; ok=1; export PYTHONDONTWRITEBYTECODE=1; cd $W; rm -f checked.ok
+no() { ok=0; echo "NOT OK: $*"; }
+{ date; echo "commit $(git -C $S rev-parse --short HEAD), engine $(sha256sum $O/hy41_prefill_engine | cut -c1-16), module $(sha256sum $X | cut -c1-16)"; git -C $S diff --quiet HEAD || no "source not committed"; git -C $S diff --quiet $(cat $O/COMMIT) HEAD -- core tools ops include tests || no "engine of another source"
+python3 modcheck.py check $S $O/mod || no modules; (cd $O && sha256sum -c --quiet SHA256SUMS.engine) || no sums
+[ "$(python3 $R/prefill/work/decode_stamp.py $S)" = 0875ce182ba98bf5 ] && echo "decode stamp 0875ce182ba98bf5" || no "decode stamp"
+k=0; for m in /srv/dev-bulk/builds/hy41/decode3/engine_wide1/mod/*.hsaco; do cmp -s $m $O/mod/$(basename $m) && k=$((k+1)) || no "$(basename $m) is not that of wen1920b"; done; echo "$k modules byte-equal to those of wen1920b"
+n=$(python3 $S/tools/vj_strict_gate.py --max-vgpr 64 $X | grep -c 'PASS('); echo "strict gate, 64 registers: $n of 4"; [ $n = 4 ] || no gate; for t in hazard barrier; do python3 $T/hy41_${t}_check.py $X > /dev/null 2>&1 && echo "$t check: PASS" || no $t; done
+for l in ../bits_all.log ../bits_83.log; do grep -q "differ {'st': 0" $l || no $l; done; h=$(sha256sum $X | cut -c1-64); grep -q $h ../bits_all.log || no "bit test of another module"
+n=$(cat ../bits_all.log ../bits_83.log | grep -E '^site' | grep "differ {'st': 0, 'post': 0, 'out': 0, 'sc': 0, 'cnt': 0} counters \[0, 0, 0, 0, 0, 0\]" | awk '{print $2}' | sort -u | wc -l); m=$(cat ../bits_all.log ../bits_83.log | grep -E '^site' | grep -vc "differ {'st': 0, 'post': 0, 'out': 0, 'sc': 0, 'cnt': 0} counters \[0, 0, 0, 0, 0, 0\]"); echo "bit test on the machine code: $n of 83 sites, $m cases differ"; [ $n = 83 ] && [ $m = 0 ] || no bits
+echo "dry runs: $(grep -c 'DRY PASS' dry.log) of $(grep -c '^== dry' dry.log)"; [ "$(grep -c 'DRY PASS' dry.log)" = 3 ] && [ dry.log -nt $O/hy41_prefill_engine ] || no dry; grep -m1 -E '^SITES (8[34]) of \1 ' dry.log || no "no joined sites in the lists"
+tail -1 plant.log; grep -q '^PASS' plant.log && [ plant.log -nt $O/hy41_prefill_engine ] || no plant
+echo "replay, 64 rows, 384 positions:"; grep -E '^(==|rc=)' replay.log; [ "$(grep -c '^rc=0' replay.log)" = 2 ] && ! grep -qE 'FATAL|FAIL' replay.log && [ replay.log -nt $O/hy41_prefill_engine ] || no replay
+k=$(grep '^CHECK odd' replay.log | grep -vE '^CHECK odd vj_hy41_(hc_site \+56|pre_relay_[rt]x \+80): [0-9]+ times, first 0x[0-9a-f]+00000000$' | wc -l); z=$(( $(grep -c 'CHECK SIZE' replay.log) + $(grep -E 'CHECK (LOW|odd)' replay.log | grep -c pre_site) )); u=$(grep -c ' 0 outside their buffer' replay.log); echo "addresses outside every buffer: $k (card number and tag of the exchange that look like one are left out, as in wen1920b), wrong sizes or remarks on site kernels $z, uploads clean on $u of 6"; [ $k = 0 ] && [ $z = 0 ] && [ $u = 6 ] || no addresses
+[ $ok = 1 ] && echo "ALL PASS" || echo "NOT PASSED"; } > check.log 2>&1
+[ "$(tail -1 check.log)" = "ALL PASS" ] && sha256sum $O/SHA256SUMS.engine > checked.ok; tail -1 check.log

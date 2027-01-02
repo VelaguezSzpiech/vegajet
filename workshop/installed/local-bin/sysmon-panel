@@ -1,0 +1,501 @@
+#!/usr/bin/env python3
+"""sysmon-panel — live panel for GPU usage, CPU/GPU temperatures and fan speeds.
+
+Data sources (local only, standard library only):
+  * nvidia-smi                                  -> NVIDIA GPUs
+  * /sys/class/drm/card*/device                 -> AMD GPUs (busy %, hwmon, VRAM)
+  * /sys/class/hwmon                            -> CPU temperature sensors, fan headers
+
+Usage:
+  sysmon-panel            interactive curses panel (needs a terminal)
+  sysmon-panel --once     single plain-text snapshot
+  sysmon-panel --interval 2.0
+"""
+
+import argparse
+import curses
+import glob
+import locale
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+HWMON = "/sys/class/hwmon"
+DRM = "/sys/class/drm"
+CPU_CHIPS = {"k10temp", "coretemp", "zenpower", "cpu_thermal"}
+GPU_CHIPS = {"amdgpu", "radeon", "nouveau"}
+
+# Reuse the deployed guard's validated Vega20 metrics parser and fan mapping.
+sys.path.insert(0, "$HOME/local-ai/scripts")
+import guard as mi50_guard
+
+NVIDIA_FIELDS = (
+    "index", "name", "utilization.gpu", "temperature.gpu",
+    "fan.speed", "memory.used", "memory.total",
+)
+
+# curses color-pair ids
+GREEN, YELLOW, RED, CYAN, BLUE = 1, 2, 3, 4, 5
+
+# Board-specific fan roles; GPU blower moved to it8686 fan4 by user.
+FAN_PARTS = {
+    ("it8686", 1): "CPU",
+    ("it8686", 5): "CASE",
+    ("it8686", 4): "MI50",
+}
+
+
+# ---------------------------------------------------------------- sysfs utils
+
+def slurp(path, cast=str):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            raw = fh.read().strip()
+    except OSError:
+        return None
+    try:
+        return cast(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def hwmon_slot(hw):
+    try:
+        real = os.path.basename(os.path.realpath(os.path.join(hw, "device")))
+    except OSError:
+        return ""
+    return real[5:] if re.match(r"^[0-9a-f]{4}:", real) else real
+
+
+def natural_index(path):
+    m = re.search(r"(\d+)", os.path.basename(path))
+    return int(m.group(1)) if m else 0
+
+
+_pci_names = {}
+
+
+def pci_device_name(slot):
+    if slot in _pci_names:
+        return _pci_names[slot]
+    name = "AMD GPU %s" % slot
+    try:
+        res = subprocess.run(
+            ["lspci", "-s", slot, "-mm"],
+            capture_output=True, text=True, timeout=2,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            parts = shlex.split(res.stdout.strip())
+            if len(parts) >= 4:
+                name = parts[3]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    _pci_names[slot] = name
+    return name
+
+
+# -------------------------------------------------------------- collectors
+
+def collect_nvidia():
+    try:
+        res = subprocess.run(
+            ["nvidia-smi", "--query-gpu=" + ",".join(NVIDIA_FIELDS),
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if res.returncode != 0:
+        return []
+
+    gpus = []
+    for line in res.stdout.splitlines():
+        cols = [c.strip() for c in line.split(",")]
+        if len(cols) != len(NVIDIA_FIELDS) or not cols[0].isdigit():
+            continue
+
+        def num(value):
+            try:
+                return float(value)
+            except ValueError:
+                return None
+
+        temp = num(cols[3])
+        gpus.append({
+            "vendor": "NVIDIA",
+            "index": cols[0],
+            "name": cols[1],
+            "util": num(cols[2]),
+            "temps": [("", temp)] if temp is not None else [],
+            "fan_pct": num(cols[4]),
+            "fan_rpm": None,
+            "fan_max": None,
+            "vram_used": (num(cols[5]) or 0) / 1024.0 or None,
+            "vram_total": (num(cols[6]) or 0) / 1024.0 or None,
+        })
+    return gpus
+
+
+def collect_amd():
+    gpus = []
+    for card in sorted(glob.glob(os.path.join(DRM, "card[0-9]*"))):
+        dev = os.path.join(card, "device")
+        if slurp(os.path.join(dev, "vendor")) != "0x1002":
+            continue
+        slot = os.path.basename(os.path.realpath(dev))
+
+        temps = []
+        fan_rpm = fan_max = None
+        for hw in sorted(glob.glob(os.path.join(dev, "hwmon", "hwmon*")))[:1]:
+            for path in sorted(glob.glob(os.path.join(hw, "temp*_input")),
+                               key=natural_index):
+                raw = slurp(path, int)
+                if raw is not None and 0 < raw < 150000:
+                    label = slurp(path[:-6] + "_label") or "temp%d" % natural_index(path)
+                    temps.append((label, raw / 1000.0))
+            fan_rpm = slurp(os.path.join(hw, "fan1_input"), int)
+            fan_max = slurp(os.path.join(hw, "fan1_max"), int)
+
+        is_mi50 = slurp(os.path.join(dev, "device")) == "0x66a1"
+        if is_mi50:
+            try:
+                vr = mi50_guard.read_vr_temperatures(dev)
+            except (OSError, ValueError):
+                vr = (None, None, None)
+            temps.extend(zip(("VR_GFX", "VR_SOC", "VR_MEM"), vr))
+            try:
+                fan_rpm = mi50_guard.read_blower_rpm()
+            except (OSError, ValueError):
+                fan_rpm = None
+            fan_max = None
+
+        vram_used = slurp(os.path.join(dev, "mem_info_vram_used"), int)
+        vram_total = slurp(os.path.join(dev, "mem_info_vram_total"), int)
+        gpus.append({
+            "vendor": "AMD",
+            "index": slot,
+            "name": pci_device_name(slot),
+            "util": slurp(os.path.join(dev, "gpu_busy_percent"), int),
+            "temps": temps,
+            "fan_pct": None,
+            "fan_rpm": fan_rpm,
+            "fan_max": fan_max,
+            "fan_label": "blower" if is_mi50 else "fan",
+            "vram_used": vram_used / 2**30 if vram_used else None,
+            "vram_total": vram_total / 2**30 if vram_total else None,
+        })
+    return gpus
+
+
+def collect_cpu():
+    model = "CPU"
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.lower().startswith("model name"):
+                    model = line.split(":", 1)[1].strip()
+                    break
+    except OSError:
+        pass
+
+    chips = []
+    for hw in sorted(glob.glob(os.path.join(HWMON, "hwmon*"))):
+        name = slurp(os.path.join(hw, "name")) or ""
+        if name not in CPU_CHIPS:
+            continue
+        vals = []
+        for path in sorted(glob.glob(os.path.join(hw, "temp*_input")),
+                           key=natural_index):
+            raw = slurp(path, int)
+            if raw is None:
+                continue
+            label = slurp(path[:-6] + "_label") or "temp%d" % natural_index(path)
+            vals.append((label, raw / 1000.0))
+        if vals:
+            chips.append((name, hwmon_slot(hw), vals))
+    return model, chips
+
+
+def collect_fans():
+    chips = []
+    for hw in sorted(glob.glob(os.path.join(HWMON, "hwmon*"))):
+        name = slurp(os.path.join(hw, "name")) or ""
+        if name in CPU_CHIPS or name in GPU_CHIPS or name.startswith(("nvme", "hidpp")):
+            continue
+        fans = []
+        for path in sorted(glob.glob(os.path.join(hw, "fan*_input")),
+                           key=natural_index):
+            rpm = slurp(path, int)
+            if rpm is None:
+                continue
+            fans.append((natural_index(path), rpm))
+        if fans:
+            chips.append((name, fans))
+    return chips
+
+
+def snapshot():
+    cpu_model, cpu_chips = collect_cpu()
+    return {
+        "gpus": collect_nvidia() + collect_amd(),
+        "cpu_model": cpu_model,
+        "cpu_chips": cpu_chips,
+        "fans": collect_fans(),
+        "ts": time.time(),
+    }
+
+
+# -------------------------------------------------------------- formatting
+
+def load_attr(pct):
+    return curses.color_pair(RED if pct >= 85 else YELLOW if pct >= 50 else GREEN)
+
+
+def temp_attr(value):
+    return curses.color_pair(RED if value >= 80 else YELLOW if value >= 65 else GREEN)
+
+
+def bar(pct, width):
+    pct = max(0.0, min(100.0, pct or 0.0))
+    filled = int(round(width * pct / 100.0))
+    return "\u2588" * filled + "\u2591" * (width - filled)
+
+
+def fan_text(gpu):
+    if gpu["fan_rpm"] is not None:
+        text = "%d RPM" % gpu["fan_rpm"]
+        if gpu["fan_max"]:
+            text += " / %d" % gpu["fan_max"]
+        return text, None
+    if gpu["fan_pct"] is not None:
+        return "%d %%" % gpu["fan_pct"], None
+    return "n/a", curses.A_DIM
+
+
+def temps_text(gpu):
+    pairs = gpu["temps"]
+    if not pairs:
+        return [("n/a", curses.A_DIM)]
+    segs = []
+    for label, value in pairs:
+        if label:
+            segs.append((label + " ", 0))
+        segs.append(("n/a", curses.A_DIM) if value is None else ("%.1f °C" % value, temp_attr(value)))
+        segs.append(("   ", 0))
+    if segs:
+        segs.pop()
+    return segs
+
+
+def vram_segments(gpu, barw):
+    used, total = gpu["vram_used"], gpu["vram_total"]
+    if used is None or not total:
+        return [("n/a", curses.A_DIM)]
+    pct = 100.0 * used / total
+    return [
+        (bar(pct, barw), curses.color_pair(BLUE)),
+        ("  %5.2f / %5.2f GiB" % (used, total), 0),
+    ]
+
+
+def build_rows(data, width):
+    """Return a list of rows; each row is a list of (text, attr) segments."""
+    rows = []
+    barw = max(12, min(36, width - 52))
+
+    for num, gpu in enumerate(data["gpus"]):
+        rows.append([(" GPU %d \u00b7 " % num, curses.A_BOLD),
+                     (gpu["name"], curses.A_BOLD),
+                     ("  [%s]" % gpu["vendor"], curses.A_DIM)])
+
+        if gpu["util"] is None:
+            rows.append([("   util  ", 0), ("n/a", curses.A_DIM)])
+        else:
+            util = gpu["util"]
+            rows.append([("   util  ", 0),
+                         (bar(util, barw), load_attr(util)),
+                         ("  %3.0f %%" % util, load_attr(util))])
+
+        rows.append([("   vram  ", 0)] + vram_segments(gpu, barw))
+
+        row = [("   temp  ", 0)] + temps_text(gpu)
+        fan, fan_attr = fan_text(gpu)
+        row += [("      %s  " % gpu.get("fan_label", "fan"), 0), (fan, fan_attr if fan_attr is not None else 0)]
+        rows.append(row)
+
+    rows.append([(" ", 0)])
+    rows.append([("\u2500" * (width - 2), curses.A_DIM)])
+
+    rows.append([(" CPU \u00b7 ", curses.A_BOLD), (data["cpu_model"], curses.A_BOLD)])
+    if not data["cpu_chips"]:
+        rows.append([("   no CPU temperature sensors found", curses.A_DIM)])
+    for chip, slot, vals in data["cpu_chips"]:
+        labels = dict((label, value) for label, value in vals)
+        offset = None
+        if "Tctl" in labels and "Tdie" in labels:
+            delta = labels["Tctl"] - labels["Tdie"]
+            if delta > 10:
+                offset = int(round(delta))
+        row = [("   %-8s %-10s " % (chip, slot), curses.A_DIM)]
+        for label, value in vals:
+            row.append((label + " ", 0))
+            attr = curses.A_DIM if (offset and label == "Tctl") else temp_attr(value)
+            row.append(("%.1f \u00b0C" % value, attr))
+            row.append(("   ", 0))
+        if offset:
+            row.append(("Tctl = Tdie+%d\u00b0C" % offset, curses.A_DIM))
+        rows.append(row)
+
+    rows.append([(" ", 0)])
+    rows.append([("\u2500" * (width - 2), curses.A_DIM)])
+    rows.append([(" FANS", curses.A_BOLD)])
+
+    if not data["fans"]:
+        rows.append([("   no fan headers found", curses.A_DIM)])
+    for chip, fans in data["fans"]:
+        row = [("   %-8s " % chip, curses.A_DIM)]
+        for idx, rpm in fans:
+            part = FAN_PARTS.get((chip, idx))
+            row.append(("fan%d %s " % (idx, part) if part else "fan%d " % idx, 0))
+            row.append(("%d RPM" % rpm, curses.A_DIM if rpm == 0 else curses.color_pair(CYAN)))
+            row.append(("   ", 0))
+        rows.append(row)
+
+    # wrap over-long rows on segment boundaries
+    wrapped = []
+    for row in rows:
+        cur, curlen = [], 0
+        for text, attr in row:
+            if cur and curlen + len(text) > width - 2:
+                wrapped.append(cur)
+                cur, curlen = [("        ", 0)], 8
+            cur.append((text, attr))
+            curlen += len(text)
+        wrapped.append(cur)
+    return wrapped
+
+
+# ------------------------------------------------------------------- curses
+
+def init_colors():
+    try:
+        curses.use_default_colors()
+        bg = -1
+    except curses.error:
+        bg = curses.COLOR_BLACK
+    for pair, fg in ((GREEN, curses.COLOR_GREEN), (YELLOW, curses.COLOR_YELLOW),
+                     (RED, curses.COLOR_RED), (CYAN, curses.COLOR_CYAN),
+                     (BLUE, curses.COLOR_BLUE)):
+        curses.init_pair(pair, fg, bg)
+
+
+def draw_segment_line(stdscr, y, segments, maxx):
+    x = 0
+    for text, attr in segments:
+        if x >= maxx or not text:
+            continue
+        text = text[: maxx - x]
+        try:
+            stdscr.addstr(y, x, text, attr)
+        except curses.error:
+            pass
+        x += len(text)
+
+
+def draw(stdscr, data, interval):
+    maxy, maxx = stdscr.getmaxyx()
+    stdscr.erase()
+    if maxx < 60 or maxy < 12:
+        draw_segment_line(stdscr, 0, [("terminal too small", curses.A_BOLD)], maxx)
+        stdscr.refresh()
+        return
+
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    draw_segment_line(stdscr, 0, [(" SYS MONITOR ", curses.A_REVERSE | curses.A_BOLD)], maxx)
+    stamp = " %s \u00b7 %0.1fs " % (now, interval)
+    draw_segment_line(stdscr, 0, [(" " * max(0, maxx - len(stamp)), 0),
+                                  (stamp, curses.A_DIM)], maxx)
+
+    y = 2
+    for row in build_rows(data, maxx):
+        if y >= maxy - 1:
+            break
+        draw_segment_line(stdscr, y, row, maxx)
+        y += 1
+
+    footer = " q quit \u00b7 r refresh "
+    draw_segment_line(stdscr, maxy - 1, [(footer, curses.A_DIM)], maxx)
+    updated = " updated %s " % time.strftime("%H:%M:%S")
+    draw_segment_line(stdscr, maxy - 1,
+                      [(" " * max(0, maxx - len(updated)), 0), (updated, curses.A_DIM)], maxx)
+    stdscr.refresh()
+
+
+def run(stdscr, interval):
+    curses.curs_set(0)
+    init_colors()
+    curses.start_color()
+    stdscr.timeout(max(50, int(interval * 1000)))
+    while True:
+        draw(stdscr, snapshot(), interval)
+        ch = stdscr.getch()
+        if ch in (ord("q"), ord("Q"), 27):
+            return
+
+
+# --------------------------------------------------------------------- main
+
+def plain(data):
+    out = []
+    for num, gpu in enumerate(data["gpus"]):
+        out.append("GPU %d  %s  [%s]" % (num, gpu["name"], gpu["vendor"]))
+        util = "n/a" if gpu["util"] is None else "%3.0f %%" % gpu["util"]
+        vram = "n/a"
+        if gpu["vram_used"] is not None and gpu["vram_total"]:
+            vram = "%.2f / %.2f GiB" % (gpu["vram_used"], gpu["vram_total"])
+        temps = "  ".join(((label + " ") if label else "") +
+                          ("n/a" if v is None else "%.1f °C" % v)
+                          for label, v in gpu["temps"]) or "n/a"
+        fan, _ = fan_text(gpu)
+        out.append("        util %s   vram %s   temp %s   %s %s"
+                   % (util, vram, temps, gpu.get("fan_label", "fan"), fan))
+
+    out.append("CPU     %s" % data["cpu_model"])
+    if not data["cpu_chips"]:
+        out.append("        no CPU temperature sensors found")
+    for chip, slot, vals in data["cpu_chips"]:
+        temps = "  ".join("%s %.1f \u00b0C" % (label, v) for label, v in vals)
+        out.append("        %-8s %-10s %s" % (chip, slot, temps))
+
+    out.append("FANS")
+    if not data["fans"]:
+        out.append("        no fan headers found")
+    for chip, fans in data["fans"]:
+        cells = []
+        for idx, rpm in fans:
+            part = FAN_PARTS.get((chip, idx))
+            cells.append("fan%d %s %d RPM" % (idx, part, rpm) if part
+                         else "fan%d %d RPM" % (idx, rpm))
+        out.append("        %-8s %s" % (chip, "  ".join(cells)))
+    print("\n".join(out))
+
+
+def main():
+    locale.setlocale(locale.LC_ALL, "")
+    parser = argparse.ArgumentParser(description="GPU/CPU temperature and fan panel")
+    parser.add_argument("--once", action="store_true", help="print one snapshot and exit")
+    parser.add_argument("--interval", type=float, default=1.0,
+                        help="refresh interval in seconds (default: 1.0)")
+    args = parser.parse_args()
+
+    if args.once:
+        plain(snapshot())
+    else:
+        curses.wrapper(run, max(0.2, args.interval))
+
+
+if __name__ == "__main__":
+    main()

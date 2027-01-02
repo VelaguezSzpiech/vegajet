@@ -1,0 +1,20 @@
+# engine_args15.sh: arguments of one whole-model prefill job, the same for dry run, replay and cards. engine_args ROWS code|de|tool|code+tool|pair|speed OUTDIR [--split|--even|--both|--with-even]
+STATE=${STATE:-/srv/dev/projects/hy41-flash/prefill/state15}; BUDGET=${BUDGET:-58}     # replays set both: their zeros must never reach the kept decodings of the cards
+engine_args() {
+  local G=/srv/dev/projects/hy41-flash/ref/work/golden M=/srv/ai/work/hy4.1-flash-iq3_s-xylolabs/Hy4.1-flash-IQ3_S c
+  A=(--model $M-00001-of-00002.gguf --table $M-00002-of-00002.gguf --mod /srv/dev-bulk/builds/hy41/prefill/engine_v15/mod --context 2048 --batch $1 --decode-after 1)
+  [ $1 -le 32 ] || A+=(--allow-large-batch)
+  case $2 in
+  code) A+=(--against 1024 --all-logits --case code:$G/code.i32:0,1,16,31,32 --out $3 --state $STATE --budget $BUDGET);;       # 33 tokens
+  de) A+=(--against 1024 --all-logits --case de:$G/de.i32:0,1,16,37,38 --out $3 --state $STATE --budget $BUDGET);;     # 38 tokens, then planted errors: three must be caught, four sizes only measure
+  code+tool) A+=(--against 1024 --all-logits --case code:$G/code.i32:0,1,16,31,32 --case tool:/srv/dev/projects/hy41-flash/prefill/work/tool130.i32:0,1,16,128,129 --out $3 --state $STATE --budget $BUDGET);;     # one load
+  tool) A+=(--against 1024 --all-logits --case tool:/srv/dev/projects/hy41-flash/prefill/work/tool130.i32:0,1,16,128,129 --out $3 --state $STATE --budget $BUDGET);;     # first 130 tokens, several batches
+  pair) [ $1 != 64 ] || c=(--case de:$G/de.i32:0,1,16,37,38); [ $1 = 64 ] || c=(--case tool:/srv/dev/projects/hy41-flash/prefill/work/tool130.i32:0,1,16,128,129)    # exact first, then speed in turns, one load
+    A+=(--against 1024 --all-logits "${c[@]}" --out $3 --state $STATE --budget $BUDGET --repeat 3 --profile --case long:/srv/dev/projects/hy41-flash/pq2/work/long1920.i32);;
+  arms) A+=(--repeat 2 --pause 1 --budget $BUDGET --case long:/srv/dev/projects/hy41-flash/prefill/work/long384.i32);;     # speed passes only, in turns; the caller adds --arms or --arms-without-split
+  speed) A+=(--repeat 3 --profile --case long:/srv/dev/projects/hy41-flash/pq2/work/long1920.i32);;
+  *) return 2;; esac
+  [ $2 != de ] || { [ -n "${4:-}" ] && [[ ! $4 =~ ^--(values|all64|dense|latents)$ ]]; } || [ "${5:-}" = --second-set ] || A+=(--plant)      # a second set has --second-set as fourth argument: no planted errors there
+  [ -z "${EXPECT:-}" ] || A=(--expect "$EXPECT" "${A[@]}")
+  A+=("${@:4}")
+}

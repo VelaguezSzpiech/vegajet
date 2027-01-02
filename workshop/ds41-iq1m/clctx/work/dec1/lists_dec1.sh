@@ -1,0 +1,18 @@
+#!/bin/bash
+# lists_dec1.sh : launch lists of the candidate (dec1b/) against staging (switches off), clctx-chat4 (ship sets, normal and p8 matrices) and draft8 (switches of the combined run, p8 copy).
+# Each pair is written by ONE recorder source, compiled against each tree. raw = lines that differ byte for byte with fixed addresses, without the host's own accesses (lines "host access": counted apart). listcmp.py: names, queues, order, waits, signals, sizes, shared ranges, copies included. same_math.py --copies: computing launches and copies.
+T=/srv/dev-bulk/builds/ds41-iq1m-clctx; C=/srv/dev-bulk/builds/ds41-iq1m-clprefill; S=$T/dec1; D=$T/dec1b; L=$D/l; export TMPDIR=$T/tmp T C S D L; mkdir -p $L
+[ "$(cat $D/commit)" = "$(git -C $S rev-parse HEAD)" ] && [ ! -s $D/diff ] || { echo "build is of another commit"; exit 1; }
+r(){ g++ ${6-} -std=c++17 -O1 -g -fopenmp -fno-access-control -I$2 -I$1 -I$1/include -I$1/tools -I/usr/include/libdrm -o $L/$5 $3 $4 -lpthread -ldl 2>&1 | grep -E " error|undefined" | head -3; [ -x $L/$5 ] || { echo "recorder $5 missing"; exit 1; }; }
+O="$D/list/backend.o $D/list/rest.a"; G=$T/gbuild-ship/generated
+r $C/merge $C/gbuild-m/generated $C/merge/tests/test_iq_long_chain.cpp "$C/m2/list/backend.o $C/m2/list/rest.a" stag & r $S $G $C/merge/tests/test_iq_long_chain.cpp "$O" cand_s &
+r $S $G $S/tests/test_iq_long_chain.cpp "$O" cand & r $T/ship4 $G $S/tests/test_iq_long_chain.cpp "$T/chat5/list/backend.o $T/chat5/list/rest.a" chat4 & r $C/st-slots /srv/dev-bulk/builds/ds41-iq1m-clrace3/gbuild/generated $S/tests/test_iq_long_chain.cpp $C/draft8/t/rest.a draft8 -DVJ_OLD_RUNTIME & wait
+one(){ local p=$1 m=$2 k=$1.$2 one=$([ $2 = 1 ] && echo 1) a=$((1<<49|1<<45|7<<56)) live ship comb; live=$([ $one ] && echo $((0x2000df597ffa)) || echo $((0x20005f5b5ffa)))
+ ship=$([ $one ] && echo $((0x7422000df597ffa)) || echo $((0x476228125f5b5ffa))); comb=$([ $one ] && echo $((0x7022000df597ffa|0x8060000000000000)) || echo $((0x70220005f5b5ffa|0xc060081200000000)))
+ [ $m = 6 ] && [ $p -lt 262000 ] && { ship=$((ship&~(1<<53))); comb=$((comb&~(1<<53))); }   # the draft loop's own rule, step_switches()
+ g(){ env ${4:+VJ_IQ_DENSE_P8=$4} VJ_FLOW_KA_VRAM=pool VJ_IQ_PLANAR=0 VJ_IQ_PLANAR_Q1=0 VJ_IQ_EXPERT_ORDER=1 OMP_NUM_THREADS=1 timeout 400 setarch -R $L/$1 $2 $L/$k.$3.$1.tsv $p $m $5 >/dev/null 2>$L/$k.$3.$1.err || echo "$k $3 $1 FAILED $(tail -1 $L/$k.$3.$1.err | cut -c1-160)"; }
+ v(){ local a=$L/$k.$1.$2.tsv b=$L/$k.$1.$3.tsv; echo "$k $1 vs $2: $(wc -l < $a) lines, raw $(diff <(grep -v "^host.access" $a) <(grep -v "^host.access" $b) | grep -c "^[<>]") host-access $(diff <(grep "^host.access" $a) <(grep "^host.access" $b) | grep -c "^>") | list $(python3 -I $C/listcmp.py $a $b 2>&1 | tail -1 | cut -c1-60) | math $(python3 -I $S/tests/same_math.py $a.buf $b.buf --copies 2>&1 | tail -1 | cut -c1-90) | order $(python3 -I /srv/dev/projects/ds41-iq1m/gate/order_check.py $b 2>&1 | tail -1 | cut -c1-10) lost $(python3 -I $S/tests/lost_check.py $b 2>&1 | tail -1 | cut -c1-9) bounds $(python3 -I $S/tests/bounds_check.py $b.buf 2>&1 | tail -1 | cut -c1-11)"; rm -f $L/$k.$1.*.tsv*; }
+ for x in "none 0" "live $live" "livelong $((live|a))"; do set -- $x; g stag $C/m2/mods $1 "" $2; g cand_s $D/mod $1 "" $2; v $1 stag cand_s; done
+ for x in "ship 0" "ship-p8 1"; do set -- $x; g chat4 $T/chat5/mod $1 $2 $ship; g cand $D/mod $1 $2 $ship; v $1 chat4 cand; done
+ g draft8 $C/draft8/mod comb 3 $comb; g cand $D/mod comb 3 $comb; v comb draft8 cand; }
+export -f one; for p in ${1:-1200 12480 262336 1047744}; do for m in 1 2 3 4 5 6; do echo $p $m; done; done | xargs -P5 -L1 bash -c 'one $0 $1' | sort -V; echo LISTSDONE

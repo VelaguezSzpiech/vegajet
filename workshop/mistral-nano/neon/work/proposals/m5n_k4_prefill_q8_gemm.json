@@ -1,0 +1,44 @@
+{
+  "schema_version": "2.0",
+  "id": "m5n_prefill_q8_gemm_m512",
+  "title": "NemoChonk-Nano LDS-tiled Q8_0 x Q8_1 64x64 DP4A prefill GEMM (M=512 chunk)",
+  "description": "Reuses VegaJet vj_prefill_gemm_q8 64x64 tiled DP4A pattern (<=64 VGPR, 4 waves/SIMD, <=16 KiB L1I, 0 spill) for NemoChonk trunk dense projections during M=512 prefill.",
+  "workload": "prefill256",
+  "scope": "token",
+  "expected_step_ms_delta": -10.0,
+  "expected_accepted": 1,
+  "expected_dispatch_delta": 0,
+  "claims": {
+    "min_speedup": 1.1,
+    "max_dispatch_delta": 0
+  },
+  "kernels": [
+    {
+      "name": "vj_m5n_prefill_gemm_q8_64x64",
+      "abi": {
+        "kernarg_bytes": 128,
+        "hidden_block_count_x_offset": null
+      },
+      "dispatches": 160,
+      "grid": 1024,
+      "active_wgs": 1024,
+      "block_size": 256,
+      "vgpr": 60,
+      "sgpr": 56,
+      "lds_bytes": 16384,
+      "dynamic_lds_bytes": 0,
+      "text_bytes": 8192,
+      "vgpr_spill_count": 0,
+      "sgpr_spill_count": 0,
+      "private_segment_fixed_size": 0,
+      "uses_dynamic_stack": false,
+      "hbm_bytes": 1488990000,
+      "ops_dp4a": 1277000000000,
+      "flops_fp16": 0,
+      "flops_fp32": 0,
+      "bar0_bytes": 0,
+      "bar0_syncs": 0,
+      "delta_ms": -10.0
+    }
+  ]
+}

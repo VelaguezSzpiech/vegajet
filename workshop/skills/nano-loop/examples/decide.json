@@ -1,0 +1,23 @@
+{
+ "about": "A decision: collect options, attack and defend them, and let the state decide the next move (more options, dig deeper, finish)",
+ "vars": {"options": [], "advice": null, "move": "", "stop": 0},
+ "steps": [
+  {"do": "if", "when": "len(options) == 0", "then": [
+    {"do": "ask", "times": 5, "want": "list", "as": "options", "roles": ["the cheapest way", "the safest way", "the fastest way", "an unusual way", "doing nothing or less"], "prompt": "FACTS\n{{context}}\n\nDECISION\n{{task}}\n\nPropose up to 2 options, thinking of {{role}}. Each line: {\"text\": \"the option in one sentence\"}"},
+    {"do": "keep", "of": "options", "as": "options", "unique": "text", "top": 10}]},
+  {"do": "ask", "each": "options", "into": "against", "prompt": "FACTS\n{{context}}\n\nDECISION\n{{task}}\n\nOPTION: {{item}}\nEarlier objections: {{item.against}}\n\nGive the two strongest objections, with numbers from the facts. Mark every assumption."},
+  {"do": "ask", "each": "options", "into": "holds", "want": "yes", "votes": 5, "prompt": "FACTS\n{{context}}\n\nDECISION\n{{task}}\n\nOPTION: {{item}}\nOBJECTIONS: {{item.against}}\n\nIs this still a good choice in spite of the objections?"},
+  {"do": "keep", "of": "options", "as": "options", "by": "holds", "top": 6},
+  {"do": "choose", "question": "DECISION\n{{task}}\n\nOPTIONS, best first\n{{options}}\n\nWhat helps this decision most now?", "from": {
+    "finish": {"about": "the best options are clear enough", "steps": [{"do": "set", "name": "stop", "value": "1"}]},
+    "widen": {"about": "a clearly different option is missing", "steps": [
+      {"do": "ask", "times": 3, "want": "list", "as": "extra", "prompt": "FACTS\n{{context}}\n\nDECISION\n{{task}}\n\nKNOWN OPTIONS\n{{options}}\n\nOne clearly different option: {\"text\": \"...\"}"},
+      {"do": "add", "of": "extra", "to": "options"}, {"do": "keep", "of": "options", "as": "options", "unique": "text"}]},
+    "combine": {"about": "two options would be stronger together", "steps": [
+      {"do": "ask", "times": 3, "want": "list", "as": "extra", "prompt": "DECISION\n{{task}}\n\nOPTIONS\n{{options}}\n\nCombine two of them into a better one: {\"text\": \"...\"}"},
+      {"do": "add", "of": "extra", "to": "options"}, {"do": "keep", "of": "options", "as": "options", "unique": "text"}]}}},
+  {"do": "ask", "times": 3, "want": "answer", "as": "drafts", "prompt": "FACTS\n{{context}}\n\nDECISION\n{{task}}\n\nOPTIONS, best first\n{{options}}\n\nOBJECTIONS\n{{options.against}}\n\nRecommend one option in at most 200 words: reason, main risk, what would change the recommendation."},
+  {"do": "duel", "of": "drafts", "best": "advice", "criteria": "One clear recommendation, supported by the facts, honest about risk and assumptions"}
+ ],
+ "until": "stop == 1 and cycle >= 2", "progress": "cycle", "output": ["advice", "options"]
+}

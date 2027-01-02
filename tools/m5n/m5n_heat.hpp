@@ -5,6 +5,7 @@
 #pragma once
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -85,7 +86,8 @@ private:
         bool ok = !dirs_.empty();
         for (const auto& d : dirs_) {
             double a = 0, b = 0;
-            ok &= bool(std::ifstream(d + "temp2_input") >> a) && bool(std::ifstream(d + "temp3_input") >> b);
+            ok &= bool(std::ifstream(d + "temp2_input") >> a) && bool(std::ifstream(d + "temp3_input") >> b) &&
+                  std::isfinite(a) && std::isfinite(b) && a > 0 && b > 0;
             j = std::max(j, a / 1000), m = std::max(m, b / 1000);
         }
         if (j > peak_) peak_ = j;

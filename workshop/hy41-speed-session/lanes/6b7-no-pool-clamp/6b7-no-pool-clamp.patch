@@ -1,0 +1,395 @@
+diff --git a/core/hy41_rows_step.hpp b/core/hy41_rows_step.hpp
+index 1c7ca28..7549600 100644
+--- a/core/hy41_rows_step.hpp
++++ b/core/hy41_rows_step.hpp
+@@ -687,7 +687,17 @@ inline bool rows_merge(const std::vector<const std::vector<Launch>*>& lists, con
+         if (o.dense && rows_dense(lists, i, many[0])) { if (o.touch) rows_touch(many[0]); out.push_back({many[0], barrier[i] != 0, uint8_t(k), 0, uint32_t(i)}); continue; }
+         if (o.split && k > 1u && rows_split(lists, i, many[0])) { if (o.walk && !std::strcmp(many[0].kernel, "vj_hy41_split_first2_rows") && !split_first_walk(many[0], o.walk)) return fail("router, down and shared gate/up in one pass"); out.push_back({many[0], barrier[i] != 0, uint8_t(k), 0, uint32_t(i)}); continue; }
+         static const bool private_kv = [] { const char* v = std::getenv("VJ_HY41_RMP"); return v && !std::strcmp(v,"1"); }();
+-        if ((wide_tile || private_kv) && o.attn && o.rmc && !std::strcmp(a.kernel,"vj_hy41_lin_beside") && rows_private(lists,i,many[0])) {
++        // Each wide sparse row has a private gather and a separately wrapped
++        // causal tail. Use one layout on both sides of a pool boundary.
++        if (wide_tile && k>1 && is_lin_core(a.kernel)) {
++            BesideKA b;
++            if (!rows_get(a,b)) return fail("wide core arguments");
++            if (b.sparse) {
++                if (!indep_attn::pack(lists,i,many[0])) return fail("wide sparse core");
++                out.push_back({many[0],true,uint8_t(k),0,uint32_t(i)}); continue;
++            }
++        }
++        if (private_kv && o.attn && o.rmc && !std::strcmp(a.kernel,"vj_hy41_lin_beside") && rows_private(lists,i,many[0])) {
+             out.push_back({many[0], barrier[i] != 0, uint8_t(k), 0, uint32_t(i)}); continue;
+         }
+         if (o.attn && rows_attn(lists, i, o.closed, many[0])) { if (o.rmc) rows_rmc(many[0], k); if (o.rmq) rows_rmq(many[0], k); if (o.in16) rows_rmi(many[0], k); if (o.share) rows_share(many[0], k); if (o.trips) rows_trips(many[0], lists, i);
+diff --git a/core/hy41_wide_step.hpp b/core/hy41_wide_step.hpp
+index d346e1f..1f4a420 100644
+--- a/core/hy41_wide_step.hpp
++++ b/core/hy41_wide_step.hpp
+@@ -12,6 +12,13 @@
+ 
+ namespace vegajet::hy41::wide {
+ static_assert(kSiteRowsMax==4 && kRmRows==4 && far::kRowsMax==4);
++static_assert(kPool-1+kSiteRowsMax <= far::kStageTiles*kPool);
++// Shared direct scans and independent direct scans both require every
++// row to fit. A singleton has no independent scan fallback.
++inline bool direct_tile(uint32_t start,uint32_t count) {
++    return far::direct_depth(start/kPool) && far::direct_depth((start+count-1)/kPool) &&
++           (count>1 || far::direct_width());
++}
+ constexpr uint64_t align(uint64_t n,uint64_t a=256) { return (n+a-1)&~(a-1); }
+ struct Scratch {
+     uint64_t list,x,boost,part,done,gu_part,gu_sync;
+@@ -324,6 +331,9 @@ public:
+             } else if (name=="vj_hy41_rm_qk" || name.starts_with("vj_hy41_rmq_k")) {
+                 if (x.bytes!=sizeof(RmQkKA) || y.bytes!=sizeof(LinQkKA)) return false;
+                 copy(offsetof(LinQkKA,pos),offsetof(LinQkKA,pos),4);
++            } else if (name.starts_with("vj_hy41_rmpi_sp_k")) {
++                if (x.bytes!=sizeof(RmCoreIndepKA) || y.bytes!=sizeof(BesideKA)) return false;
++                positions(offsetof(RmCoreIndepKA,pos),offsetof(BesideKA,pos));
+             } else if (is_rmp(x.kernel) || name.starts_with("vj_hy41_rmc_") ||
+                        name.starts_with("vj_hy41_rmk_core_k") || name=="vj_hy41_rm_core") {
+                 // Far-only: full windows and 2045..2048 gathered tokens
+diff --git a/tests/test_hy41_wide_spec.cpp b/tests/test_hy41_wide_spec.cpp
+index b4e407a..bd0fcbb 100644
+--- a/tests/test_hy41_wide_spec.cpp
++++ b/tests/test_hy41_wide_spec.cpp
+@@ -87,7 +87,8 @@ struct Batch {
+                 CHECK(p.row(m,d) == next && next < p.rows().size());
+                 const auto& r = p.rows()[next];
+                 CHECK(r.slot == active[m].slot && r.base_idx == m && r.depth == d);
+-                CHECK(r.pos == pos && pos/4 == base/4 && r.input_tok == tokens.back());
++                CHECK(r.pos == pos && pos == base+d && r.input_tok == tokens.back());
++                if (p.total_rows() <= 4) CHECK(pos/kPool == base/kPool);
+                 CHECK(r.prev1 == (pos >= 1 ? int64_t(tokens[pos-1]) : -1));
+                 CHECK(r.prev2 == (pos >= 2 ? int64_t(tokens[pos-2]) : -1));
+                 order.push_back(next++);
+@@ -111,12 +112,12 @@ uint32_t exhaustive(uint32_t c) {
+         std::array<uint32_t, 4> k{};
+         uint32_t cases = 1;
+         for (uint32_t m = 0; m < c; ++m) {
+-            k[m] = std::min(c == 4 ? 2u : 3u, 3u - ((offsets >> (2*m)) & 3u));
++            k[m] = c == 4 ? 2u : 3u;
+             CHECK(original.calls[m] == unsigned(k[m] != 0));
+             cases *= 2*(k[m]+1)+1;
+         }
+         original.layout(plan, k);
+-        if (!offsets) CHECK(plan.total_rows() == (c == 2 ? 8u : 12u));
++        CHECK(plan.total_rows() == (c == 2 ? 8u : 12u));
+         for (uint32_t i = 0; i < cases; ++i) {
+             ++passes;
+             auto b = original;
+@@ -170,8 +171,11 @@ void limits_and_eos() {
+                 auto& q = b.q(m);
+                 if (m == 0) q.first = uint32_t(q.tokens.size());
+                 q.budget = q.made()+budget;
+-                k[m] = std::min({c == 4 ? 2u : 3u, 3u-offset, budget-1, room-1});
++                k[m] = std::min({c == 4 ? 2u : 3u, budget-1, room-1});
+             }
++            const auto offered = k[0];
++            if (c*(1+offered) <= 4)
++                for (uint32_t m=0; m<c; ++m) k[m] = std::min(offered, 3u-offset);
+             auto p = b.plan();
+             b.layout(p,k);
+             for (const auto& r : p.rows())
+@@ -179,7 +183,7 @@ void limits_and_eos() {
+             const auto out = b.commit(p);
+             CHECK(out.committed == p.total_rows() && !out.rejected);
+             for (uint32_t m = 0; m < c; ++m) {
+-                CHECK(b.calls[m] == unsigned(k[m] > 0));
++                CHECK(b.calls[m] == unsigned(offered > 0));
+                 CHECK(b.q(m).tokens.size() == 18+offset+k[m]);
+                 const bool done = k[m]+1 == budget || k[m]+1 == room;
+                 CHECK(out.end[m] == (done ? WideEnd::length : WideEnd::active));
+@@ -238,11 +242,17 @@ void proposals() {
+     tiny.q(0).tokens.resize(1);
+     tiny.q(1).tokens.resize(2);
+     tiny.q(0).first = tiny.q(1).first = 1;
+-    tiny.layout(tiny.plan(),{3,2,0,0});
++    tiny.layout(tiny.plan(),{3,3,0,0});
++
++    // Only the first home would cross; compact the legacy pass without
++    // losing the second home's draft or its canonical row index.
++    Batch small(2,3);
++    for (auto& offer : small.offer) offer.conf[1] = 0;
++    small.layout(small.plan(),{0,1,0,0});
+ }
+ 
+ // A rejected tail must not enter the next pass, even if scheduler order
+-// changes. After closing each pool the following pass can use all three drafts.
++// changes. Rejections at different depths must not shrink the next pass.
+ void replan() {
+     Batch b(3);
+     auto p = b.plan();
+@@ -253,7 +263,7 @@ void replan() {
+     CHECK(b.commit(p).accepted == 3);
+     std::swap(b.active[0], b.active[2]);
+     auto next = b.plan();
+-    b.layout(next,{0,1,2,0});
++    b.layout(next,{3,3,3,0});
+     for (const auto& r : next.rows()) {
+         const auto m = r.base_idx;
+         if (!r.depth) CHECK(r.input_tok == 702u-m);
+@@ -275,6 +285,27 @@ void replan() {
+     CHECK(edge.commit(last).end[0] == WideEnd::length && q.tokens.size() == kMaxContext);
+ }
+ 
++// A copied continuation stays full width even across the scan cutoff.
++void crossing_copies() {
++    for (uint32_t c : {2,3,4}) for (uint32_t pos=36864; pos<=36872; ++pos) {
++        Batch b(c);
++        b.context = 40960;
++        std::array<uint32_t,4> k{};
++        for (uint32_t m=0; m<c; ++m) {
++            auto& q = b.q(m);
++            q.first = pos+1;
++            q.tokens.assign(q.first, 44);
++            std::fill_n(b.offer[m].d, 3, 44u);
++            k[m] = c==4 ? 2 : 3;
++        }
++        auto p = b.plan();
++        b.layout(p,k);
++        for (uint32_t m=0; m<c; ++m) CHECK(!b.calls[m] && p.slot_tiles()[m].match == kCopyMax);
++        b.res.fill(vote(44));
++        CHECK(b.commit(p).committed == (c==2 ? 8u : 12u));
++    }
++}
++
+ void invalid() {
+     Batch b(3);
+     auto p = b.plan();
+@@ -350,6 +381,7 @@ int main() {
+     limits_and_eos();
+     proposals();
+     replan();
++    crossing_copies();
+     invalid();
+     std::puts("PASS hy41 wide speculation");
+ }
+diff --git a/tests/test_hy41_wide_step.cpp b/tests/test_hy41_wide_step.cpp
+index 626869a..f7c5fb9 100644
+--- a/tests/test_hy41_wide_step.cpp
++++ b/tests/test_hy41_wide_step.cpp
+@@ -360,7 +360,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+     std::vector<uint8_t> bar;
+     wide::Lists ls;
+     const unsigned depths=std::count_if(counts.begin(),counts.end(),[](auto n){return n!=0;});
+-    const auto direct=direct_mask & ((1u<<depths)-1);
++    auto direct=direct_mask & ((1u<<depths)-1);
+     std::array<unsigned,12> active{},bases{},positions{},depth{};
+     std::array<std::vector<PatchEnt>,12> patches;
+     uint32_t tag=65490,site=65500;
+@@ -431,10 +431,19 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         assert(fences<=2 && (sample || fences==unsigned(depths>2)));
+     }
+     SlotListCache cache(true);
+-    const auto key=SlotListCache::wide_key({active.data(),k},{bases.data(),k},direct,opts.relay_one,true);
++    const auto layout_key=[&] {
++        unsigned mask=0;
++        for (unsigned m=0;m<k;++m) if (bases[m]==m && wide::direct_tile(positions[m],counts[depth[m]])) mask|=1u<<depth[m];
++        assert(mask==direct);
++        return SlotListCache::wide_key({active.data(),k},{bases.data(),k},mask,opts.relay_one,true);
++    };
++    auto key=layout_key();
+     const auto validate=[&]() {
+     unsigned moe=0,picks=0,engram=0,stores=0,packs=0,qks=0,windows=0,sparse=0,queries=0;
+     std::set<unsigned> tags;
++    // Multi-row sparse sites must retire the writers before consuming a
++    // just-closed pool. Track actual issue order, not scalar site numbers.
++    unsigned phase=0;
+     for (auto& q:out) {
+         const auto& x=q.x;
+         if (!q.row && !std::strcmp(x.what,"engram rows")) ++engram;
+@@ -444,14 +453,35 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+             SplitPickRowsKA p; assert(rows_get(x,p)); assert(tags.insert(p.tag[0]).second); picks+=p.rows;
+         }
+         const std::string_view name=x.kernel;
+-        assert(!indep_attn::is_merged(x.kernel));
++        const auto start=positions[q.row];
++        if (counts[depth[q.row]]>1 && x.layer<kLayers && is_sparse(x.layer)) {
++            if (name.starts_with("vj_hy41_rmq_k")) { assert(!phase); phase=1; }
++            if (name=="vj_hy41_far_store") { assert(phase==1); phase=2; }
++            if (name=="vj_hy41_far_pack") { assert(phase==2 && q.barrier); phase=3; }
++            if (name=="vj_hy41_far_query" || name=="vj_hy41_stripe_query") { assert(phase==3 || phase==4); phase=4; }
++            if (name=="vj_hy41_far_direct" || name=="vj_hy41_stripe_scan_indep") { assert(phase==4 && q.barrier); phase=5; }
++            if (name=="vj_hy41_far_merge_indep") { assert(phase==5 && q.barrier); phase=6; }
++            if (name=="vj_hy41_far_gather_indep") { assert(phase==6 && q.barrier); phase=7; }
++            if (name.starts_with("vj_hy41_rmpi_sp_k")) { assert(phase==7 && q.barrier); phase=0; }
++        }
+         if (name=="vj_hy41_far_pack") {
+             far::PackKA p; assert(rows_get(x,p) && !p.row && p.rows==counts[depth[q.row]] && p.rows==q.rows);
+-            assert(p.pos==positions[q.row] && p.pos%4+q.rows<=4 && q.barrier);
++            assert(p.pos==start && x.gx==2 && q.barrier);
++            unsigned seen=0;
++            for (unsigned g=0;g<x.gx && g*kPool<start%kPool+p.rows;++g) {
++                const auto tile=((p.pos-p.row)%kPool+p.row)/kPool+g;
++                const auto hi=std::min(kPool,start%kPool+p.rows-g*kPool);
++                for (unsigned j=g ? 0 : start%kPool;j<hi;++j,++seen) {
++                    assert(tile*kPool+j==far::stage_pos(start+seen,seen));
++                    assert((start/kPool+g)*kPool+j==start+seen);
++                }
++            }
++            assert(seen==q.rows);
+             packs+=q.rows;
+         }
+         if (name=="vj_hy41_far_store") {
+             far::StoreKA s; assert(rows_get(x,s) && s.rows==counts[depth[q.row]] && s.rows==q.rows);
++            assert(s.pos==start);
+             for (unsigned j=0;j<s.rows;++j) {
+                 far::StoreKA a; assert(rows_get(lists[q.row+j][q.site],a));
+                 assert(a.pos==s.pos+j && s.raw==a.raw && s.keys==a.keys && s.screen==a.screen &&
+@@ -465,14 +495,33 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         if (name=="vj_hy41_far_query") { assert(fused && q.rows==counts[depth[q.row]]); queries+=q.rows; }
+         if (name=="vj_hy41_stripe_query") { assert(!fused); ++queries; }
+         const bool short_scan=(direct>>depth[q.row])&1;
+-        if (name=="vj_hy41_far_direct") assert(short_scan);
++        if (name=="vj_hy41_far_pack") assert(short_scan==(start+q.rows-1<36868));
++        if (name=="vj_hy41_far_direct") {
++            attn::DirectScanKA a; assert(short_scan && rows_get(x,a));
++            for (unsigned j=0;j<q.rows;++j) {
++                const auto part=attn::scan_part((start+j)/kPool,c);
++                assert(a.row[j].first==part.t0 && a.row[j].n==part.n);
++            }
++        }
+         if (name.starts_with("vj_hy41_stripe_scan")) assert(!short_scan);
++        if (name=="vj_hy41_stripe_scan_indep") {
++            far::ScanIndepKA a; assert(rows_get(x,a));
++            for (unsigned j=0;j<q.rows;++j) assert(a.own[j]==(start+j)/kPool);
++        }
++        if (name=="vj_hy41_far_merge_indep") {
++            far::MergeIndepKA a; assert(rows_get(x,a));
++            for (unsigned j=0;j<q.rows;++j) assert(a.own[j]==(start+j)/kPool);
++        }
+         if (name.starts_with("vj_hy41_rmc_win_k")) ++windows;
+-        if (is_rmp(x.kernel)) ++sparse;
++        if (name.starts_with("vj_hy41_rmpi_sp_k")) {
++            RmCoreIndepKA a; assert(rows_get(x,a)); ++sparse;
++            for (unsigned j=0;j<q.rows;++j) assert(a.pos[j]==2044+(start+j)%kPool);
++        }
+         if (name.starts_with("vj_hy41_rmq_k")) {
+             ++qks;
+             RmQkKA a; assert(rows_get(x,a) && q.rows==counts[depth[q.row]]);
+-            if (is_sparse(x.layer)) assert(a.a.pos==positions[q.row]%kPool);
++            if (is_sparse(x.layer)) assert(a.a.pos==start%kPool && a.a.pos+q.rows<=far::kStageTiles*kPool);
++            else assert(a.a.pos==start);
+         }
+         if (wide::native(x)) {
+             guard.dispatch(c,x,k);
+@@ -504,7 +553,7 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         } else if (q.rows==1 || far::is_far_kernel(x.kernel) || is_rows_engram3(x.kernel) || !std::strncmp(x.kernel,"vj_hy41_site4_rows",18)) check(x);
+         else assert(rows_spans(x,need));
+     }
+-    assert(moe==123 && engram==4 && stores==kSparseLayers*k && packs==stores && queries==stores);
++    assert(!phase && moe==123 && engram==4 && stores==kSparseLayers*k && packs==stores && queries==stores);
+     assert(qks==(depths-singles)*kLayers && sparse==(depths-singles)*kSparseLayers && windows==(depths-singles)*kWindowLayers);
+     };
+     using Clock=std::chrono::steady_clock;
+@@ -539,26 +588,38 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+     assert(plan.build(key,ls,patches[0],out,opts.e,work));
+     assert(!plan.patch(key^1,ls,out));
+     std::vector<RowLaunch> rebuilt;
+-    const auto replay=[&](unsigned it) {
++    const auto initial=positions;
++    const auto replay=[&](unsigned it,unsigned absolute=0) {
+         const unsigned begin=it%2 ? 65535 : 2;
+         schedule.build(begin,depths);
+         uint32_t next=65530,base=next;
+         for (unsigned m=0;m<k;++m) {
+             if (m && depth[m]!=depth[m-1]) base=next;
+             uint32_t end=begin,e=0,se=0; next=base;
+-            const auto pos=positions[m]/4*4+4*it+it%(5-counts[depth[m]])+m-bases[m];
++            const auto pos=(absolute ? absolute : initial[bases[m]]/4*4+it)+m-bases[m];
++            positions[m]=pos;
+             apply_launch_patch(lists[m],patches[m],pos,end,next,e,se,&schedule.tags[depth[m]]);
+             assert(end==tag_after(begin,depths*84));
+         }
++        const auto next_key=layout_key();
++        if (key!=next_key) {
++            assert(!plan.patch(next_key,ls,out) && !cache.wide_seen(c,1,next_key));
++            key=next_key;
++            assert(wide::merge(ls,bar,opts,counts,out,work,why));
++            wide::check_layout(cache,c,1,key,false,validate);
++            assert(plan.build(key,ls,patches[0],out,opts.e,work));
++        }
+         assert(plan.patch(key,ls,out));
+         assert(wide::check_layout(cache,c,1,key,false,[]{std::abort();})==0);
+     };
+-    for (auto it:{1u,2u,3u,41u,1024u}) {
+-        replay(it);
++    const auto compare=[&](unsigned it,unsigned absolute=0) {
++        replay(it,absolute);
+         assert(wide::merge(ls,bar,opts,counts,rebuilt,work,why) && out.size()==rebuilt.size());
+         for (size_t i=0;i<out.size();++i) assert(RowsPlan::same(out[i],rebuilt[i]));
+         mailboxes(out,c,peers,depths,it%2 ? 65535 : 2,bases);
+-    }
++        validate();
++    };
++    for (auto it:{0u,1u,2u,3u,4u,7u,41u,1023u,1024u}) compare(it);
+     if (std::getenv("HY41_WIDE_CPU_TIMING") && (k==8 || k==12)) {
+         std::array<double,101> times;
+         for (unsigned it=0;it<times.size();++it) {
+@@ -569,6 +630,12 @@ static RankOrder test_card(unsigned c,std::array<uint32_t,4> counts,unsigned dir
+         std::cout<<"CPU patch rank="<<c<<" k="<<k<<" tiles="<<depths<<" mask="<<direct<<" fused="<<fused<<" median_us="<<times[50]<<" p95_us="<<times[95]<<'\n';
+     }
+     std::cout<<"PASS rank="<<c<<" k="<<k<<" shape="<<counts[0]<<counts[1]<<counts[2]<<counts[3]<<" mask="<<direct<<" fused="<<fused<<" packets="<<out.size()<<" fences="<<(out.size()-1)/wide::window(false)<<" sampled="<<(out.size()-1)/wide::window(true)<<" M12=123\n";
++    if (direct_mask==15 && !singles && counts[0]==counts[1]) {
++        for (unsigned p=36864;p<=36872;++p) {
++            if (p+counts[0]-1>=36868) direct=0;
++            compare(p,p);
++        }
++    }
+     RankOrder order;
+     for (const auto& q:out) order.push_back({q.site,q.row,q.rows,q.x.layer});
+     return order;
+diff --git a/tools/hy41/slots/serve/wide_spec.hpp b/tools/hy41/slots/serve/wide_spec.hpp
+index ddd2aa4..a613d48 100644
+--- a/tools/hy41/slots/serve/wide_spec.hpp
++++ b/tools/hy41/slots/serve/wide_spec.hpp
+@@ -94,7 +94,7 @@ struct WideSpecPlan {
+             const auto pos = size - 1;
+             // M=8 with three homes allows 3+3+2 target rows, not 3*4.
+             const auto quota = limit / p.width_ - 1u + unsigned(m < limit % p.width_);
+-            const auto safe = std::min({cap, quota, 3u - pos % 4u, q.budget - q.made() - 1u, context - size - 1u});
++            const auto safe = std::min({cap, quota, q.budget - q.made() - 1u, context - size - 1u});
+             uint32_t d[3]{};
+             const auto match = safe ? copy_drafts(q.tokens, safe, d) : 0u;
+             uint32_t k = 0;
+@@ -122,7 +122,17 @@ struct WideSpecPlan {
+         if (p.total_ > 4) {
+             for (uint32_t r = 0; r < p.total_; ++r) p.order_[r] = r;
+         } else {
+-            // Legacy independent pass: all bases, then compact draft depths.
++            // Only slot-major launches use both stage tiles. Keep the legacy
++            // independent pass in one pool per home, bases before drafts.
++            p.total_ = 0;
++            for (uint32_t m = 0; m < p.width_; ++m) {
++                auto& tile = p.tiles_[m];
++                const auto from = tile.first;
++                tile.first = p.total_;
++                tile.count = std::min(tile.count, kPool - p.rows_[from].pos % kPool);
++                if (tile.count == 1) tile.match = 0;
++                for (uint32_t j = 0; j < tile.count; ++j) p.rows_[p.total_++] = p.rows_[from+j];
++            }
+             uint32_t next = 0;
+             for (uint32_t d = 0; d <= cap; ++d)
+                 for (uint32_t m = 0; m < p.width_; ++m)
+diff --git a/tools/hy41_engine_rows.inc b/tools/hy41_engine_rows.inc
+index 8b4baea..1d5ce43 100644
+--- a/tools/hy41_engine_rows.inc
++++ b/tools/hy41_engine_rows.inc
+@@ -166,7 +166,6 @@
+                 const auto base=m, home=slot_owner->slot(m), start=row_pos(pos,m);
+                 if (home>=raw_width || (homes & (1u<<home))) die("duplicate wide home");
+                 homes|=1u<<home;
+-                if (start%kPool+count>kPool) die("wide tile crosses pool");
+                 for (uint32_t j=0;j<count;++j,++m) {
+                     tile_base.at(m)=base;
+                     tile.at(m)=tiles;
+@@ -175,7 +174,7 @@
+                     if (active[m]!=home || p!=start+j || !far::is_far(p) || p>=context || cache_region(p)!=region)
+                         die("wide row position or home");
+                 }
+-                if (far::direct_depth(start/kPool) && (count>1 || far::direct_width())) direct|=1u<<tiles;
++                if (wide::direct_tile(start,count)) direct|=1u<<tiles;
+                 ++tiles;
+             }
+             if (m!=k || tiles!=slot_owner->width()) die("wide tile count");

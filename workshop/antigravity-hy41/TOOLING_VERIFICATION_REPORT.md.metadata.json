@@ -1,0 +1,5 @@
+{
+  "summary":  "End-to-end verification report covering all already-built and newly-built VegaJet unified engine, Layer-1/2 C++20 spine, Day-0 onboarding/router/verify, Hillclimb v2, TorchSpec v2, and SQLite FTS5 Knowledge Base tooling.",
+  "updatedAt":  "2026-12-29T11:34:29.565189112Z",
+  "userFacing":  true
+}

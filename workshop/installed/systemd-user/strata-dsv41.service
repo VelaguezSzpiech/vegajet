@@ -1,0 +1,21 @@
+[Unit]
+Description=DeepSeek V4.1 Flash Coder (fastest measured candidate, full native 1M, localhost:8081)
+After=default.target
+Conflicts=strata-coder.service strata-flash-next.service
+
+[Service]
+Type=simple
+WorkingDirectory=$HOME/src/strata-dsv41-gfx906
+ExecCondition=/usr/bin/test ! -e $HOME/local-ai/run/TRIPPED
+ExecCondition=/usr/bin/test ! -e $HOME/local-ai/run/NO-GPU-STOP
+ExecCondition=/usr/bin/test ! -e $HOME/local-ai/run/DSV41-MEMORY-STOP
+Environment=STRATA_REQUEST_LINES=1
+ExecStart=/usr/bin/flock -n $HOME/local-ai/run/gpu.lock $HOME/src/strata-0.2.12/.venv/bin/python -m serve.server --engine strata --config $HOME/local-ai/dsv41/strata-dsv41.json --host 127.0.0.1 --port 8081
+ExecStop=/usr/bin/python3 $HOME/local-ai/dsv41/stop.py
+Restart=no
+KillMode=control-group
+KillSignal=SIGINT
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

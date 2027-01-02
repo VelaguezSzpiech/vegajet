@@ -1,0 +1,13 @@
+from pathlib import Path
+s=Path('pair.hip').read_text().replace('256, 5','256, 5').replace('WIDTH)*64','WIDTH)*32').replace('* 8 + wave*2+(l/32)','* 16 + wave*4+(l/16)').replace('k += 1024','k += 512')
+i=s.index('        for (unsigned j = wave;')
+j=s.index('        __syncthreads();',i)
+s=s[:i]+'''        for (unsigned q=tid;q<32*M;q+=256) {
+           unsigned j=q/32,c=q%32;
+           X[q]=buf<uint4>(xq,c*16,j*qs+k);
+           D[q]=buf<float>(xd,(c%16)*4,j*ds+k/8);
+        }
+''' + s[j:]
+s=s.replace('l%32','l%16').replace('t*64','t*32').replace('z, 32','z, 16')
+s=s.replace('__umul24(n,K)+lane*32+16','__umul24(n,K)+lane*32+16')
+Path('small.hip').write_text(s)

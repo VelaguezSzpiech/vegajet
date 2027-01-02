@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """Standalone HY4 thermal supervisor; do not share its process group with the caller."""
-import glob
 import os
 from pathlib import Path
 import signal
@@ -11,31 +10,33 @@ import time
 
 # The staged server keeps the helper next to guarded.py.
 try:
-    from thermal_process import monitor, publish_heat, invalidate_heat
+    from thermal_process import monitor, publish_heat, invalidate_heat, read_millidegrees, required_sensors
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from tools.thermal_process import monitor, publish_heat, invalidate_heat
+    from tools.thermal_process import monitor, publish_heat, invalidate_heat, read_millidegrees, required_sensors
 
 
 def main():
-    dirs = [glob.glob(f'/sys/bus/pci/devices/0000:{b}:00.0/hwmon/hwmon*')[0] for b in ('0c', '45', '48')]
-    def sensor(label):
-        files = [f[:-5]+'input' for d in dirs for f in glob.glob(d+'/temp*_label') if open(f).read().strip() == label]
-        if len(files) != len(dirs):
-            raise RuntimeError(f"missing {label} sensors")
-        return files
-
-    files = {k: sensor(k) for k in ('mem', 'junction')}
+    cards = []
+    for path in sorted(Path("/sys/bus/pci/drivers/amdgpu").glob("*:*")):
+        if (path / "device").read_text().strip() in ("0x66a0", "0x66a1"):
+            cards.append(path)
+    if len(cards) != 3:
+        sys.exit("REFUSE: expected three Vega 20 cards")
+    def sensor(card, label):
+        return [f.with_name(f.name[:-5] + "input") for f in card.glob("hwmon/hwmon*/temp*_label")
+                if f.read_text().strip().lower() == label]
+    files = required_sensors(cards, sensor)
     limits = {'mem': int(os.getenv('GUARD_MEM', 72)), 'junction': int(os.getenv('GUARD_JUNCTION', 90))}
     if not (0 < limits['mem'] <= 72 and 0 < limits['junction'] <= 90):
         sys.exit('REFUSE: guard limits exceed the local safety envelope')
     heat = os.getenv('HY41_HEAT')
     peak_file = os.getenv('GUARD_PEAKS')
     t0 = time.monotonic()
-    peaks = {k: [0] * len(dirs) for k in files}
+    peaks = {k: [0] * len(cards) for k in files}
 
     def readings():
-        return {k: [int(open(f).read()) // 1000 for f in fs] for k, fs in files.items()}
+        return {k: [read_millidegrees(f) for f in fs] for k, fs in files.items()}
 
     def sample():
         t = readings()

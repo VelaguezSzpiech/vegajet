@@ -1,0 +1,288 @@
+{
+  "id": "20261109T1348Z-d476e7-t3-ext4-cold",
+  "session": "d476e7",
+  "purpose": "Test 3 arm B: identical model, config and cold page cache, but the model copy lives on ext4 (sdc2) instead of ntfs3 ($MNT/d) - does the filesystem move decode?",
+  "kind": "benchmark",
+  "uses_gpu": true,
+  "hypothesis": null,
+  "baseline_run": "20261109T1345Z-d476e7-t3-ntfsd-cold",
+  "model": [
+    "$MNT/ext4test/btnlk/models/coder/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00001-of-00002.gguf",
+    "$MNT/ext4test/btnlk/models/coder/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00002-of-00002.gguf"
+  ],
+  "engine": [
+    "$HOME/src/strata-0.2.12/build-gfx906/strata"
+  ],
+  "image": [
+    "sha256:518cb8e6d34c833a4fac0062b9f451254ab550ffbf8bf429109c167710bda52c"
+  ],
+  "configs": [
+    "t3-ext4-4k.json"
+  ],
+  "context_tokens": 4095,
+  "flags_note": "--spec 4 --max-context 32768 --kv int8 --kv-resident 32768",
+  "mode": "started",
+  "status": "done",
+  "started_utc": "2026-11-09T13:48:18Z",
+  "finished_utc": "2026-11-09T13:50:44Z",
+  "duration_s": 146.3,
+  "exit_code": 0,
+  "host": "workstation",
+  "command": "./scripts/btnlk_serve.sh start $HOME/local-ai/results/btnlk-configs/t3-ext4-4k.json; .venv/bin/python scripts/fix0_depth_requests.py --model qwen38-coder-t3-ext4-4k --target-tokens 4095 --prompt-file results/corpus-unique.txt (x2)",
+  "results": {
+    "decode_tps_r1_p1": 44.0,
+    "decode_tps_r2_p1": 47.0,
+    "decode_tps_r1_p2": 47.4,
+    "decode_tps_r2_p2": 48.2,
+    "prefill_tps_r1_p1": 320.5,
+    "ctx_populated": 4095.0,
+    "turn": "cold_cache_cold_then_warm",
+    "repeats": 2.0,
+    "mtp_accept_r1_p1": 0.673,
+    "mtp_accept_r2_p1": 0.693,
+    "mtp_accept_r1_p2": 0.741,
+    "mtp_accept_r2_p2": 0.717
+  },
+  "correctness": null,
+  "verdict": "NO EFFECT: the same model, config and cold page cache on ext4 (sdc2) gives warm 47.0-48.2 t/s vs 46.1-46.4 on ntfs3 ($MNT/d) and first-turn 44.0 vs 42.7 - inside the run-to-run spread. The storage path does not move decode",
+  "notes": [
+    "the arm runner's finish/result step was skipped by a mid-run script edit (my error: I edited scripts/btnlk_arm.sh while this instance was executing it; bash read the new bytes and aborted at the request loop's end). The measurement itself is complete: engine log lines parsed manually from results/btnlk-serve-t3-ext4-4k.log"
+  ],
+  "power_cap_w_at_start": [
+    100.0
+  ],
+  "sampler_pid": 95151,
+  "telemetry_summary": {
+    "samples": 137,
+    "t_s": {
+      "min": 1.0,
+      "median": 72.8,
+      "max": 144.7
+    },
+    "amd0_sclk_mhz": {
+      "min": 909.0,
+      "median": 923.0,
+      "max": 1720.0
+    },
+    "amd0_mclk_mhz": {
+      "min": 350.0,
+      "median": 350.0,
+      "max": 1000.0
+    },
+    "amd0_power_w": {
+      "min": 15.0,
+      "median": 16.0,
+      "max": 133.0
+    },
+    "amd0_cap_w": {
+      "min": 100.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_edge_c": {
+      "min": 36.0,
+      "median": 38.0,
+      "max": 45.0
+    },
+    "amd0_junction_c": {
+      "min": 38.0,
+      "median": 40.0,
+      "max": 56.0
+    },
+    "amd0_mem_c": {
+      "min": 38.0,
+      "median": 40.0,
+      "max": 49.0
+    },
+    "amd0_busy_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd0_vram_used_mib": {
+      "min": 472.03,
+      "median": 6322.5,
+      "max": 30710.79
+    },
+    "amd0_gfx_act_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd0_umc_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 39.0
+    },
+    "fan_it8686.fan1_rpm": {
+      "min": 736.0,
+      "median": 841.0,
+      "max": 953.0
+    },
+    "fan_it8686.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan4_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan5_rpm": {
+      "min": 1013.0,
+      "median": 1112.0,
+      "max": 1236.0
+    },
+    "fan_it8792.fan1_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan2_rpm": {
+      "min": 856.0,
+      "median": 1044.0,
+      "max": 1849.0
+    },
+    "fan_it8792.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "cpu_mhz_avg": {
+      "min": 3646.0,
+      "median": 3691.0,
+      "max": 3694.0
+    },
+    "cpu_mhz_max": {
+      "min": 3692.71,
+      "median": 3692.97,
+      "max": 3736.36
+    },
+    "cpu_busy_pct": {
+      "min": 48.0,
+      "median": 58.0,
+      "max": 69.6
+    },
+    "cpu_tdie_c": {
+      "min": 52.75,
+      "median": 54.25,
+      "max": 55.38
+    },
+    "ram_used_gib": {
+      "min": 13.34,
+      "median": 37.79,
+      "max": 41.56
+    },
+    "swap_used_gib": {
+      "min": 3.91,
+      "median": 3.95,
+      "max": 3.95
+    },
+    "nvme0n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.3,
+      "max": 1446.0
+    },
+    "nvme0n1_write_mbs": {
+      "min": 0.1,
+      "median": 1.0,
+      "max": 96.5
+    },
+    "nvme1n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme1n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme2n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.1
+    },
+    "nvme2n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 571.7
+    },
+    "sdc_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nv_sm_mhz": {
+      "min": 405.0,
+      "median": 870.0,
+      "max": 1455.0
+    },
+    "nv_mem_mhz": {
+      "min": 810.0,
+      "median": 810.0,
+      "max": 7001.0
+    },
+    "nv_power_w": {
+      "min": 39.16,
+      "median": 46.45,
+      "max": 55.63
+    },
+    "nv_temp_c": {
+      "min": 53.0,
+      "median": 55.0,
+      "max": 58.0
+    },
+    "nv_util_pct": {
+      "min": 8.0,
+      "median": 21.0,
+      "max": 63.0
+    },
+    "nv_mem_used_mib": {
+      "min": 1345.0,
+      "median": 1381.0,
+      "max": 1406.0
+    }
+  }
+}

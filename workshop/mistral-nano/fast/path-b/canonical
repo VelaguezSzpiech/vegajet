@@ -1,0 +1,14 @@
+import numpy as np,sys,json
+sys.path.insert(0,'/srv/dev/projects/m5n-fast/tools/m5n')
+from teacher_gate import trace
+from pathlib import Path
+w=Path(__file__).parent;b=w.parent
+def get(x):return trace(b/'bench'/('249984-'+x+'.f32'),4)
+for m in ('1','4','8','12','i8-m8'):
+ l,li=get('diff-scalar-w1' if m[0]!='i' else 'turbo-w2c-m8')
+ r,ri=get('jointPathB-'+('m' if m[0]!='i' else '')+m)
+ equal=0
+ for i,j in zip(li,ri):
+  assert np.isfinite(l[i]).all() and np.isfinite(r[j]).all()
+  equal+=int(np.array_equal(l[i].view(np.uint32),r[j].view(np.uint32)))
+ print('width',m,'ordered logits byte equal',equal,'of 640. file rows already ordered identically',bool(np.all(li==ri)),flush=True)

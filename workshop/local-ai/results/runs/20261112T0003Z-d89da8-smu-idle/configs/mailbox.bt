@@ -1,0 +1,40 @@
+#!/usr/bin/env bpftrace
+// Preparation only: attachment requires a separately approved diagnostic.
+// Raw message IDs are intentional; decode only against the matching kernel source.
+BEGIN
+{
+  printf("trace_start mono_ns=%llu\n", nsecs);
+}
+kfunc:amdgpu:vega20_send_msg_to_smc
+{
+  printf("mono_ns=%llu event=send bdf=%s tid=%d msg=%u comm=%s\n",
+    nsecs, str(((struct amdgpu_device *)args.hwmgr->adev)->pdev->dev.kobj.name), tid, args.msg, comm);
+}
+kfunc:amdgpu:vega20_send_msg_to_smc_with_parameter
+{
+  printf("mono_ns=%llu event=send_param bdf=%s tid=%d msg=%u parameter=%u comm=%s\n",
+    nsecs, str(((struct amdgpu_device *)args.hwmgr->adev)->pdev->dev.kobj.name), tid, args.msg, args.parameter, comm);
+}
+kretfunc:amdgpu:vega20_send_msg_to_smc
+{
+  printf("mono_ns=%llu event=return probe=%s tid=%d result=%d\n",
+    nsecs, probe, tid, retval);
+}
+kretfunc:amdgpu:vega20_send_msg_to_smc_with_parameter
+{
+  printf("mono_ns=%llu event=return probe=%s tid=%d result=%d\n",
+    nsecs, probe, tid, retval);
+}
+kfunc:amdgpu:vega20_dpm_force_dpm_level
+{
+  printf("mono_ns=%llu event=force_level bdf=%s tid=%d level=%d comm=%s\n",
+    nsecs, str(((struct amdgpu_device *)args.hwmgr->adev)->pdev->dev.kobj.name), tid, args.level, comm);
+}
+kretfunc:amdgpu:vega20_dpm_force_dpm_level
+{
+  printf("mono_ns=%llu event=force_return tid=%d result=%d\n", nsecs, tid, retval);
+}
+END
+{
+  printf("trace_end mono_ns=%llu\n", nsecs);
+}

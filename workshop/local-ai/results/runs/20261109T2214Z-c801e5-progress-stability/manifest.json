@@ -1,0 +1,45 @@
+{
+  "id": "20261109T2214Z-c801e5-progress-stability",
+  "session": "c801e5",
+  "purpose": "32K multi-turn verification with bounded native progress watchdog replacing false-positive clock heuristic only for verified protected Strata",
+  "kind": "soak",
+  "uses_gpu": true,
+  "hypothesis": null,
+  "baseline_run": "20261109T2210Z-c801e5-backend-stability",
+  "model": [
+    "$MNT/d/LocalAI/models/flash-next-coder/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00001-of-00002.gguf"
+  ],
+  "engine": [
+    "$HOME/src/strata-0.2.12/build-gfx906/strata"
+  ],
+  "image": [],
+  "configs": [
+    "strata-flash-next-coder.json",
+    "guard.py",
+    "strata-docker-wrapper.sh",
+    "flash-progress-stability-c801e5.py"
+  ],
+  "context_tokens": null,
+  "flags_note": null,
+  "mode": "wrapped",
+  "status": "running",
+  "started_utc": "2026-11-09T22:14:27Z",
+  "finished_utc": null,
+  "duration_s": null,
+  "exit_code": null,
+  "host": "workstation",
+  "command": [
+    "python3",
+    "run/flash-progress-stability-c801e5.py"
+  ],
+  "results": {},
+  "correctness": null,
+  "verdict": null,
+  "notes": [
+    "POLICY: cap 130.0 W is above 100 W: burst of 3 min or less only, or approved: User requested permanent Flash-Next repair at130W; temperature safeguards retained"
+  ],
+  "power_cap_w_at_start": [
+    130.0
+  ],
+  "pid": 32292
+}

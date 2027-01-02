@@ -1,0 +1,167 @@
+diff -ruN att26src/ops/kernels/q4/vj_q4_kquant.hip head26src/ops/kernels/q4/vj_q4_kquant.hip
+--- att26src/ops/kernels/q4/vj_q4_kquant.hip	2026-12-22 15:01:35.456210357 +0100
++++ head26src/ops/kernels/q4/vj_q4_kquant.hip	2026-12-22 15:05:32.992887439 +0100
+@@ -817,14 +817,16 @@
+ 
+ // 6. Native lossless Q6_K LM Head + 64-WG Top-2 Argmax!
+ // Batched template TM=1 (M=1) and TM=4 (M=2..32: streams 417 MB Q6_K head ONCE per 4 chats!).
+-// Grid: (64, ceil(M / TM)), block: 256 threads (4 waves = 4 vocab rows/iter).
++// Grid: (64, ceil(M / TM)), block: 1024 for TM=4, otherwise 256.
+ template <uint32_t TM>
+ __device__ __forceinline__ void lm_head_q6k_impl(const LmHeadQ6KKA& a) {
++    constexpr uint32_t splits = TM == 4u ? 4u : 1u;
++    constexpr uint32_t waves = 4u * splits;
+     __shared__ uint4 s_xq[TM * 128u];
+     __shared__ float s_xd[TM * 64u];
+     __shared__ int32_t s_xs[TM * 64u];
+-    __shared__ float s_v1[TM * 4u], s_v2[TM * 4u];
+-    __shared__ uint32_t s_i1[TM * 4u];
++    __shared__ float s_v1[TM * waves], s_v2[TM * waves];
++    __shared__ uint32_t s_i1[TM * waves];
+ 
+     const uint32_t tid = threadIdx.x;
+     const uint32_t wave = Q4_UNIFORM(tid >> 6);
+@@ -838,8 +840,8 @@
+     const int8_t* xq = VJ_GLOBAL_PTR(const int8_t, a.xq) + uint64_t(m_base) * kD;
+     const float* xd = VJ_GLOBAL_PTR(const float, a.xd) + uint64_t(m_base) * 64u;
+     const int32_t* xs = VJ_GLOBAL_PTR(const int32_t, a.xs) + uint64_t(m_base) * 64u;
+-    for (uint32_t i = tid; i < m_cur * 128u; i += 256u) s_xq[i] = reinterpret_cast<const uint4*>(xq)[i];
+-    for (uint32_t i = tid; i < m_cur * 64u; i += 256u) { s_xd[i] = xd[i]; s_xs[i] = xs[i]; }
++    for (uint32_t i = tid; i < m_cur * 128u; i += waves*64u) s_xq[i] = reinterpret_cast<const uint4*>(xq)[i];
++    for (uint32_t i = tid; i < m_cur * 64u; i += waves*64u) { s_xd[i] = xd[i]; s_xs[i] = xs[i]; }
+     __syncthreads();
+ 
+     const uint32_t chunk = (a.voc_local + 63u) >> 6;
+@@ -853,14 +855,20 @@
+     float best1 = -3.40282347e+38f, best2 = -3.40282347e+38f;
+     uint32_t idx1 = 0u;
+ 
++    // Split each original wave's strided rows into contiguous slices.
++    // Scanning partials in wave order preserves the M=1 tie winner,
++    // including across slices with identical logits.
++    const uint32_t span = (chunk + waves-1u) / waves * 4u;
++    const uint32_t begin = r_beg + wave/splits + (wave%splits)*span;
++    const uint32_t end = begin+span < r_end ? begin+span : r_end;
+ #pragma unroll 1
+-    for (uint32_t r = r_beg + wave; r < r_end; r += 4u) {
++    for (uint32_t r = begin; r < end; r += 4u) {
+         const uint4 wp = buf_ld<uint4, 3>(swq, lane << 4, r * 1024u);
+         const uint2 wh = buf_ld<uint2, 3>(swh, lane << 3, r * 512u);
+         const uint32_t dm = buf_ld<uint32_t, 3>(swd, lane << 2, r * 256u);
+         Q4_SCHED_BARRIER();
+         float acc[TM];
+-#pragma unroll 1
++#pragma unroll (TM == 4u ? 4 : 1)
+         for (uint32_t t = 0u; t < TM; ++t) {
+             const uint32_t tc = t < m_cur ? t : 0u;
+             const uint4 x0 = s_xq[tc * 128u + (lane << 1)];
+@@ -876,16 +884,17 @@
+         }
+     }
+ 
+-    if (lane < m_cur) { s_v1[lane * 4u + wave] = best1; s_v2[lane * 4u + wave] = best2; s_i1[lane * 4u + wave] = idx1; }
++    if (lane < m_cur) { s_v1[lane * waves + wave] = best1; s_v2[lane * waves + wave] = best2; s_i1[lane * waves + wave] = idx1; }
+     __syncthreads();
+ 
+     if (tid < m_cur) {
+         const uint32_t m = m_base + tid;
+-        float b1 = s_v1[tid * 4u], b2 = s_v2[tid * 4u];
+-        uint32_t i1 = s_i1[tid * 4u];
+-        for (uint32_t w = 1u; w < 4u; ++w) {
+-            if (s_v1[tid * 4u + w] > b1) { b2 = fmaxf(b1, s_v2[tid * 4u + w]); b1 = s_v1[tid * 4u + w]; i1 = s_i1[tid * 4u + w]; }
+-            else { b2 = fmaxf(b2, s_v1[tid * 4u + w]); }
++        float b1 = s_v1[tid * waves], b2 = s_v2[tid * waves];
++        uint32_t i1 = s_i1[tid * waves];
++#pragma unroll 4
++        for (uint32_t w = 1u; w < waves; ++w) {
++            if (s_v1[tid * waves + w] > b1) { b2 = fmaxf(b1, s_v2[tid * waves + w]); b1 = s_v1[tid * waves + w]; i1 = s_i1[tid * waves + w]; }
++            else { b2 = fmaxf(b2, s_v1[tid * waves + w]); }
+         }
+         VJ_GLOBAL_PTR(float, a.part_val1)[uint64_t(m) * 64u + wg] = b1;
+         VJ_GLOBAL_PTR(uint32_t, a.part_idx1)[uint64_t(m) * 64u + wg] = i1;
+@@ -894,5 +903,5 @@
+ }
+ 
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_lm_head_q6k(const LmHeadQ6KKA a) { lm_head_q6k_impl<1u>(a); }
+-extern "C" __global__ __launch_bounds__(256) void vj_q4_lm_head_m4_q6k(const LmHeadQ6KKA a) { lm_head_q6k_impl<4u>(a); }
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_lm_head_m4_q6k(const LmHeadQ6KKA a) { lm_head_q6k_impl<4u>(a); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_lm_head_m8_q6k(const LmHeadQ6KKA a) { lm_head_q6k_impl<8u>(a); }
+diff -ruN att26src/tests/test_q4_emu.cpp head26src/tests/test_q4_emu.cpp
+--- att26src/tests/test_q4_emu.cpp	2026-12-22 15:04:47.153311852 +0100
++++ head26src/tests/test_q4_emu.cpp	2026-12-22 15:06:01.341624924 +0100
+@@ -8,6 +8,7 @@
+ #include "ops/kernels/q4/vj_q4_full_attn.hip"
+ #include "ops/kernels/q4/vj_q4_moe.hip"
+ #include "ops/kernels/q4/vj_q4_moe_grp.hip"
++#include "ops/kernels/q4/vj_q4_kquant.hip"
+ 
+ #include <algorithm>
+ #include <cassert>
+@@ -831,7 +832,46 @@
+     std::puts("test_emu_plan_masks: PASS");
+ }
+ 
++static void test_q6k_verify_head() {
++    // Odd chunk length, nonzero TP offset and ties across wave slices.
++    constexpr uint32_t V = 64*33-11, M = 4;
++    std::vector<uint8_t> lo(V*1024), hi(V*512);
++    uint32_t seed = 9513;
++    auto next = [&] { seed = seed*1664525u+1013904223u; return seed >> 24; };
++    for (auto& v : lo) v = next();
++    for (auto& v : hi) v = next();
++    std::vector<uint16_t> scales(V*128);
++    for (auto& v : scales) v = f32_to_f16_bits((int(next())-128)*.0001f);
++    auto x = synth_f32(M*kD, 9514, -1.f, 1.f);
++    std::fill_n(x.begin(), kD, 0.f);
++    std::vector<int8_t> q(M*kD);
++    std::vector<float> d(M*64);
++    std::vector<int32_t> sums(M*64);
++    quantize_act(x.data(), M*kD, q.data(), d.data(), sums.data());
++    std::vector<float> scores(M*V, 123.f), ref(M*V, -123.f), best(M*64), second(best), rb(best), rs(best);
++    std::vector<uint32_t> idx(M*64), ri(idx);
++    LmHeadQ6KKA a{addr(lo.data()), addr(hi.data()), addr(scales.data()), addr(q.data()), addr(d.data()), addr(sums.data()),
++                  addr(best.data()), addr(idx.data()), addr(second.data()), addr(scores.data()), M, V, 82784, 0};
++    for (uint32_t t = 0; t < M; ++t) {
++        auto one = a;
++        one.M = 1; one.xq = addr(q.data()+t*kD); one.xd = addr(d.data()+t*64); one.xs = addr(sums.data()+t*64);
++        one.part_val1 = addr(rb.data()+t*64); one.part_idx1 = addr(ri.data()+t*64);
++        one.part_val2 = addr(rs.data()+t*64); one.out_logits = addr(ref.data()+t*V);
++        emu::launch(64, 1, 1, 256, [&] { vj_q4_lm_head_q6k(one); });
++    }
++    for (uint32_t m : {2u, 3u, 4u}) {
++        a.M = m;
++        emu::launch(64, 1, 1, 1024, [&] { vj_q4_lm_head_m4_q6k(a); });
++        assert(!std::memcmp(scores.data(), ref.data(), m*V*sizeof(float)));
++        assert(!std::memcmp(best.data(), rb.data(), m*64*sizeof(float)));
++        assert(!std::memcmp(second.data(), rs.data(), m*64*sizeof(float)));
++        assert(!std::memcmp(idx.data(), ri.data(), m*64*sizeof(uint32_t)));
++        std::printf("test_q6k_verify_head M=%u: BIT-EXACT PASS\n", m);
++    }
++}
++
+ int main() {
++    test_q6k_verify_head();
+     test_emu_plan_masks();
+     test_emu_router_fused();
+     for (uint32_t m : {7u, 16u, 17u, 32u}) test_emu_mix_down_rows(m);
+diff -ruN att26src/tools/q4/q4_runtime.hpp head26src/tools/q4/q4_runtime.hpp
+--- att26src/tools/q4/q4_runtime.hpp	2026-12-22 15:03:44.127895227 +0100
++++ head26src/tools/q4/q4_runtime.hpp	2026-12-22 15:06:01.341624924 +0100
+@@ -963,7 +963,7 @@
+                                     R.part_v1, R.part_i1, R.part_v2, 0, M, R.w.shard.voc, R.w.shard.voc0, 0};
+                     if (one_row(M, kMultiHead)) R.q.dispatch(R.k.lm_head_q6k, lka, true, 64, 1, 1, 256);
+                     else if (M >= 5u) R.q.dispatch(R.k.lm_head_m8_q6k, lka, true, 64, (M + 7u) / 8u, 1, 256);
+-                    else R.q.dispatch(R.k.lm_head_m4_q6k, lka, true, 64, (M + 3u) / 4u, 1, 256);
++                    else R.q.dispatch(R.k.lm_head_m4_q6k, lka, true, 64, (M + 3u) / 4u, 1, 1024);
+                 } else {
+                     LmHeadKA lka{R.w.lm_head.wq, R.w.lm_head.wd, R.mix_xq, R.mix_xd, R.mix_xs,
+                                  R.part_v1, R.part_i1, R.part_v2, 0, M, R.w.shard.voc, R.w.shard.voc0, R.w.lm_head.fmt};
+@@ -1158,7 +1158,7 @@
+                                     R.part_v1, R.part_i1, R.part_v2, 0, M, R.w.shard.voc, R.w.shard.voc0, 0};
+                     if (M == 1u) R.q.dispatch(R.k.lm_head_q6k, lka, true, 64, 1, 1, 256);
+                     else if (M >= 5u) R.q.dispatch(R.k.lm_head_m8_q6k, lka, true, 64, (M + 7u) / 8u, 1, 256);
+-                    else R.q.dispatch(R.k.lm_head_m4_q6k, lka, true, 64, (M + 3u) / 4u, 1, 256);
++                    else R.q.dispatch(R.k.lm_head_m4_q6k, lka, true, 64, (M + 3u) / 4u, 1, 1024);
+                 } else {
+                     LmHeadKA lka{R.w.lm_head.wq, R.w.lm_head.wd, R.mix_xq, R.mix_xd, R.mix_xs,
+                                  R.part_v1, R.part_i1, R.part_v2, 0, M, R.w.shard.voc, R.w.shard.voc0, R.w.lm_head.fmt};

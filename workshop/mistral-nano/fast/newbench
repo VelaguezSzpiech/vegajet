@@ -1,0 +1,6 @@
+set -eu
+bash "$B/rehost" "$1" -DM5N_TAGS -DM5N_FAST_BENCH "${@:2}"
+cd "$B/$1"
+cp "$B/gates/work/changed/long20_vj_m5n_stamp.co" .
+sha256sum long20_vj_m5n_stamp.co >>SHA256SUMS
+sha256sum --quiet -c SHA256SUMS

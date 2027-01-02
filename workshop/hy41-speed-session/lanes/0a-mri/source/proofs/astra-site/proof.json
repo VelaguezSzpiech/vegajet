@@ -1,0 +1,10 @@
+{
+ "claim":"One-row mixing: start the four send groups before bulk reads, decouple the read of partial rows from other argument loads, and move independent work off the path after line arrival.",
+ "verdict":"REJECTED before handoff; original budget below, no speed claim. See PROOF.md.",
+ "mechanism":"parallelize", "baseline_us":6887.9,"forecast_us":6837.9,
+ "inputs":[{"value":6887.9,"label":"MEASURED","source":"tail2 NEW entry 4"},{"value":79,"label":"DERIVED","source":"42 site_ffn + 37 site_attn in the MIX form"},{"value":1.06,"label":"ESTIMATE","source":"sitebase.log first sender ~1.0; target 0.3 earlier plus 0.76 from 1.53 post-receive and 1.41 final scalar tail, hypothesis only; 0.6 x 79"}],
+ "iron_rule":[["what-if","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--workload","decode_short","--delta-ms","-0.05","--target-tok-s","100"]],
+ "refuted_if":"Under 40 us saved against n-ring-sp in a paired load or any byte differs; stop before handover below 40 estimated.",
+ "impact":{"rows":1,"parts":[{"op":"site_ffn","block":"site_ffn","layers":42,"delta_us":0.636},{"op":"site_attn","block":"site_attn","layers":37,"delta_us":0.636}],"step_us_saved":50.244},
+ "checks":{"correct":"hy41_site_mix_sim compares bits and transmitted lines","addresses":"site_time.py launch dump, host guard and lost-line tests before handoff"},"cpu_check":{"log":"astra/work/sitebits.log"},"simulator":{"version":"3d90b9a1ce3b","log":"astra/work/sitebase.log"}
+}

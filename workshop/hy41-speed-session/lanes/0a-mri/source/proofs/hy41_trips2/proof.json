@@ -1,0 +1,130 @@
+{
+ "claim": "@trips2: three large kernels of the one-row step with shorter chains, same launches, groups, arguments, cells and bits. (1) split_last: router rows and routed_down three on the way at a time, so the last cell leaves earlier; the choice works out its places before the cells come, counts 4 bounds instead of 16, ranks with all three waves and takes the chance of an expert from local memory instead of working it out again. (2) ffn_out: five of the 12 or 13 rows on the way instead of two, all arguments in one trip. (3) q_b+k_b+norm: groups that make the last quarter of q read no k_b, which nobody used.",
+ "baseline_us": 1745.0,
+ "forecast_us": 1637.0,
+ "inputs": [
+  {
+   "value": [
+    782,
+    463,
+    500
+   ],
+   "label": "MEASURED",
+   "source": "trace5, 12-25 22:20, coordinator: split_last | ffn_out | q_b+k_b+norm, us a step on the slowest card (floor 289, 318, 352)"
+  },
+  {
+   "value": [
+    16.47,
+    13.64
+   ],
+   "label": "ESTIMATE",
+   "source": "SIMULATED, not measured: one split_last with the cells of the peers arriving 1.0 us after the last one was sent, slowest of three cards, today | new with 47 registers (ffn/work/trips2-48.log; 1.0 us for the link is assumed). Sent 9.36 -> 7.31 us. x 41 = 116 us. The version with 60 registers: 13.59"
+  },
+  {
+   "value": [
+    11.77,
+    10.22
+   ],
+   "label": "ESTIMATE",
+   "source": "SIMULATED, not measured: ffn_out, today | five rows ahead with 46 registers. x 41 = 64 us. The version with 52 registers: 10.27"
+  },
+  {
+   "value": [
+    13.18,
+    12.89,
+    8.34,
+    8.24
+   ],
+   "label": "ESTIMATE",
+   "source": "SIMULATED, not measured: q_b+k_b+norm, 30 launches today | new, 12 launches today | new = 10 us"
+  },
+  {
+   "value": 0.6,
+   "label": "ESTIMATE",
+   "source": "order of the coordinator: 0.6 of the simulated gain (@trips brought 0.8, @query 0.4). 180 x 0.6 = 108; written as 113, then 105 for the version above the register limit, corrected before any card run"
+  },
+  {
+   "value": [
+    0.4,
+    0.8
+   ],
+   "label": "MEASURED",
+   "source": "raw races 5 to 7: part of the simulated gain that @query and @trips brought"
+  },
+  {
+   "value": [
+    17.92,
+    13.65,
+    13.12,
+    11.81,
+    15.26,
+    14.95
+   ],
+   "label": "ESTIMATE",
+   "source": "SIMULATED, not measured, card memory at 776 instead of 966 GB/s: split_last today | new, ffn_out today | new, q_b+k_b+norm (30 launches) today | new. The lower gain of each part counts: split_last 116, ffn_out 54, q_b+k_b+norm 10 = 180 us"
+  }
+ ],
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.108",
+   "--target-tok-s",
+   "100"
+  ]
+ ],
+ "impact": {
+  "rows": 1,
+  "parts": [
+   {
+    "op": "split_last",
+    "layers": 41,
+    "delta_us": 1.7
+   },
+   {
+    "op": "ffn_out",
+    "layers": 41,
+    "delta_us": 0.79
+   },
+   {
+    "op": "q_b_k_b_norm",
+    "layers": 42,
+    "delta_us": 0.14
+   }
+  ],
+  "step_us_saved": 108.0
+ },
+ "refuted_if": "One bit differs; or less than 60 us a step faster than the base in the same load on the cards. If split_last alone is not faster in a trace, the chain sent + link + choice was not the critical one",
+ "risk": "The kernel of split_last needs 60 vector registers instead of 40: 4 waves a SIMD instead of 6, 633 waves for 960 places, so all groups still run at once. The shared gate/up groups end about 0.8 us later (9.8 -> 10.6 us SIMULATED), still before the choice.",
+ "checks": {
+  "bits": "ffn/work/trips2-final.log: ffn_out 4 of 4, q_b+k_b+norm 8 of 8 contents, split_last 15 of 15 launches with the weights of the model, the choice alone 204 of 204 (equal keys, more than 64 keys left, no numbers, infinities, earlier failure, a cell lost, torn or with the tag before): every byte equal",
+  "addresses": "1,887,600 launches of the arm inside their allocations, twice: base of eng14 and 794ce78d with downsl, @gate1, @core2",
+  "waits": "split_wait with @last@trips2 PASS: 240 groups of split_last_t fit on a card, 211 run; one card lost: the others end with status 1. No wait added, limit of 0.2 s unchanged",
+  "barrier_check": "tools/hy41_barrier_check.py prints its FAIL for split_last_t and trips2, as for the live lin module: two branches on vcc, both from the number of the wave or the group. No barrier partly masked, none in a loop",
+  "rounding_check": "tools/hy41_fp_check.py prints its FAIL for split_last_t because of v_cvt_f32_u32 and v_cvt_u32_f32: counts of keys up to 576 kept as floats, exact. PASS for the two others",
+  "not_done": "engine only syntax-checked, not built, linked or replayed; nothing ran on a card",
+  "register_gate": "vj_hsaco_gate PASS for the three modules: 47 (split_last_t, stream, limit 48), 46 (q8_row1_nb8_t, stream, limit 48), 43 (lin_qk_t, tiled, limit 64, waiver 48 removed because it is stale), no spill. The modules of f49192b2 had 60 and 52 and FAILED it",
+  "bits_48_registers": "modules of 48 registers again, bytes equal: ffn_out, split_last (real, ties, failure), choice alone 153 of 153; wait model PASS with 47 registers (300 groups fit, 211 run). Lists not run again: groups, arguments and names are the same"
+ },
+ "cold_code": {
+  "label": "ESTIMATE",
+  "source": "SIMULATED, not measured, code in the L2 (fetch 100): split_last 17.87 -> 14.64, ffn_out 11.77 -> 10.27, q_b+k_b+norm 13.18 -> 12.93 us. split_last_t has 20.1 KB of code instead of 7.9, ffn_out 8.7 instead of 2.4 (gate limit 24.6)"
+ },
+ "cost": {
+  "label": "ESTIMATE",
+  "source": "SIMULATED, not measured: about 1 us a launch slower than today when more than 64 keys reach the bound or fewer than 16 are numbers (old way of ranking behind the new one)"
+ },
+ "simulator": {
+  "version": "3d90b9a1ce3b",
+  "log": "ffn/work/trips2-48.log"
+ },
+ "cpu_check": {
+  "log": "ffn/work/trips2-48.log"
+ }
+}

@@ -1,0 +1,32 @@
+--- a/tools/q4/vj_q4_engine.cpp
++++ b/tools/q4/vj_q4_engine.cpp
+@@ -452,6 +452,29 @@
+             pos += keep;
+         });
+     }
++    // Multi-chat checks include the GDN replay and per-sequence snapshots,
++    // unlike a plain batch of single tokens. Use distinct ids to avoid
++    // measuring artificial expert reuse from identical input streams.
++    if (eng.max_seqs >= 8) for (uint32_t rows : {12u,16u,24u,32u}) {
++        const uint32_t chats = rows > 16 && eng.max_seqs >= 16 ? 16u : 8u;
++        eng.drop_prepared();
++        std::vector<uint32_t> next(chats,0);
++        for (uint32_t s = 0; s < chats; ++s) eng.reset_seq(s);
++        const auto label = "check " + std::to_string(rows) + " rows, " + std::to_string(chats) + " chats";
++        run(label.c_str(), 8, [&] {
++            std::vector<BatchToken> b;
++            std::vector<Q4Instance::Rollback> back;
++            for (uint32_t s = 0; s < chats; ++s) {
++                const uint32_t count = rows/chats + (s < rows%chats);
++                for (uint32_t i = 0; i < count; ++i)
++                    b.push_back({s, next[s]+i, 1000+int32_t(s*257+next[s]+i)});
++                back.push_back({s,count,count,next[s]});
++                next[s] += count;
++            }
++            eng.step_batch(b,true,nullptr,true);
++            eng.rollback_seqs(back);
++        });
++    }
+ }
+ 
+ static int run_path_test(Q4Instance& eng, const std::string& file, uint32_t chunk, uint32_t n_tok) {

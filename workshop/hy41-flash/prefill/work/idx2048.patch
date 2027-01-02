@@ -1,0 +1,701 @@
+diff --git a/core/hy41_prefill.hpp b/core/hy41_prefill.hpp
+index 1e8ca332..8f6626b9 100644
+--- a/core/hy41_prefill.hpp
++++ b/core/hy41_prefill.hpp
+@@ -32,6 +32,10 @@ struct BeginPreKA { uint64_t emb, streams; uint32_t N, pad; };
+ struct PreExKA { uint64_t tx[3], rx[3], status, part, more, out; uint32_t card, tag, N, pad; };
+ struct PreEngramKA { uint64_t rows, norm, rn, kv, kv_b, gate, scale, gamma, streams; uint32_t N, pad; };
+ struct PreIndexStoreKA { uint64_t ik, k_norm, value, gate, ape, c_norm, pool_rope, raw, keys; uint32_t pos, N, real_n, pad; };
++struct PreIndexWRopeKA { uint64_t w, cur, iq, rope, iw; uint32_t N, pad; };
++struct PreIndexScoreKA { uint64_t iq, iw, keys, score; uint32_t pos, N, score_stride, pad; };
++struct PreIndexPickKA { uint64_t score, sel; uint32_t pos, N, score_stride, pad; };
++struct PreAttendSelKA { uint64_t qh, cache, sinks, sel, lat; uint32_t pos, nh, N, pad; };
+ struct PreHeadLastKA { uint64_t w, cur, logits; uint32_t rows, cols, tok, pad; };
+ struct PreArgmaxKA { uint64_t logits, best; uint32_t n, first; };
+ constexpr uint64_t pre_inbox_bytes(uint32_t max_N) { return uint64_t(kCards) * 2u * max_N * kCells * sizeof(Cell); }
+@@ -269,4 +273,5 @@ public:
+ static_assert(sizeof(QueryPreKA) == 64 && sizeof(TurnKA) == 32 && sizeof(ScoreKA) == 72 && sizeof(LatentKA) == 48 && sizeof(LatentV2KA) == 72 && sizeof(GateKA) == 24 && sizeof(SiteKA) == 120 && sizeof(SiteParKA) == 136);
+ static_assert(sizeof(GemmKA) == 80 && sizeof(GemmMultiKA) == 120 && sizeof(ExpertKA) == 80 && sizeof(MoeKA) == 264 && sizeof(ActKA) == 40 && sizeof(ActAllKA) == 96);
+ static_assert(sizeof(BeginPreKA) == 24 && sizeof(PreExKA) == 96 && sizeof(PreEngramKA) == 80 && sizeof(PreIndexStoreKA) == 88 && sizeof(PreHeadLastKA) == 40 && sizeof(PreArgmaxKA) == 24);
++static_assert(sizeof(PreIndexWRopeKA) == 48 && sizeof(PreIndexScoreKA) == 48 && sizeof(PreIndexPickKA) == 32 && sizeof(PreAttendSelKA) == 56);
+ }  // namespace vegajet::hy41::prefill
+diff --git a/core/hy41_prefill_bounds.hpp b/core/hy41_prefill_bounds.hpp
+index 61ab04c6..2a77760e 100644
+--- a/core/hy41_prefill_bounds.hpp
++++ b/core/hy41_prefill_bounds.hpp
+@@ -133,6 +133,43 @@ inline std::vector<Extent> prefill_extents(const Launch& x) {
+         wr(a.keys + uint64_t(key_row(first_pool)) * kIdxDim * 4u, uint64_t(key_row(last_pool) - key_row(first_pool) + 1u) * kIdxDim * 4u);
+         return e;
+     } }
++    { PreIndexWRopeKA a{}; if (is("vj_hy41_pre_index_w_rope", a)) {
++        refuse(!a.N || (a.N & 31u) || x.gx != kIdxHeads || x.gy != a.N || x.block != 256u);
++        rd(a.w, uint64_t(kIdxHeads) * kDim * 4u);
++        rd(a.cur, uint64_t(a.N) * kDim * 4u);
++        wr(a.iq, uint64_t(a.N) * kIdxHeads * kIdxDim * 4u);
++        rd(a.rope, uint64_t(a.N) * kRot * 4u);
++        wr(a.iw, uint64_t(a.N) * kIdxHeads * 4u);
++        return e;
++    } }
++    { PreIndexScoreKA a{}; if (is("vj_hy41_pre_index_score", a)) {
++        const uint32_t n_max = (a.pos + a.N - 1u) / kPool;
++        refuse(!a.N || (a.N & 31u) || (a.pos & 31u) || a.pos < kTopPositions || a.pos + a.N > kMirrored || n_max > a.score_stride);
++        refuse(x.gx != (n_max + 255u) / 256u || x.gy != a.N || x.block != 256u);
++        rd(a.iq, uint64_t(a.N) * kIdxHeads * kIdxDim * 4u);
++        rd(a.iw, uint64_t(a.N) * kIdxHeads * 4u);
++        rd(a.keys, uint64_t(n_max) * kIdxDim * 4u);
++        wr(a.score, uint64_t(a.N) * a.score_stride * 4u);
++        return e;
++    } }
++    { PreIndexPickKA a{}; if (is("vj_hy41_pre_index_pick", a)) {
++        const uint32_t n_max = (a.pos + a.N - 1u) / kPool;
++        refuse(!a.N || (a.N & 31u) || (a.pos & 31u) || a.pos < kTopPositions || a.pos + a.N > kMirrored || n_max > a.score_stride);
++        refuse(x.gx != 1u || x.gy != a.N || x.block != 1024u);
++        rd(a.score, uint64_t(a.N) * a.score_stride * 4u);
++        wr(a.sel, uint64_t(a.N) * kTopPools * 4u);
++        return e;
++    } }
++    { PreAttendSelKA a{}; if (is("vj_hy41_pre_attend_sel", a)) {
++        refuse(!a.N || (a.N & 31u) || (a.pos & 31u) || !a.nh || a.pos < kTopPositions || a.pos + a.N > kMirrored);
++        refuse(x.gx != a.nh || x.gy != a.N || x.block != 256u);
++        rd(a.qh, uint64_t(a.N) * a.nh * kKvRow * 4u);
++        rd(a.cache, uint64_t(a.pos + a.N) * kCacheRowBytes);
++        rd(a.sinks, uint64_t(a.nh) * 4u);
++        rd(a.sel, uint64_t(a.N) * kTopPools * 4u);
++        wr(a.lat, uint64_t(a.N) * a.nh * kKvRank * 4u);
++        return e;
++    } }
+     { QueryPreKA a{}; if (is("vj_hy41_pre_query", a)) {
+         const uint32_t N = x.gx * 32u;
+         refuse(!x.gx || x.gy != 1u || x.block != 1024u || (a.pos & 31u));
+diff --git a/core/hy41_prefill_model.hpp b/core/hy41_prefill_model.hpp
+index 22923fd3..bbea8602 100644
+--- a/core/hy41_prefill_model.hpp
++++ b/core/hy41_prefill_model.hpp
+@@ -15,6 +15,8 @@ struct ModelBuffers {
+     uint64_t en_rows[4], en_rn, en_kv;
+     uint64_t dg, dv, dz;                  // layer 0 dense FFN
+     uint64_t ik;                          // sparse index k [N][128]
++    uint64_t iq = 0, iw = 0, ix_score = 0, ix_sel = 0;   // sparse index scan (> 2048)
++    uint32_t ix_score_stride = 0;
+     uint64_t logits, best;
+     uint64_t inbox, status;               // prefill peer-mapped exchange inbox + 4 B status
+     uint64_t window[kLayers], sparse[kLayers], raw[kLayers], keys[kLayers];
+@@ -40,7 +42,7 @@ inline ModelBuffers alloc_model(const Alloc& get, uint32_t card, uint32_t N, uin
+     const uint64_t M = N;
+     const uint32_t nh_win = head_range(2u, card).count, nv_win = nh_win * kHeadDim;
+     const uint32_t nh_sp = head_range(0u, card).count, nv_sp = nh_sp * kHeadDim;
+-    const uint32_t sp_waves = score_waves(true, context > N ? context - N : 0u, N);
++    const uint32_t sp_waves = std::min<uint32_t>(kTopPositions / 64u, score_waves(true, context > N ? context - N : 0u, N));
+     const uint64_t max_hw = std::max(uint64_t(nh_win) * kWindowWaves, uint64_t(nh_sp) * sp_waves);
+ 
+     b.streams = f("pre_streams", M * kWide);
+@@ -60,6 +62,13 @@ inline ModelBuffers alloc_model(const Alloc& get, uint32_t card, uint32_t N, uin
+     b.dv = f("pre_dv", M * kDenseShare);
+     b.dz = f("pre_dz", M * kDenseShare);
+     b.ik = f("pre_ik", M * kIdxDim);
++    if (context > kTopPositions) {
++        b.ix_score_stride = context / kPool;
++        b.iq = f("pre_iq", M * kIdxHeads * kIdxDim);
++        b.iw = f("pre_iw", M * kIdxHeads);
++        b.ix_score = f("pre_ix_score", M * b.ix_score_stride);
++        b.ix_sel = f("pre_ix_sel", M * kTopPools);
++    }
+ 
+     const uint64_t vc = vocab_range(card).count;
+     b.logits = f("pre_logits", (all_logits ? M : 1ull) * vc);
+@@ -111,6 +120,7 @@ inline ModelBuffers alloc_model(const Alloc& get, uint32_t card, uint32_t N, uin
+     const uint64_t sc_attn_h = M * std::max<uint64_t>({
+         uint64_t(nv_win) * chunks_of(kQRank, choose_chunk(nv_win, kQRank, N)),
+         uint64_t(nv_sp)  * chunks_of(kQRank, choose_chunk(nv_sp, kQRank, N)),
++        uint64_t(kIdxHeads * kIdxDim) * chunks_of(kQRank, choose_chunk(kIdxHeads * kIdxDim, kQRank, N)),
+         uint64_t(nh_win) * kKvRank * chunks_of(kNope, choose_chunk(kKvRank, kNope, N, nh_win)),
+         uint64_t(nh_sp)  * kKvRank * chunks_of(kNope, choose_chunk(kKvRank, kNope, N, nh_sp)),
+         uint64_t(nv_win) * chunks_of(kKvRank, choose_chunk(kHeadDim, kKvRank, N, nh_win)),
+@@ -244,7 +254,8 @@ private:
+         const LayerWeights& L = w_.layer[l];
+         const bool sp = is_sparse(l);
+         const Range h = head_range(l, s_.card);
+-        const uint32_t nh = h.count, nv = nh * kHeadDim, G = s_.N / 32u, W = score_waves(sp, s_.pos, s_.N);
++        const bool scan = sp && s_.pos >= kTopPositions;
++        const uint32_t nh = h.count, nv = nh * kHeadDim, G = s_.N / 32u, W = scan ? 0u : score_waves(sp, s_.pos, s_.N);
+         const uint32_t skip = sp ? h.begin : 0u;
+         const uint64_t q_b = L.q_b + uint64_t(skip) * kHeadDim * q8_stride(kQRank);
+         const uint64_t k_b = L.k_b + uint64_t(skip) * kKvRank * q8_stride(kNope);
+@@ -265,9 +276,18 @@ private:
+         reset(); B.gemm_fmt(q_b, b_.attn.qr, b_.attn.q, nv, kQRank, s_.N, 0, sc, cnt, kQ8_0, true, 1, 0, 0, choose_chunk(nv, kQRank, s_.N), "q_b");
+         reset(); B.gemm_fmt(k_b, b_.attn.q, b_.attn.qh, kKvRank, kNope, s_.N, 0, sc, cnt, kQ8_0, true, nh, kHeadDim, kKvRow, choose_chunk(kKvRank, kNope, s_.N, nh), "k_b");
+         B.add("vj_hy41_pre_turn", nh, G, 64, TurnKA{b_.attn.q, rope, b_.attn.qh, nh, 0}, false, "turn");
+-        B.add("vj_hy41_pre_score_v2", nh * W, G, 64, ScoreKA{b_.attn.qh, cache, sinks, b_.attn.e, b_.attn.mz, b_.attn.f, b_.attn.count, s_.pos, nh, W, sp}, true, "attend");
+-        const uint32_t cw = values_chunk_w(nh, W, s_.N), ck = chunks_of(W, cw);
+-        B.add("vj_hy41_pre_values_v2", nh * 2u, G * ck, 256, LatentV2KA{cache, b_.attn.e, b_.attn.f, b_.attn.lat, b_.gemm_scratch, b_.gemm_count, s_.pos, nh, W, sp, cw, ck}, true, "latents");
++        if (scan) {
++            reset(); B.gemm_fmt(L.ix_q_b, b_.attn.qr, b_.iq, kIdxHeads * kIdxDim, kQRank, s_.N, kTokenMajor, sc, cnt, kQ8_0, true, 1, 0, 0, choose_chunk(kIdxHeads * kIdxDim, kQRank, s_.N), "index q");
++            B.add("vj_hy41_pre_index_w_rope", kIdxHeads, s_.N, 256, PreIndexWRopeKA{L.ix_proj, b_.cur, b_.iq, rope, b_.iw, s_.N, 0u}, true, "index w+rope");
++            const uint32_t n_max = (s_.pos + s_.N - 1u) / kPool;
++            B.add("vj_hy41_pre_index_score", (n_max + 255u) / 256u, s_.N, 256, PreIndexScoreKA{b_.iq, b_.iw, b_.keys[l], b_.ix_score, s_.pos, s_.N, b_.ix_score_stride, 0u}, true, "index score");
++            B.add("vj_hy41_pre_index_pick", 1u, s_.N, 1024, PreIndexPickKA{b_.ix_score, b_.ix_sel, s_.pos, s_.N, b_.ix_score_stride, 0u}, true, "index pick");
++            B.add("vj_hy41_pre_attend_sel", nh, s_.N, 256, PreAttendSelKA{b_.attn.qh, cache, sinks, b_.ix_sel, b_.attn.lat, s_.pos, nh, s_.N, 0u}, true, "attend sel");
++        } else {
++            B.add("vj_hy41_pre_score_v2", nh * W, G, 64, ScoreKA{b_.attn.qh, cache, sinks, b_.attn.e, b_.attn.mz, b_.attn.f, b_.attn.count, s_.pos, nh, W, sp}, true, "attend");
++            const uint32_t cw = values_chunk_w(nh, W, s_.N), ck = chunks_of(W, cw);
++            B.add("vj_hy41_pre_values_v2", nh * 2u, G * ck, 256, LatentV2KA{cache, b_.attn.e, b_.attn.f, b_.attn.lat, b_.gemm_scratch, b_.gemm_count, s_.pos, nh, W, sp, cw, ck}, true, "latents");
++        }
+         reset(); B.gemm_fmt(L.v_b, b_.attn.lat, b_.attn.v, kHeadDim, kKvRank, s_.N, 0, sc, cnt, kQ8_0, true, nh, 0, 0, choose_chunk(kHeadDim, kKvRank, s_.N, nh), "values");
+         B.add("vj_hy41_pre_gate", s_.N * nv / 1024u, 1, 256, GateKA{b_.attn.v, b_.attn.gate, b_.attn.o}, true, "attn gate");
+         reset(); B.gemm_fmt(L.out, b_.attn.o, b_.part, kDim, nv, s_.N, 0, sc, cnt, kQ8_0, true, 1, 0, 0, choose_chunk(kDim, nv, s_.N), "out");
+diff --git a/ops/kernels/vj_hy41_prefill_step.hip b/ops/kernels/vj_hy41_prefill_step.hip
+index da6ff9d0..3fb0c2eb 100644
+--- a/ops/kernels/vj_hy41_prefill_step.hip
++++ b/ops/kernels/vj_hy41_prefill_step.hip
+@@ -211,6 +211,36 @@ VJ_FI void vj_pre_idx_write_key(const VjHy41PreIndexStoreArgs& a, const float* p
+     vj_st<float>(a.keys + ((uint64_t)vj_pre_key_row(pool) * 128u + t) * 4u, out);
+ }
+ 
++// ---------------- 4b. sparse index selection above position 2048 (exact formulas of ops/kernels/vj_hy41_step.hip)
++struct VjHy41PreIndexWRopeArgs { uint64_t w, cur, iq, rope, iw; uint32_t N, pad; };
++struct VjHy41PreIndexScoreArgs { uint64_t iq, iw, keys, score; uint32_t pos, N, score_stride, pad; };
++struct VjHy41PreIndexPickArgs { uint64_t score, sel; uint32_t pos, N, score_stride, pad; };
++struct VjHy41PreAttendSelArgs { uint64_t qh, cache, sinks, sel, lat; uint32_t pos, nh, N, pad; };
++
++VJ_FI uint32_t vj_pre_order_bits(float f) {
++    const uint32_t u = vj_bits(f == 0.0f ? 0.0f : f);
++    return (u >> 31) ? ~u : (u | 0x80000000u);
++}
++VJ_FI float vj_pre_iw_part(const VjHy41PreIndexWRopeArgs& a, uint32_t j, uint32_t m, uint32_t t) {
++    const uint32_t g = m >> 5, tok = m & 31u;
++    const uint64_t wrow = a.w + (uint64_t)j * 3072u * 4u;
++    float s = 0.f;
++#pragma nounroll
++    for (uint32_t k = 0; k < 12u; ++k) {
++        const uint32_t c = k * 256u + t;
++        s += vj_ld<float>(wrow + c * 4u) * vj_ld<float>(a.cur + (((uint64_t)g * 3072u + c) * 32u + tok) * 4u);
++    }
++    return s;
++}
++VJ_FI void vj_pre_iq_rope_pair(const VjHy41PreIndexWRopeArgs& a, uint32_t j, uint32_t m, uint32_t i) {
++    const uint64_t at = a.iq + (((uint64_t)m * 16u + j) * 128u + 64u + 2u * i) * 4u;
++    const uint64_t cs = a.rope + ((uint64_t)m * 64u + 2u * i) * 4u;
++    const float x = vj_ld<float>(at), y = vj_ld<float>(at + 4u);
++    const float c0 = vj_ld<float>(cs), s0 = vj_ld<float>(cs + 4u);
++    vj_st<float>(at, x * c0 - y * s0);
++    vj_st<float>(at + 4u, y * c0 + x * s0);
++}
++
+ // ---------------- 5. head (last-token BF16 GEMV), argmax, and u32 copy/zero
+ struct VjHy41PreHeadLastArgs { uint64_t w, cur, logits; uint32_t rows, cols, tok, pad; };
+ struct VjHy41PreArgmaxArgs { uint64_t logits, best; uint32_t n, first; };
+@@ -323,4 +353,168 @@ extern "C" __global__ VJ_WG(256) void vj_hy41_pre_copy(VjHy41PreCopyArgs a) {
+     const uint64_t i = (uint64_t)blockIdx.x * 256u + threadIdx.x;
+     if (i < a.words) vj_st<uint32_t>(a.dst + i * 4u, a.src ? vj_ld<uint32_t>(a.src + i * 4u) : 0u);
+ }
++
++// grid (16, N), block 256: iw[m][j] = dot(ix_proj[j], cur[m]) and RoPE on iq[m][j][64..127]
++extern "C" __global__ VJ_WG(256) void vj_hy41_pre_index_w_rope(VjHy41PreIndexWRopeArgs a) {
++    __shared__ float part[4];
++    const uint32_t t = threadIdx.x, wave = t >> 6, lane = t & 63u, j = blockIdx.x, m = blockIdx.y;
++    const float s = vj_wsum_s(vj_pre_iw_part(a, j, m, t));
++    if (lane == 0u) part[wave] = s;
++    if (t < 32u) vj_pre_iq_rope_pair(a, j, m, t);
++    __syncthreads();
++    if (t == 0u) vj_st<float>(a.iw + ((uint64_t)m * 16u + j) * 4u, (part[0] + part[1]) + (part[2] + part[3]));
++}
++
++// grid ((n_max + 255) / 256, N), block 256: scores of pools b < (pos + m) / 4 for token m
++extern "C" __global__ VJ_WG(256) void vj_hy41_pre_index_score(VjHy41PreIndexScoreArgs a) {
++    __shared__ float qs[16][128];
++    __shared__ float ws[16];
++    const uint32_t t = threadIdx.x, wave = t >> 6, lane = t & 63u, m = blockIdx.y;
++    const uint32_t n = (a.pos + m) >> 2;
++    if (blockIdx.x * 256u >= n) return;
++    if (t < 16u) ws[t] = vj_ld<float>(a.iw + ((uint64_t)m * 16u + t) * 4u);
++    const uint64_t iq_m = a.iq + (uint64_t)m * 2048u * 4u;
++#pragma nounroll
++    for (uint32_t i = t; i < 2048u; i += 256u) qs[i >> 7][i & 127u] = vj_ld<float>(iq_m + i * 4u);
++    __syncthreads();
++    const uint64_t out_m = a.score + (uint64_t)m * a.score_stride * 4u;
++#pragma nounroll
++    for (uint32_t k = wave; k < 256u; k += 4u) {
++        const uint32_t b = blockIdx.x * 256u + k;
++        if (b >= n) return;
++        const uint64_t key = a.keys + (uint64_t)vj_pre_key_row(b) * 128u * 4u;
++        const float k0 = vj_ld<float>(key + lane * 4u), k1 = vj_ld<float>(key + (lane + 64u) * 4u);
++        float s = 0.f;
++#pragma nounroll
++        for (uint32_t j = 0; j < 16u; ++j)
++            s += ws[j] * fmaxf(vj_wsum_s(qs[j][lane] * k0 + qs[j][lane + 64u] * k1), 0.f);
++        if (lane == 0u) vj_st<float>(out_m + (uint64_t)b * 4u, s * 0.022097086912079608f);
++    }
++}
++
++// grid (1, N), block 1024: top 511 pools of 0..n-1 (ties to lower pool) + sel[511] = key_row(n), bit-equal to vj_hy41_index_pick
++extern "C" __global__ VJ_WG(1024) void vj_hy41_pre_index_pick(VjHy41PreIndexPickArgs a) {
++    __shared__ uint32_t cnt[16], word[32];
++    __shared__ uint8_t flag[1024];
++    const uint32_t t = threadIdx.x, lane = t & 63u, wave = t >> 6, m = blockIdx.y;
++    const uint32_t n = (a.pos + m) >> 2, want = 511u;
++    const uint64_t sc = a.score + (uint64_t)m * a.score_stride * 4u;
++    const uint64_t sel = a.sel + (uint64_t)m * 512u * 4u;
++    const auto count = [&](uint32_t least) {
++        uint32_t c = 0;
++#pragma nounroll
++        for (uint32_t i = t; i < n; i += 1024u) c += vj_pre_order_bits(vj_ld<float>(sc + (uint64_t)i * 4u)) >= least;
++#pragma unroll
++        for (uint32_t s = 1; s < 64u; s <<= 1) c += __shfl_xor(c, int(s), 64);
++        if (lane == 0u) cnt[wave] = c;
++        __syncthreads();
++        c = 0;
++#pragma nounroll
++        for (uint32_t w = 0; w < 16u; ++w) c += cnt[w];
++        __syncthreads();
++        return c;
++    };
++    uint32_t cut = 0;
++#pragma nounroll
++    for (uint32_t bit = 0x80000000u; bit; bit >>= 1) if (count(cut | bit) >= want) cut |= bit;
++    const uint32_t more = cut == 0xFFFFFFFFu ? 0u : count(cut + 1u);
++    uint32_t out = 0, ties = want - more;
++#pragma nounroll
++    for (uint32_t base = 0; base < n; base += 1024u) {
++        const uint32_t i = base + t, o = i < n ? vj_pre_order_bits(vj_ld<float>(sc + (uint64_t)i * 4u)) : 0u;
++        flag[t] = i < n && o == cut;
++        __syncthreads();
++        if (t < 32u) {
++            uint32_t w = 0;
++#pragma nounroll
++            for (uint32_t k = 0; k < 32u; ++k) w |= uint32_t(flag[t * 32u + k]) << k;
++            word[t] = w;
++        }
++        __syncthreads();
++        uint32_t before = 0, all = 0;
++#pragma nounroll
++        for (uint32_t k = 0; k < 32u; ++k) {
++            const uint32_t c = __builtin_popcount(word[k]);
++            all += c;
++            before += k < (t >> 5) ? c : k == (t >> 5) ? __builtin_popcount(word[k] & ((1u << (t & 31u)) - 1u)) : 0u;
++        }
++        __syncthreads();
++        const bool in = i < n && (o > cut || (o == cut && before < ties));
++        ties = ties > all ? ties - all : 0u;
++        flag[t] = in;
++        __syncthreads();
++        if (t < 32u) {
++            uint32_t w = 0;
++#pragma nounroll
++            for (uint32_t k = 0; k < 32u; ++k) w |= uint32_t(flag[t * 32u + k]) << k;
++            word[t] = w;
++        }
++        __syncthreads();
++        before = 0; all = 0;
++#pragma nounroll
++        for (uint32_t k = 0; k < 32u; ++k) {
++            const uint32_t c = __builtin_popcount(word[k]);
++            all += c;
++            before += k < (t >> 5) ? c : k == (t >> 5) ? __builtin_popcount(word[k] & ((1u << (t & 31u)) - 1u)) : 0u;
++        }
++        if (in && out + before < want) vj_st<uint32_t>(sel + (uint64_t)(out + before) * 4u, vj_pre_key_row(i));
++        out += all;
++        __syncthreads();
++    }
++    if (t == 0u) vj_st<uint32_t>(sel + (uint64_t)want * 4u, vj_pre_key_row(n));
++}
++
++// grid (nh, N), block 256: sparse attention over sel[m][0..511], exact formula of vj_hy41_attend
++extern "C" __global__ VJ_WG(256) void vj_hy41_pre_attend_sel(VjHy41PreAttendSelArgs a) {
++    __shared__ float sc[2048], qs[576], wm[4];
++    __shared__ uint32_t sl[512];
++    const uint32_t t = threadIdx.x, lane = t & 63u, wave = t >> 6, h = blockIdx.x, m = blockIdx.y;
++    const uint32_t g = m >> 5, tok = m & 31u, pos = a.pos + m;
++    const uint32_t n = 511u * 4u + (pos & 3u) + 1u;
++    const uint64_t qh_base = a.qh + (((uint64_t)g * a.nh + h) * 576u * 32u + tok) * 4u;
++#pragma nounroll
++    for (uint32_t d = t; d < 576u; d += 256u) qs[d] = vj_ld<float>(qh_base + (uint64_t)d * 128u);
++    const uint64_t sel_m = a.sel + (uint64_t)m * 512u * 4u;
++    sl[t] = vj_ld<uint32_t>(sel_m + t * 4u);
++    sl[t + 256u] = vj_ld<uint32_t>(sel_m + (t + 256u) * 4u);
++    __syncthreads();
++    const float sink = vj_ld<float>(a.sinks + h * 4u);
++    float best = sink;
++#pragma nounroll
++    for (uint32_t i = wave; i < n; i += 4u) {
++        const uint64_t base = ((uint64_t)sl[i >> 2] * 576u * 4u + (i & 3u)) * 2u;
++        float s = 0.f;
++#pragma nounroll
++        for (uint32_t k = 0; k < 9u; ++k) {
++            const uint32_t d = k * 64u + lane;
++            s = fmaf(qs[d], vj_h2f(vj_ld<uint16_t>(a.cache + base + (uint64_t)d * 8u)), s);
++        }
++        s = vj_wsum_s(s) * (1.f / 16.f);
++        if (lane == 0u) sc[i] = s;
++        best = fmaxf(best, s);
++    }
++    if (lane == 0u) wm[wave] = best;
++    __syncthreads();
++    const float top = fmaxf(fmaxf(wm[0], wm[1]), fmaxf(wm[2], wm[3]));
++    __syncthreads();
++    float z = 0.f;
++#pragma nounroll
++    for (uint32_t i = t; i < n; i += 256u) { const float e = expf(sc[i] - top); sc[i] = e; z += e; }
++    z = vj_wsum_s(z);
++    __syncthreads();
++    if (lane == 0u) wm[wave] = z;
++    __syncthreads();
++    const float inv = 1.f / (wm[0] + wm[1] + wm[2] + wm[3] + expf(sink - top));
++    float v0 = 0.f, v1 = 0.f;
++#pragma nounroll
++    for (uint32_t i = 0; i < n; ++i) {
++        const uint64_t base = ((uint64_t)sl[i >> 2] * 576u * 4u + (i & 3u)) * 2u;
++        const float p = sc[i];
++        v0 = fmaf(p, vj_h2f(vj_ld<uint16_t>(a.cache + base + (uint64_t)t * 8u)), v0);
++        v1 = fmaf(p, vj_h2f(vj_ld<uint16_t>(a.cache + base + (uint64_t)(t + 256u) * 8u)), v1);
++    }
++    const uint64_t lat_base = a.lat + (((uint64_t)g * a.nh + h) * 512u * 32u + tok) * 4u;
++    vj_st<float>(lat_base + (uint64_t)t * 128u, v0 * inv);
++    vj_st<float>(lat_base + (uint64_t)(t + 256u) * 128u, v1 * inv);
++}
+ #endif
+diff --git a/tests/test_hy41_prefill_flow.cpp b/tests/test_hy41_prefill_flow.cpp
+index 9994512e..2eb7b51d 100644
+--- a/tests/test_hy41_prefill_flow.cpp
++++ b/tests/test_hy41_prefill_flow.cpp
+@@ -53,6 +53,10 @@ static_assert(sizeof(pf::BeginPreKA) == sizeof(VjHy41PreBeginArgs));
+ static_assert(sizeof(pf::PreExKA) == sizeof(VjHy41PreExArgs));
+ static_assert(sizeof(pf::PreEngramKA) == sizeof(VjHy41PreEngramArgs));
+ static_assert(sizeof(pf::PreIndexStoreKA) == sizeof(VjHy41PreIndexStoreArgs));
++static_assert(sizeof(pf::PreIndexWRopeKA) == sizeof(VjHy41PreIndexWRopeArgs));
++static_assert(sizeof(pf::PreIndexScoreKA) == sizeof(VjHy41PreIndexScoreArgs));
++static_assert(sizeof(pf::PreIndexPickKA) == sizeof(VjHy41PreIndexPickArgs));
++static_assert(sizeof(pf::PreAttendSelKA) == sizeof(VjHy41PreAttendSelArgs));
+ static_assert(sizeof(pf::PreHeadLastKA) == sizeof(VjHy41PreHeadLastArgs));
+ static_assert(sizeof(pf::PreArgmaxKA) == sizeof(VjHy41PreArgmaxArgs));
+ 
+@@ -382,6 +386,107 @@ static void init_kernels() {
+             run_threads(x, 0, 128, [&](uint32_t) { vj_pre_idx_write_key(a, pk_s); });
+         }
+     };
++    g_kmap["vj_hy41_pre_index_w_rope"] = [](const pf::Launch& l) {
++        auto a = unpack<VjHy41PreIndexWRopeArgs>(l);
++        for (uint32_t m = 0; m < l.gy; ++m)
++            for (uint32_t j = 0; j < l.gx; ++j) {
++                float part[4] = {};
++                for (uint32_t w = 0; w < 4u; ++w) {
++                    float buf[64];
++                    for (uint32_t lane = 0; lane < 64u; ++lane) buf[lane] = vj_pre_iw_part(a, j, m, w * 64u + lane);
++                    for (int step = 1; step < 64; step *= 2) for (int i = 0; i < 64; i += 2 * step) buf[i] += buf[i + step];
++                    part[w] = buf[0];
++                }
++                ((float*)a.iw)[uint64_t(m) * 16u + j] = (part[0] + part[1]) + (part[2] + part[3]);
++                for (uint32_t i = 0; i < 32u; ++i) vj_pre_iq_rope_pair(a, j, m, i);
++            }
++    };
++    g_kmap["vj_hy41_pre_index_score"] = [](const pf::Launch& l) {
++        auto a = unpack<VjHy41PreIndexScoreArgs>(l);
++        for (uint32_t m = 0; m < a.N; ++m) {
++            const uint32_t n = (a.pos + m) >> 2;
++            const float* iq = (const float*)a.iq + uint64_t(m) * 2048u;
++            const float* iw = (const float*)a.iw + uint64_t(m) * 16u;
++            float* out = (float*)a.score + uint64_t(m) * a.score_stride;
++            for (uint32_t b = 0; b < n; ++b) {
++                const float* key = (const float*)a.keys + uint64_t(vj_pre_key_row(b)) * 128u;
++                float s = 0.f;
++                for (uint32_t j = 0; j < 16u; ++j) {
++                    float buf[64];
++                    for (uint32_t lane = 0; lane < 64u; ++lane) buf[lane] = iq[j * 128u + lane] * key[lane] + iq[j * 128u + lane + 64u] * key[lane + 64u];
++                    for (int step = 1; step < 64; step *= 2) for (int i = 0; i < 64; i += 2 * step) buf[i] += buf[i + step];
++                    s += iw[j] * std::max(buf[0], 0.f);
++                }
++                out[b] = s * 0.022097086912079608f;
++            }
++        }
++    };
++    g_kmap["vj_hy41_pre_index_pick"] = [](const pf::Launch& l) {
++        auto a = unpack<VjHy41PreIndexPickArgs>(l);
++        for (uint32_t m = 0; m < a.N; ++m) {
++            const uint32_t n = (a.pos + m) >> 2, want = 511u;
++            const float* sc = (const float*)a.score + uint64_t(m) * a.score_stride;
++            uint32_t* sel = (uint32_t*)a.sel + uint64_t(m) * 512u;
++            const auto cnt_ge = [&](uint32_t least) {
++                uint32_t c = 0;
++                for (uint32_t i = 0; i < n; ++i) c += vj_pre_order_bits(sc[i]) >= least;
++                return c;
++            };
++            uint32_t cut = 0;
++            for (uint32_t bit = 0x80000000u; bit; bit >>= 1) if (cnt_ge(cut | bit) >= want) cut |= bit;
++            const uint32_t more = cut == 0xFFFFFFFFu ? 0u : cnt_ge(cut + 1u);
++            uint32_t out = 0, ties = want - more;
++            for (uint32_t i = 0; i < n; ++i) {
++                const uint32_t o = vj_pre_order_bits(sc[i]);
++                if (o > cut || (o == cut && ties > 0u)) {
++                    if (o == cut) --ties;
++                    if (out < want) sel[out++] = vj_pre_key_row(i);
++                }
++            }
++            sel[want] = vj_pre_key_row(n);
++        }
++    };
++    g_kmap["vj_hy41_pre_attend_sel"] = [](const pf::Launch& l) {
++        auto a = unpack<VjHy41PreAttendSelArgs>(l);
++        const uint16_t* cache = (const uint16_t*)a.cache;
++        for (uint32_t m = 0; m < a.N; ++m) {
++            const uint32_t g = m >> 5, tok = m & 31u, pos = a.pos + m;
++            const uint32_t n = 511u * 4u + (pos & 3u) + 1u;
++            const uint32_t* sl = (const uint32_t*)a.sel + uint64_t(m) * 512u;
++            for (uint32_t h = 0; h < a.nh; ++h) {
++                float qs[576];
++                const float* qh_base = (const float*)a.qh + ((uint64_t)g * a.nh + h) * 576u * 32u + tok;
++                for (uint32_t d = 0; d < 576u; ++d) qs[d] = qh_base[uint64_t(d) * 32u];
++                const float sink = ((const float*)a.sinks)[h];
++                float top = sink;
++                std::vector<float> sc(n);
++                for (uint32_t i = 0; i < n; ++i) {
++                    const uint64_t base = uint64_t(sl[i >> 2]) * 576u * 4u + (i & 3u);
++                    float buf[64] = {};
++                    for (uint32_t k = 0; k < 9u; ++k)
++                        for (uint32_t lane = 0; lane < 64u; ++lane) {
++                            const uint32_t d = k * 64u + lane;
++                            buf[lane] = std::fma(qs[d], vj_h2f(cache[base + uint64_t(d) * 4u]), buf[lane]);
++                        }
++                    for (int step = 1; step < 64; step *= 2) for (int j = 0; j < 64; j += 2 * step) buf[j] += buf[j + step];
++                    sc[i] = buf[0] * (1.f / 16.f);
++                    top = std::max(top, sc[i]);
++                }
++                float z = 0.f;
++                for (uint32_t i = 0; i < n; ++i) { sc[i] = std::exp(sc[i] - top); z += sc[i]; }
++                const float inv = 1.f / (z + std::exp(sink - top));
++                float* lat_base = (float*)a.lat + ((uint64_t)g * a.nh + h) * 512u * 32u + tok;
++                for (uint32_t d = 0; d < 512u; ++d) {
++                    float v = 0.f;
++                    for (uint32_t i = 0; i < n; ++i) {
++                        const uint64_t base = uint64_t(sl[i >> 2]) * 576u * 4u + (i & 3u);
++                        v = std::fma(sc[i], vj_h2f(cache[base + uint64_t(d) * 4u]), v);
++                    }
++                    lat_base[uint64_t(d) * 32u] = v * inv;
++                }
++            }
++        }
++    };
+     g_kmap["vj_hy41_pre_head_last"] = [](const pf::Launch& l) {
+         auto a = unpack<VjHy41PreHeadLastArgs>(l);
+         const uint32_t g = a.tok >> 5, tok = a.tok & 31u;
+@@ -434,8 +539,9 @@ int main(int argc, char** argv) {
+     const bool all_logits = argc > 7 ? std::atoi(argv[7]) != 0 : false;
+     const uint32_t dec_tokens = argc > 8 ? std::min<uint32_t>(N, std::atoi(argv[8])) : N;
+     const bool sync_cache = argc > 9 ? std::atoi(argv[9]) != 0 : false;
+-    const uint32_t context = std::max(256u, chunks * N + 32u);
+-    if (N % 32u || chunks * N + 1u > 2048u) { std::printf("bad N/chunks\n"); return 2; }
++    const uint32_t start_pos = argc > 10 ? std::atoi(argv[10]) : 0u;
++    const uint32_t context = std::max(256u, start_pos + chunks * N + 32u);
++    if (N % 32u || start_pos % 32u || context > kMirrored) { std::printf("bad N/chunks/start_pos\n"); return 2; }
+     const auto t_start = std::chrono::steady_clock::now();
+     const auto sec = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count(); };
+ 
+@@ -532,7 +638,10 @@ int main(int argc, char** argv) {
+     // ---- 1. Static PrefillBounds checks (positive across positions & modes, plus negative fault-injection tests)
+     for (bool al : {false, true}) {
+         if (al && !all_logits) continue;
+-        for (uint32_t pos : {0u, N, context - N}) {
++        std::vector<uint32_t> check_pos = {0u, N};
++        if (start_pos) check_pos.push_back(start_pos);
++        check_pos.push_back(context - N);
++        for (uint32_t pos : check_pos) {
+             for (uint32_t c = 0; c < kCards; ++c) {
+                 pf::ModelBuilder mb({c, kCards, pos, N, N, layers, 3.998f, 65531u, al}, w[c], pb[c], pre_peers);
+                 if (!bounds[c].check(mb.list())) { std::printf("FAIL bounds pos %u card %u all_logits %d: %s\n", pos, c, al, bounds[c].error.c_str()); return 1; }
+@@ -568,6 +677,32 @@ int main(int argc, char** argv) {
+     std::printf("PASS bounds (%.2fs): %u layers, 3 cards, all_logits=%d, positive + 5 negative fault tests\n", sec(), layers, all_logits);
+     std::fflush(stdout);
+ 
++    // If start_pos > 0, pre-populate prior KV caches & sparse index keys identically in prefill and decode!
++    if (start_pos > 0u) {
++        for (uint32_t l = 0; l < layers; ++l) {
++            seed_rng(55555u + l);
++            if (!is_sparse(l)) {
++                std::vector<uint16_t> wbuf(kWindowRing * kKvRow);
++                for (auto& v : wbuf) v = f2h_u16(rnd(0.2f));
++                for (uint32_t c = 0; c < kCards; ++c) {
++                    std::memcpy(reinterpret_cast<void*>(pb[c].window[l]), wbuf.data(), wbuf.size() * 2u);
++                    std::memcpy(reinterpret_cast<void*>(sb[c].window[l]), wbuf.data(), wbuf.size() * 2u);
++                }
++            } else {
++                std::vector<uint16_t> sbuf(uint64_t(start_pos) * kKvRow);
++                for (auto& v : sbuf) v = f2h_u16(rnd(0.2f));
++                std::vector<float> kbuf(uint64_t(start_pos / kPool) * kIdxDim);
++                for (auto& v : kbuf) v = rnd(0.2f);
++                for (uint32_t c = 0; c < kCards; ++c) {
++                    std::memcpy(reinterpret_cast<void*>(pb[c].sparse[l]), sbuf.data(), sbuf.size() * 2u);
++                    std::memcpy(reinterpret_cast<void*>(sb[c].sparse[l]), sbuf.data(), sbuf.size() * 2u);
++                    std::memcpy(reinterpret_cast<void*>(pb[c].keys[l]), kbuf.data(), kbuf.size() * 4u);
++                    std::memcpy(reinterpret_cast<void*>(sb[c].keys[l]), kbuf.data(), kbuf.size() * 4u);
++                }
++            }
++        }
++    }
++
+     // ---- 2. Run prefill vs decode across `chunks` chunks of N tokens each
+     uint32_t pre_tag = 65531u, dec_tag = 65531u;
+     double worst_cur = 0.0, worst_logits = 0.0, worst_keys = 0.0;
+@@ -575,7 +710,7 @@ int main(int argc, char** argv) {
+     std::vector<float> save_first_cur;
+ 
+     for (uint32_t ch = 0; ch < chunks; ++ch) {
+-        const uint32_t pos = ch * N;
++        const uint32_t pos = start_pos + ch * N;
+         std::vector<float> emb(uint64_t(N) * kDim);
+         std::vector<float> engram(4u * uint64_t(N) * 1536u);
+         for (uint32_t m = 0; m < N; ++m) {
+@@ -869,7 +1004,7 @@ int main(int argc, char** argv) {
+     double dec_after_cur = 0.0, dec_after_logits = 0.0;
+     bool dec_after_checked = false;
+     {
+-        const uint32_t next_pos = chunks * N;
++        const uint32_t next_pos = start_pos + chunks * N;
+         std::vector<float> emb_n(kDim), en_n(4u * 1536u);
+         seed_rng(7777u + next_pos);
+         for (uint32_t i = 0; i < kDim; ++i) emb_n[i] = rnd(0.25f);
+diff --git a/tools/hy41_prefill_engine.cpp b/tools/hy41_prefill_engine.cpp
+index 920811dd..3eaa4f24 100644
+--- a/tools/hy41_prefill_engine.cpp
++++ b/tools/hy41_prefill_engine.cpp
+@@ -171,8 +171,8 @@ int main(int argc, char** argv) {
+     if (model.empty() || mod.empty()) die("--model PART1 and --mod DIR are required");
+     if (batch == 0 || batch % 32u) die("--batch must be a positive multiple of 32");
+     if (batch >= 64u && !allow_large) die("--batch >= 64 requires --allow-large-batch and single-card coordinator clearance");
+-    if (layers < 1 || layers > kLayers || context % 32u || context > kTopPositions)
+-        die("layers 1..42; context a multiple of 32, <= 2048 (unindexed sparse limit)");
++    if (layers < 1 || layers > kLayers || context % 32u || context > kMirrored)
++        die("layers 1..42; context a multiple of 32, <= 144000 (mirrored sparse limit)");
+     if (table.empty() == !no_table) die("give --table PART2, or --no-table for zero Engram rows");
+     if (cases.empty()) die("no --case");
+     if (repeat < 1) die("--repeat >= 1");
+@@ -455,6 +455,10 @@ int main(int argc, char** argv) {
+             pf::ModelBuilder probe_mb({c, kCards, 0u, batch, batch, layers, loader.meta.router_scale, 1u, all_logits, batch}, probe_w, b[c], peers);
+             std::set<std::string> seen;
+             for (const pf::Launch& x : probe_mb.list()) if (seen.insert(x.kernel).second) (void)kernel(c, x.kernel.c_str());
++            if (context > kTopPositions) {
++                pf::ModelBuilder probe_long({c, kCards, kTopPositions, batch, batch, layers, loader.meta.router_scale, 1u, all_logits, batch}, probe_w, b[c], peers);
++                for (const pf::Launch& x : probe_long.list()) if (seen.insert(x.kernel).second) (void)kernel(c, x.kernel.c_str());
++            }
+             if (decode_after) {
+                 (void)kernel(c, "vj_hy41_copy");
+                 const auto dlist = StepBuilder({c, kCards, batch, layers, loader.meta.router_scale, 1u}, probe_w, db[c], dec_peers).list;
+diff --git a/tools/hy41_prefill_sim_addr.cpp b/tools/hy41_prefill_sim_addr.cpp
+index 3a02efb1..fc5357a4 100644
+--- a/tools/hy41_prefill_sim_addr.cpp
++++ b/tools/hy41_prefill_sim_addr.cpp
+@@ -76,7 +76,7 @@ static void fail_if(bool bad, const char* msg) {
+ int main(int argc, char** argv) {
+     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+     if (argc < 2) {
+-        std::fprintf(stderr, "usage: hy41_prefill_sim_addr MOD_DIR [--neg-oob] [--only step|gemm|site|expert|decode]\n");
++        std::fprintf(stderr, "usage: hy41_prefill_sim_addr MOD_DIR [--neg-oob] [--only step|gemm|site|expert|decode|index]\n");
+         return 2;
+     }
+     const std::string mod_dir = argv[1];
+@@ -582,6 +582,108 @@ int main(int argc, char** argv) {
+         check_canaries("decode");
+     }
+ 
++    // ==================== 6. BATCHED SPARSE INDEX SELECTION (> 2048) vs DECODE REFERENCE ====================
++    if (want("index")) {
++        const uint32_t N = 32u, pos = 2048u, nh = 2u, score_stride = (pos + N) / kPool; // 520 pools
++        const uint32_t n_max = (pos + N - 1u) / kPool; // 519 pools
++        // 6a. vj_hy41_pre_index_w_rope (iw + iq RoPE) vs CPU double + decode vj_hy41_index_query
++        std::vector<float> w_proj(kIdxHeads * kDim), cur_g(N * kDim), iq_h(N * kIdxHeads * kIdxDim), rope_s(N * kRot), rope_w(N * kRot), prope((N / kPool) * kRot);
++        for (auto& v : w_proj) v = 0.05f * nd(rng);
++        for (auto& v : cur_g) v = nd(rng);
++        for (auto& v : iq_h) v = nd(rng);
++        pf::fill_pre_rope(pos, N, rope_s.data(), rope_w.data(), prope.data());
++        std::vector<float> iq_m17_ref(iq_h.begin() + 17u * 2048u, iq_h.begin() + 18u * 2048u);
++        const uint64_t dw = gup("ix_w", w_proj), dcur = gup("ix_cur", cur_g), diq = gup("ix_iq", iq_h);
++        const uint64_t drope = gup("ix_rope", rope_s), diw = galloc("ix_iw", N * kIdxHeads * 4u);
++        go(m_step.fn("vj_hy41_pre_index_w_rope"), pf::PreIndexWRopeKA{dw, dcur, diq, drope, diw, N, 0u}, kIdxHeads, N, 1, 256);
++        HIP(hipDeviceSynchronize());
++        auto got_iw = down<float>(diw, N * kIdxHeads);
++        auto got_iq = down<float>(diq, N * 2048u);
++        // Check token 17 iw against double and iq against decode vj_hy41_index_query
++        std::vector<double> ref_iw(kIdxHeads), got_iw17(kIdxHeads);
++        for (uint32_t j = 0; j < kIdxHeads; ++j) {
++            double s = 0;
++            for (uint32_t c = 0; c < kDim; ++c) s += double(w_proj[j * kDim + c]) * cur_g[c * 32u + 17u];
++            ref_iw[j] = s; got_iw17[j] = got_iw[17u * kIdxHeads + j];
++        }
++        const double err_iw = relL2(ref_iw, got_iw17);
++        fail_if(!(err_iw < 1e-6), "pre_index_w_rope iw relL2 > 1e-6");
++        const uint64_t diq_dec = gup("dec_iq17", iq_m17_ref);
++        go(m_dec.fn("vj_hy41_index_query"), IndexQueryKA{diq_dec, drope + 17u * kRot * 4u}, 1, 1, 1, 512);
++        HIP(hipDeviceSynchronize());
++        auto dec_iq17 = down<float>(diq_dec, 2048u);
++        std::vector<double> d_giq(2048u), d_diq(2048u);
++        for (uint32_t i = 0; i < 2048u; ++i) { d_giq[i] = got_iq[17u * 2048u + i]; d_diq[i] = dec_iq17[i]; }
++        const double err_iq = relL2(d_diq, d_giq);
++        fail_if(!(err_iq < 1e-6), "pre_index_w_rope iq RoPE relL2 > 1e-6 vs decode");
++        ++kernels_tested;
++        std::printf("PASS sim_addr vj_hy41_pre_index_w_rope (iw relL2 %.2e, iq RoPE relL2 %.2e vs decode)\n", err_iw, err_iq);
++
++        // 6b. vj_hy41_pre_index_score vs decode vj_hy41_index_score on token 17 (pos=2065, n=516 pools)
++        std::vector<float> keys_h(score_stride * kIdxDim);
++        for (auto& v : keys_h) v = 0.25f * nd(rng);
++        const uint64_t dkeys = gup("ix_keys", keys_h);
++        const uint64_t dscore = galloc("ix_score", uint64_t(N) * score_stride * 4u);
++        go(m_step.fn("vj_hy41_pre_index_score"), pf::PreIndexScoreKA{diq, diw, dkeys, dscore, pos, N, score_stride, 0u}, (n_max + 255u) / 256u, N, 1, 256);
++        const uint32_t n17 = (pos + 17u) / kPool; // 516
++        const uint64_t dsc_dec = galloc("dec_sc17", n17 * 4u);
++        go(m_dec.fn("vj_hy41_index_score"), IndexScoreKA{diq + 17u * 2048u * 4u, diw + 17u * kIdxHeads * 4u, dkeys, dsc_dec, n17, 0u}, (n17 + 255u) / 256u, 1, 1, 256);
++        HIP(hipDeviceSynchronize());
++        auto got_sc17 = down<float>(dscore + 17u * score_stride * 4u, n17);
++        auto dec_sc17 = down<float>(dsc_dec, n17);
++        std::vector<double> d_got_sc(n17), d_dec_sc(n17);
++        for (uint32_t b = 0; b < n17; ++b) { d_got_sc[b] = got_sc17[b]; d_dec_sc[b] = dec_sc17[b]; }
++        const double err_sc = relL2(d_dec_sc, d_got_sc);
++        fail_if(!(err_sc < 1e-6), "pre_index_score relL2 > 1e-6 vs decode");
++        ++kernels_tested;
++        std::printf("PASS sim_addr vj_hy41_pre_index_score (n=512..519, token 17 relL2 %.2e vs decode)\n", err_sc);
++
++        // 6c. vj_hy41_pre_index_pick vs decode vj_hy41_index_pick (inject deliberate exact ties at pools 10..25!)
++        std::vector<float> tie_sc(n17);
++        for (uint32_t b = 0; b < n17; ++b) tie_sc[b] = (b >= 10u && b <= 25u) ? 0.5f : got_sc17[b];
++        HIP(hipMemcpy((void*)(dscore + 17u * score_stride * 4u), tie_sc.data(), n17 * 4u, hipMemcpyHostToDevice));
++        HIP(hipMemcpy((void*)dsc_dec, tie_sc.data(), n17 * 4u, hipMemcpyHostToDevice));
++        const uint64_t dsel = galloc("ix_sel", uint64_t(N) * kTopPools * 4u);
++        const uint64_t dsel_dec = galloc("dec_sel17", kTopPools * 4u);
++        go(m_step.fn("vj_hy41_pre_index_pick"), pf::PreIndexPickKA{dscore, dsel, pos, N, score_stride, 0u}, 1u, N, 1, 1024);
++        go(m_dec.fn("vj_hy41_index_pick"), IndexPickKA{dsc_dec, dsel_dec, n17, n17}, 1u, 1, 1, 1024);
++        HIP(hipDeviceSynchronize());
++        auto got_sel17 = down<uint32_t>(dsel + 17u * kTopPools * 4u, kTopPools);
++        auto dec_sel17 = down<uint32_t>(dsel_dec, kTopPools);
++        fail_if(got_sel17 != dec_sel17, "pre_index_pick bit mismatch vs decode (incl. ties)");
++        ++kernels_tested;
++        std::printf("PASS sim_addr vj_hy41_pre_index_pick (bit-exact 512/512 pools incl. ties vs decode)\n");
++
++        // 6d. vj_hy41_pre_attend_sel vs decode vj_hy41_attend on token 17 (pos=2065, nh=2, 2046 positions)
++        std::vector<float> qh_g(N * nh * kKvRow), sinks_h(nh);
++        for (auto& v : qh_g) v = 0.2f * nd(rng);
++        for (auto& v : sinks_h) v = 0.1f * nd(rng);
++        std::vector<uint16_t> cache_h(uint64_t(pos + N) * kKvRow);
++        for (auto& v : cache_h) { _Float16 h = _Float16(0.2f * nd(rng)); std::memcpy(&v, &h, 2); }
++        std::vector<float> qh17_dec(nh * kKvRow);
++        for (uint32_t h = 0; h < nh; ++h)
++            for (uint32_t d = 0; d < kKvRow; ++d) qh17_dec[h * kKvRow + d] = qh_g[(h * kKvRow + d) * 32u + 17u];
++        const uint64_t dqh = gup("ix_qh", qh_g), dcache = gup("ix_cache", cache_h), dsinks = gup("ix_sinks", sinks_h);
++        const uint64_t dlat = galloc("ix_lat", N * nh * kKvRank * 4u);
++        const uint64_t dqh_dec = gup("dec_qh17", qh17_dec), dlat_dec = galloc("dec_lat17", nh * kKvRank * 4u);
++        go(m_step.fn("vj_hy41_pre_attend_sel"), pf::PreAttendSelKA{dqh, dcache, dsinks, dsel, dlat, pos, nh, N, 0u}, nh, N, 1, 256);
++        go(m_dec.fn("vj_hy41_attend"), AttendKA{dqh_dec, dcache, dsinks, dlat_dec, dsel_dec, pos + 17u, nh, 1u, 0u}, nh, 1, 1, 256);
++        HIP(hipDeviceSynchronize());
++        auto got_lat = down<float>(dlat, N * nh * kKvRank);
++        auto dec_lat17 = down<float>(dlat_dec, nh * kKvRank);
++        std::vector<double> d_gl(nh * kKvRank), d_dl(nh * kKvRank);
++        for (uint32_t h = 0; h < nh; ++h)
++            for (uint32_t d = 0; d < kKvRank; ++d) {
++                d_gl[h * kKvRank + d] = got_lat[(h * kKvRank + d) * 32u + 17u];
++                d_dl[h * kKvRank + d] = dec_lat17[h * kKvRank + d];
++            }
++        const double err_att = relL2(d_dl, d_gl);
++        fail_if(!(err_att < 1e-6), "pre_attend_sel relL2 > 1e-6 vs decode");
++        ++kernels_tested;
++        std::printf("PASS sim_addr vj_hy41_pre_attend_sel (nh=%u pos=2048..2079, token 17 relL2 %.2e vs decode)\n", nh, err_att);
++        check_canaries("index");
++    }
++
+     std::printf("ALL PASS sim_addr: %d unrun/edge kernels executed in post-10:06 simulator (0 rc=70 faults, 0 last-page canary overwrites, all values verified)\n", kernels_tested);
+     return 0;
+ }

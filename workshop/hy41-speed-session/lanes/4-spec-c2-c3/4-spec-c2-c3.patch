@@ -1,0 +1,602 @@
+diff --git a/core/hy41_indep_attn.hpp b/core/hy41_indep_attn.hpp
+index 49b18e8..8f85fb0 100644
+--- a/core/hy41_indep_attn.hpp
++++ b/core/hy41_indep_attn.hpp
+@@ -72,27 +72,37 @@ inline const char* name(uint32_t k, bool qk, bool sparse) {
+ inline bool is_merged(const char* n) {
+     return !std::strncmp(n, "vj_hy41_rmqi_", 13) || !std::strncmp(n, "vj_hy41_rmpi_", 13);
+ }
+-template<class R> inline bool positions(const R& r, uint32_t k, bool sparse) {
+-    if (k < 2 || k > kRmRows) return false;
++// Nonzero bases: an explicitly paired slot pass. Adjacent columns of
++// stage (or rows of window) have distinct halfword stores. Gathered
++// sparse regions must remain private even for a pair.
++template<class R> inline bool positions(const R& r, uint32_t k, bool sparse, uint32_t bases=0) {
++    if (k < 2 || k > kRmRows || (bases && (bases<2 || bases>=k))) return false;
++    const bool paired=bases && (!sparse || std::is_same_v<R,RmQkIndepKA>);
+     for (uint32_t m = 0; m < k; ++m) {
+         if (!r.cache[m] || r.pos[m] >= (sparse ? kTopPositions : kMaxContext)) return false;
+-        for (uint32_t j = 0; j < m; ++j) if (r.cache[m] == r.cache[j]) return false;
++        bool alias=false;
++        for (uint32_t j = 0; j < m; ++j) if (r.cache[m] == r.cache[j]) {
++            if (!paired || m<bases || j>=bases || r.pos[m]!=r.pos[j]+1 || r.pos[m]%kPool==0 ||
++                (sparse && r.pos[m]>=kPool)) return false;
++            alias=true;
++        }
++        if (paired && m>=bases && !alias) return false;
+     }
+     return true;
+ }
+-inline uint32_t groups(const RmQkIndepKA& r, uint32_t k) {
++inline uint32_t groups(const RmQkIndepKA& r, uint32_t k, uint32_t bases=0) {
+     const auto& a = r.base.a;
+     if (!rmq_fits(r.base, k) || a.sparse > 1 || !a.q_b || !a.k_b || !a.qd || !a.part || !a.rope ||
+         !a.kv || !a.kv_norm || r.base.qd != kLinQd/16 || r.base.part < a.nh*kLinRow/16 ||
+         (a.qr ? (!a.qa || !a.qa_norm || r.base.qr < kQRank/16) : (a.qa || a.qa_norm)) ||
+-        r.cache[0] != a.cache || r.pos[0] != a.pos || !positions(r,k,a.sparse)) return 0;
++        r.cache[0] != a.cache || r.pos[0] != a.pos || !positions(r,k,a.sparse,bases)) return 0;
+     return rmqi_groups(a.nh,k);
+ }
+-inline uint32_t groups(const RmCoreIndepKA& r, uint32_t k) {
++inline uint32_t groups(const RmCoreIndepKA& r, uint32_t k, uint32_t bases=0) {
+     if (!r.nh || r.nh > kMaxHeads || r.sparse > 1 || r.want_sub > kBesideRows || (r.want_sub & (r.want_sub-1)) ||
+         !r.qh || !r.sinks || !r.lat || !r.tmp || !r.done || !r.gate_w || !r.x || !r.gate_y ||
+         !r.gate_tiles || r.gate_tiles > 4*r.nh || r.x_step != kDim/16 || r.gate_step < 4*r.gate_tiles ||
+-        r.lat_step < r.nh*kKvRank/16 || !r.done_step || !positions(r,k,r.sparse)) return 0;
++        r.lat_step < r.nh*kKvRank/16 || !r.done_step || !positions(r,k,r.sparse,bases)) return 0;
+     uint32_t n = rmpi_gates(r.gate_tiles);
+     for (uint32_t m = 0; m < k; ++m) {
+         const auto b = rmpi_row(r,m);
+@@ -133,24 +143,24 @@ template<class A> inline void put(Launch& x, const char* kernel, uint32_t gx, ui
+     x.kernel = kernel; x.gx = gx; x.gy = 1; x.block = block; x.bytes = sizeof a;
+     std::memset(x.ka,0,sizeof x.ka); std::memcpy(x.ka,&a,sizeof a);
+ }
+-inline bool unpack(const Launch& x, uint32_t k, uint32_t m, Launch& one) {
++inline bool unpack(const Launch& x, uint32_t k, uint32_t m, Launch& one, uint32_t bases=0) {
+     if (k < 2 || k > kRmRows || m >= k || x.gy != 1 || x.block != 512 || !x.gx) return false;
+     one = x;
+     if (x.bytes == sizeof(RmQkIndepKA)) {
+         RmQkIndepKA r; std::memcpy(&r,x.ka,sizeof r);
+-        if (std::strcmp(x.kernel,name(k,true,false)) || x.gx != groups(r,k)) return false;
++        if (std::strcmp(x.kernel,name(k,true,false)) || x.gx != groups(r,k,bases)) return false;
+         put(one,"vj_hy41_lin_qk",4*r.base.a.nh+1,512,rmqi_row(r,m));
+     } else {
+         if (x.bytes != sizeof(RmCoreIndepKA)) return false;
+         RmCoreIndepKA r; std::memcpy(&r,x.ka,sizeof r);
+-        if (std::strcmp(x.kernel,name(k,false,r.sparse)) || x.gx != groups(r,k)) return false;
++        if (std::strcmp(x.kernel,name(k,false,r.sparse)) || x.gx != groups(r,k,bases)) return false;
+         const auto b = rmpi_row(r,m);
+         put(one,"vj_hy41_lin_beside",b.core+b.gate_tiles,256,b);
+     }
+     return true;
+ }
+ using Lists = std::vector<const std::vector<Launch>*>;
+-template<class A, class R> inline bool pack_as(const Lists& lists, size_t i, Launch& out) {
++template<class A, class R> inline bool pack_as(const Lists& lists, size_t i, Launch& out, uint32_t bases=0) {
+     const uint32_t k = uint32_t(lists.size());
+     A q[kRmRows];
+     for (uint32_t m=0; m<k; ++m) {
+@@ -159,23 +169,23 @@ template<class A, class R> inline bool pack_as(const Lists& lists, size_t i, Lau
+         std::memcpy(&q[m],x.ka,sizeof(A));
+     }
+     R r{}; fill(r,q,k);
+-    const uint32_t gx = groups(r,k);
++    const uint32_t gx = groups(r,k,bases);
+     if (!gx) return false;
+     out = (*lists[0])[i]; put(out,name(k,std::is_same_v<A,LinQkKA>,q[0].sparse),gx,512,r);
+     // Prove the exact inverse before replacing any scalar launch. This also
+     // rejects truncated strides, differing weights, sel, store and bad plans.
+     for (uint32_t m=0; m<k; ++m) {
+         const auto& x = (*lists[m])[i]; Launch back;
+-        if (!unpack(out,k,m,back) || std::strcmp(back.kernel,x.kernel) || x.layer != back.layer ||
++        if (!unpack(out,k,m,back,bases) || std::strcmp(back.kernel,x.kernel) || x.layer != back.layer ||
+             x.gx != back.gx || x.gy != back.gy || x.block != back.block || std::memcmp(x.ka,back.ka,x.bytes)) return false;
+     }
+     return true;
+ }
+-inline bool pack(const Lists& lists, size_t i, Launch& out) {
++inline bool pack(const Lists& lists, size_t i, Launch& out, uint32_t bases=0) {
+     if (lists.size() < 2 || lists.size() > kRmRows) return false;
+     const char* n = (*lists[0])[i].kernel;
+-    if (!std::strcmp(n,"vj_hy41_lin_qk")) return pack_as<LinQkKA,RmQkIndepKA>(lists,i,out);
+-    return !std::strcmp(n,"vj_hy41_lin_beside") && pack_as<BesideKA,RmCoreIndepKA>(lists,i,out);
++    if (!std::strcmp(n,"vj_hy41_lin_qk")) return pack_as<LinQkKA,RmQkIndepKA>(lists,i,out,bases);
++    return !std::strcmp(n,"vj_hy41_lin_beside") && pack_as<BesideKA,RmCoreIndepKA>(lists,i,out,bases);
+ }
+ } // namespace indep_attn
+ #endif
+diff --git a/core/hy41_rows_step.hpp b/core/hy41_rows_step.hpp
+index 6fc7b5c..33e5466 100644
+--- a/core/hy41_rows_step.hpp
++++ b/core/hy41_rows_step.hpp
+@@ -398,10 +398,10 @@ template <class Need> inline bool rows_more_spans(const Launch& x, Need need) {
+ // Row m of a merged attention launch as the one-row launch it stands for: the address check runs on these. closed: the counter's address of rm_core, else 0.
+ inline bool rows_few_row(const Launch& x, uint32_t k, uint32_t m, Launch& one);
+ inline bool rows_has_one(const Launch& x) { return indep_attn::is_merged(x.kernel) || is_rmp(x.kernel) || rows_is_trips(x) || !std::strncmp(x.kernel, "vj_hy41_rk_", 11) || !std::strncmp(x.kernel, "vj_hy41_rm_", 11) || !std::strncmp(x.kernel, "vj_hy41_rmk_", 12) || !std::strncmp(x.kernel, "vj_hy41_rmc_", 12) || !std::strncmp(x.kernel, "vj_hy41_rmq_", 12) || !std::strncmp(x.kernel, "vj_hy41_rmi_", 12) || !std::strcmp(x.kernel, "vj_hy41_split_first2_rows") || split_first_is_walk(x) || !std::strcmp(x.kernel, "vj_hy41_split_pick2_rows") || !std::strcmp(x.kernel, "vj_hy41_split_pick2_list"); }
+-inline bool rows_attn_row(const Launch& merged, uint32_t k_rows, uint32_t m, Launch& one, uint64_t& closed) {
++inline bool rows_attn_row(const Launch& merged, uint32_t k_rows, uint32_t m, Launch& one, uint64_t& closed, uint32_t bases=0) {
+     if (indep_attn::is_merged(merged.kernel)) {
+         closed = 0;
+-        return indep_attn::unpack(merged, k_rows, m, one);
++        return indep_attn::unpack(merged, k_rows, m, one, bases);
+     }
+     Launch x = merged;
+     if (is_rmp(x.kernel)) {
+@@ -594,7 +594,7 @@ template <class Need> inline bool rows_spans(const Launch& x, Need need) {
+     return false;
+ }
+ // lists[m]: patched list of row m (position pos + m, equal tags), before rows_shift. barrier: that of the plain list.
+-inline bool rows_merge(const std::vector<const std::vector<Launch>*>& lists, const std::vector<uint8_t>& barrier, const RowsOpts& o, std::vector<RowLaunch>& out, std::string* why) {
++inline bool rows_merge(const std::vector<const std::vector<Launch>*>& lists, const std::vector<uint8_t>& barrier, const RowsOpts& o, std::vector<RowLaunch>& out, std::string* why, uint32_t bases=0) {
+     const uint32_t k = uint32_t(lists.size());
+     const auto fail = [&](const std::string& s) { if (why) *why = s; return false; };
+     out.clear();
+@@ -604,6 +604,12 @@ inline bool rows_merge(const std::vector<const std::vector<Launch>*>& lists, con
+     out.reserve(n * k);
+     const char* far_env = o.independent && k > 1 ? std::getenv("VJ_HY41_INDEP_FAR") : nullptr;
+     const bool indep_far = far_env && !std::strcmp(far_env, "1");
++    if (bases && (!o.independent || o.striped_raw || bases<2 || bases>=k)) return fail("invalid paired rows");
++    far::ScanRows base_lists, draft_lists;
++    if (bases && indep_far) {
++        base_lists.assign(lists.begin(),lists.begin()+bases);
++        draft_lists.assign(lists.begin()+bases,lists.end());
++    }
+     for (const auto* l : lists) if (l->size() != n) return fail("lists of different length");
+     for (size_t i = 0; i < n; ++i) {
+         const Launch& a = (*lists[0])[i];
+@@ -630,6 +636,22 @@ inline bool rows_merge(const std::vector<const std::vector<Launch>*>& lists, con
+             continue;
+         }
+         Launch many[3];
++        // Pack is a masked read-modify-write even on a partial pool.
++        // A closing draft's store also needs the preceding raw ring entry.
++        // Use two barrier-ordered disjoint grids, never alias within one.
++        if (bases && indep_far && (!std::strcmp(a.kernel,"vj_hy41_far_pack") ||
++                                  !std::strcmp(a.kernel,"vj_hy41_far_store"))) {
++            const auto emit=[&](const far::ScanRows& group, uint32_t first) {
++                Launch x;
++                if (far::indep_merge(group,i,x))
++                    out.push_back({x,true,uint8_t(group.size()),uint8_t(first),uint32_t(i)});
++                else for (const auto* row:group)
++                    out.push_back({(*row)[i],true,1,uint8_t(first++),uint32_t(i)});
++            };
++            emit(base_lists,0);
++            emit(draft_lists,bases);
++            continue;
++        }
+         if (indep_far && far::indep_merge(lists, i, many[0])) {
+             out.push_back({many[0], true, uint8_t(k), 0, uint32_t(i)}); continue;
+         }
+@@ -643,7 +665,7 @@ inline bool rows_merge(const std::vector<const std::vector<Launch>*>& lists, con
+             // launch. Only native independent slots can use the batched ABI.
+             static const bool batch = [] { const char* s = std::getenv("VJ_HY41_INDEP_ATTN"); return s && !std::strcmp(s,"1"); }();
+             Launch merged;
+-            if (batch && !o.striped_raw && indep_attn::pack(lists, i, merged)) {
++            if (batch && !o.striped_raw && indep_attn::pack(lists, i, merged, bases)) {
+                 out.push_back({merged, true, uint8_t(k), 0, uint32_t(i)});
+                 continue;
+             }
+diff --git a/tools/hy41/slots/serve/native_serve.inc b/tools/hy41/slots/serve/native_serve.inc
+index 8bbfa29..8fc7781 100644
+--- a/tools/hy41/slots/serve/native_serve.inc
++++ b/tools/hy41/slots/serve/native_serve.inc
+@@ -72,6 +72,8 @@ if (slot_owner) {
+         server.ready();
+         for (;;) {
+             pause_slots();
++            // Include the CPU suffix search in opt-in step timings.
++            const auto plan_ns=owner.spec_enabled() ? slots::stream_now() : 0;
+             const auto action=owner.next();
+             server.events();
+             using slots::Task;
+@@ -150,7 +152,7 @@ if (slot_owner) {
+                 continue;
+             }
+             ph={};
+-            const auto begin_ns=slots::stream_now();
++            const auto begin_ns=plan_ns ? plan_ns : slots::stream_now();
+             const bool rebound=cache.bind(owner,action);
+             if (rebound) {
+                 if (!list_cache) {
+@@ -199,7 +201,13 @@ if (slot_owner) {
+             // STOP may have arrived in the pass. Consume it before committing
+             // any token. Validate all rank results even on a cancelled row.
+             server.pump();
+-            owner.commit(action,std::span<const Row>(res,action.count));
++            const auto results=std::span<const Row>(res,action.pass_width());
++            if (owner.spec_enabled()) {
++                const auto stats=owner.commit_spec(action,results);
++                std::printf("HY41SPEC epoch=%llu offered=%u accepted=%u rejected=%u rows=%u committed=%u step_ms=%.6f\n",
++                    static_cast<unsigned long long>(action.epoch),stats.offered,stats.accepted,stats.rejected,
++                    action.pass_width(),stats.committed,(end_ns-begin_ns)/1e6);
++            } else owner.commit(action,results);
+             server.events(action,res,end_ns,[&](diagnostic::Trace& z,uint32_t row){ trace_state(z,row,nullptr); });
+             cache.restore();
+         }
+diff --git a/tools/hy41/slots/serve/spec_rows.hpp b/tools/hy41/slots/serve/spec_rows.hpp
+new file mode 100644
+index 0000000..62773b3
+--- /dev/null
++++ b/tools/hy41/slots/serve/spec_rows.hpp
+@@ -0,0 +1,57 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// K=1 in spare launch rows. No proposal ever changes request history or
++// leases another physical home. Base rows stay in scheduler order.
++#pragma once
++#include "core/hy41_copy_draft.hpp"
++#include "core/hy41_far.hpp"
++#include <array>
++#include <cstdlib>
++#include <string_view>
++
++namespace vegajet::hy41::slots {
++struct SpecStats {
++    uint32_t offered=0, accepted=0, rejected=0, committed=0;
++};
++
++struct SpecRows {
++    struct Draft {
++        uint32_t base=0, token=0, match=0;
++        bool operator==(const Draft&) const = default;
++    };
++    static_assert(far::kRowsMax==4 && kWindowRing>kWindow && kRawRing>=kPool);
++    std::array<Draft,2> drafts{};
++    uint32_t count=0;
++    bool operator==(const SpecRows&) const = default;
++
++    static bool enabled() {
++        const char* s=std::getenv("HY41_SLOT_SPEC");
++        return s && std::string_view(s)=="1";
++    }
++    template<class RequestAt>
++    static SpecRows propose(uint32_t bases, uint32_t context, RequestAt request) {
++        SpecRows out;
++        if (bases!=2 && bases!=3) return out;
++        const uint32_t room=far::kRowsMax-bases;
++        for (uint32_t m=0;m<bases;++m) {
++            const auto& q=request(m);
++            // tokens.size() == pos+1. A draft can close this pool, but
++            // never start a new one. Store and pack must follow the base.
++            if (q.cancelled || q.made()+2>q.budget || q.tokens.size()+2>context ||
++                q.tokens.size()%kPool==0) continue;
++            Draft d{m};
++            d.match=copy_drafts(q.tokens,1,&d.token);
++            if (d.match<kCopyMin) continue;
++            // Stable by base row on ties. C=3 keeps only the best offer.
++            if (out.count<room) ++out.count;
++            else if (d.match<=out.drafts[room-1].match) continue;
++            uint32_t i=out.count-1;
++            while (i && d.match>out.drafts[i-1].match) {
++                out.drafts[i]=out.drafts[i-1];
++                --i;
++            }
++            out.drafts[i]=d;
++        }
++        return out;
++    }
++};
++} // namespace vegajet::hy41::slots
+diff --git a/tools/hy41/slots/serve/stream_cache.hpp b/tools/hy41/slots/serve/stream_cache.hpp
+index 485bdce..faa62e4 100644
+--- a/tools/hy41/slots/serve/stream_cache.hpp
++++ b/tools/hy41/slots/serve/stream_cache.hpp
+@@ -47,18 +47,18 @@ public:
+     // persistent pointers. Rebuild them after any owner change, including
+     // swaps at constant width. An unchanged map keeps its validated lists.
+     bool bind(const SlotOwner& owner,const Lease& action) {
+-        if (action.task!=Task::decode || action.count!=owner.width())
++        if (action.task!=Task::decode || action.count!=owner.width() || action.pass_width()!=owner.pass_width())
+             throw std::logic_error("invalid private decode lease");
+-        for (uint32_t m=0;m<action.count;++m)
++        for (uint32_t m=0;m<action.pass_width();++m)
+             if (action.rows[m]!=owner.ticket(owner.slot(m)) || !dirty_.at(owner.slot(m)))
+                 throw std::logic_error("uninitialized private cache");
+         state_.bind(rows_,owner);
+-        const bool changed=active_!=action.count || bound_!=action.rows;
++        const bool changed=active_!=action.pass_width() || bound_!=action.rows;
+         bound_=action.rows;
+-        active_=action.count;
++        active_=action.pass_width();
+         return changed;
+     }
+-    void restore() const { state_.restore(rows_); }
++    void restore() const { state_.restore(rows_,active_); }
+ 
+     // The host initializes every allocation once. On reuse erase all
+     // persistent KV and scratch histories before touching a new request.
+diff --git a/tools/hy41/slots/serve/stream_service.hpp b/tools/hy41/slots/serve/stream_service.hpp
+index 0d1a194..d36acd9 100644
+--- a/tools/hy41/slots/serve/stream_service.hpp
++++ b/tools/hy41/slots/serve/stream_service.hpp
+@@ -21,7 +21,7 @@ class StreamService {
+         std::string name;
+         std::optional<diagnostic::Trace> trace;
+         uint64_t load=0, first=0, last=0;
+-        uint32_t frontier=0;
++        uint32_t frontier=0, offered=0, taken=0;
+         bool reader=false, started=false;
+     };
+     SlotOwner& owner_;
+@@ -51,7 +51,7 @@ class StreamService {
+     void terminal(const Completion& event,const std::string& reason) {
+         const auto id=event.ticket.id;
+         const auto count=event.total;
+-        const auto rounds=count ? count-1u : 0u;
++        uint32_t rounds=0;
+         uint64_t first=0,last=0;
+         auto found=tracks_.find(id);
+         if (reason=="rejected") need(found==tracks_.end(),"rejection of admitted session");
+@@ -68,9 +68,11 @@ class StreamService {
+                             trace.name,a.reader ? "recompute" : "reader",at)<0)
+                         throw std::runtime_error("private cancellation evidence");
+                 }
+-                need(trace.end(count,reason.c_str(),0,0),"private terminal trace");
++                need(trace.end(count,reason.c_str(),a.offered,a.taken),"private terminal trace");
+             } else need(!count && !a.frontier && !a.started && reason=="cancelled",
+                         "missing native trace");
++            // Two accepted tokens share one physical completion fence.
++            rounds=count ? count-1u-a.taken : 0u;
+             first=a.first;
+             last=a.last;
+             need(bool(first)==bool(count) && (rounds ? last>first : last==first),"token fence order");
+@@ -116,7 +118,7 @@ public:
+         a.name="ask-"+dec(t.id);
+         auto& z=a.trace.emplace(a.name.c_str(),q.tokens,true);
+         need(z.active && z.details,"private trace must include raw ranks and tiles");
+-        z.begin(q.tokens,owner_.context(),q.budget,owner_.format()==far::kFar8 ? 8u : 5u,false,0,"miss","off");
++        z.begin(q.tokens,owner_.context(),q.budget,owner_.format()==far::kFar8 ? 8u : 5u,owner_.spec_enabled(),0,"miss","off");
+     }
+     void progress(RowTicket t,uint32_t done) {
+         auto& a=tracks_.at(t.id);
+@@ -134,13 +136,14 @@ public:
+         a.reader=true;
+         return z;
+     }
+-    void step(const Lease& action,uint64_t before,uint64_t after) const {
++    void step(const Lease& action,uint64_t before,uint64_t after) {
+         need(action.task==Task::decode && before && after>before && action.count==owner_.width(),
+              "invalid private pass clock");
+         std::string desc;
+         for (uint32_t r=0;r<action.count;++r) {
+             const auto t=action.rows[r];
+             need(t==owner_.ticket(owner_.slot(r)) && tracks_.at(t.id).started,"private row was not started");
++            if (action.extra(r)<action.pass_width()) ++tracks_.at(t.id).offered;
+             if (r) desc+=',';
+             desc+=dec(t.id)+":"+dec(t.generation)+":"+dec(t.slot)+":"+dec(owner_.pos(r));
+         }
+@@ -176,8 +179,11 @@ public:
+             case Notice::token: {
+                 auto& a=tracks_.at(t.id);
+                 auto& z=a.trace.value();
+-                need(rows && a.started && event.row<action.count && t==action.rows[event.row] &&
+-                     count==z.emitted+1 && after>a.last,"invalid private commit");
++                const bool extra=event.row>=action.count;
++                need(rows && a.started && event.row<action.pass_width() && t==action.rows[event.row] &&
++                     count==z.emitted+1 && (extra ? after && after==a.last && a.taken<a.offered : after>a.last),
++                     "invalid private commit");
++                if (extra) ++a.taken;
+                 const auto& q=rows[event.row];
+                 const uint32_t at=z.prompt+count-1;
+                 need(event.token==q.best && z.row(true,at,q.best,q.v,q.id),"private committed rank");
+diff --git a/tools/hy41/slots/stream.hpp b/tools/hy41/slots/stream.hpp
+index d2a0767..814101e 100644
+--- a/tools/hy41/slots/stream.hpp
++++ b/tools/hy41/slots/stream.hpp
+@@ -4,6 +4,7 @@
+ // transaction is in flight. No callback may recycle a leased physical row.
+ #pragma once
+ #include "capacity.hpp"
++#include "serve/spec_rows.hpp"
+ #include <algorithm>
+ #include <array>
+ #include <charconv>
+@@ -44,6 +45,13 @@ struct Lease {
+     Task task = Task::idle;
+     std::array<RowTicket,4> rows{};
+     uint32_t count = 0, target = 0, stop_at = 0; // absolute prefill frontier, zero to finish
++    SpecRows spec{};
++    uint32_t pass_width() const { return count+spec.count; }
++    uint32_t extra(uint32_t base) const {
++        for (uint32_t i=0;i<spec.count;++i)
++            if (spec.drafts[i].base==base) return count+i;
++        return pass_width();
++    }
+     bool operator==(const Lease&) const = default;
+ };
+ enum class Notice { accept, reject, start, move, token, length, stop, cancelled };
+@@ -68,6 +76,7 @@ class SlotOwner {
+     Lease lease_;
+     uint64_t epoch_ = 0, last_ = 0;
+     bool yield_ = false, poison_ = false;
++    const bool speculate_=SpecRows::enabled();
+ 
+     static uint32_t setting(const char* key, uint32_t fallback) {
+         const char* text=std::getenv(key);
+@@ -115,6 +124,7 @@ public:
+         if (!valid_width(capacity) || !valid_context(context))
+             throw std::invalid_argument("unsupported private capacity or context");
+     }
++    bool spec_enabled() const { return speculate_; }
+     uint32_t capacity() const { return capacity_; }
+     uint32_t context() const { return context_; }
+     uint32_t format() const { return format_; }
+@@ -223,6 +233,13 @@ public:
+             begin(Task::decode);
+             for (uint32_t s=0; s<capacity_; ++s)
+                 if (occupied(s) && request(s).ready_for_decode()) lease_.rows[lease_.count++]=ticket(s);
++            if (speculate_) {
++                lease_.spec=SpecRows::propose(active,context_,[&](uint32_t m) -> const StreamRequest& {
++                    return request(lease_.rows[m].slot);
++                });
++                for (uint32_t i=0;i<lease_.spec.count;++i)
++                    lease_.rows[active+i]=lease_.rows[lease_.spec.drafts[i].base];
++            }
+         }
+         return lease_;
+     }
+@@ -273,23 +290,29 @@ public:
+         if (lease_.task!=Task::decode || poison_) throw std::logic_error("no active pass");
+         return lease_.count;
+     }
++    // width() counts requests; only the launch path uses pass_width().
++    uint32_t pass_width() const { return width()+lease_.spec.count; }
+     uint32_t slot(uint32_t m) const {
+-        if (m>=width()) throw std::out_of_range("row exceeds active width");
++        if (m>=pass_width()) throw std::out_of_range("row exceeds active width");
+         return lease_.rows[m].slot;
+     }
+-    uint32_t pos(uint32_t m) const { return uint32_t(request(slot(m)).tokens.size()-1); }
++    uint32_t pos(uint32_t m) const {
++        return uint32_t(request(slot(m)).tokens.size()-1)+(m>=lease_.count);
++    }
+     int64_t previous(uint32_t m, uint32_t delta) const {
+         if (!delta || delta>2) throw std::invalid_argument("invalid Engram lag");
+         return request(slot(m)).tokens.at(pos(m)-delta);
+     }
+     std::vector<uint32_t> inputs() const {
+         std::vector<uint32_t> result;
++        result.reserve(pass_width());
+         for (uint32_t m=0;m<width();++m) result.push_back(request(slot(m)).tokens.back());
++        for (uint32_t i=0;i<lease_.spec.count;++i) result.push_back(lease_.spec.drafts[i].token);
+         return result;
+     }
+-    template<class Row> void commit(const Lease& action, std::span<const Row> results) {
++    template<class Row> SpecStats commit_spec(const Lease& action, std::span<const Row> results) {
+         check(action,Task::decode);
+-        if (results.size()!=width()) fault("incomplete all-rank completion");
++        if (results.size()!=pass_width()) fault("incomplete all-rank completion");
+         // Verify all slots before appending any token, even when cancelled.
+         for (const auto& q : results) {
+             uint32_t top=0;
+@@ -301,19 +324,36 @@ public:
+             }
+             if (q.best!=q.id[top]) fault("private rank vote mismatch");
+         }
+-        for (uint32_t m=0; m<width(); ++m) {
+-            const auto s=slot(m);
++        SpecStats stats{action.spec.count};
++        const auto append=[&](uint32_t s,uint32_t m) {
+             auto& q=*slots_[s].req;
+-            if (q.cancelled) { done(s,Notice::cancelled); continue; }
+             const auto winner=results[m].best;
+             q.tokens.push_back(winner);
++            ++stats.committed;
+             events_.push_back({Notice::token,ticket(s),q.made(),winner,m});
+             if (std::ranges::find(q.stop,winner)!=q.stop.end()) done(s,Notice::stop);
+             else if (q.made()==q.budget) done(s,Notice::length);
++            else return true;
++            return false;
++        };
++        for (uint32_t m=0; m<action.count; ++m) {
++            const auto s=slot(m);
++            if (request(s).cancelled) { done(s,Notice::cancelled); continue; }
++            if (!append(s,m) || !stats.offered) continue;
++            const auto extra=action.extra(m);
++            if (extra<action.pass_width() && results[m].best==action.spec.drafts[extra-action.count].token) {
++                append(s,extra);
++                ++stats.accepted;
++            }
+         }
++        stats.rejected=stats.offered-stats.accepted;
+         if (decode_burst_remaining_) --decode_burst_remaining_;
+         yield_=false;
+         lease_={};
++        return stats;
++    }
++    template<class Row> void commit(const Lease& action, std::span<const Row> results) {
++        commit_spec(action,results);
+     }
+ };
+ }  // namespace vegajet::hy41::slots
+diff --git a/tools/hy41/slots/stream_state.hpp b/tools/hy41/slots/stream_state.hpp
+index 6082c25..2eb72b0 100644
+--- a/tools/hy41/slots/stream_state.hpp
++++ b/tools/hy41/slots/stream_state.hpp
+@@ -30,9 +30,11 @@ public:
+         if (!valid_width(width)) throw std::invalid_argument("invalid row count");
+         for (uint32_t c=0;c<kCards;++c) {
+             if (rows[c].size()<width) throw std::invalid_argument("missing physical rows");
+-            for (uint32_t m=0;m<width;++m) {
++            // Retain original pointers for spare launch rows too; they
++            // have scratch but no independent KV allocation.
++            for (uint32_t m=0;m<std::min<size_t>(rows[c].size(),far::kRowsMax);++m) {
+                 const auto& q=rows[c][m];
+-                if (q.b.capacity!=context_ || q.far.context!=context_ || q.far.format!=format_)
++                if (m<width && (q.b.capacity!=context_ || q.far.context!=context_ || q.far.format!=format_))
+                     throw std::invalid_argument("invalid slot format");
+                 home_[c].push_back(q);
+             }
+@@ -44,15 +46,20 @@ public:
+     }
+     void bind(Rows& rows,const SlotOwner& owner) const {
+         check_owner(owner);
+-        if (!owner.width() || owner.width()>width_)
++        const auto n=owner.pass_width();
++        if (!owner.width() || owner.width()>width_ || n>far::kRowsMax)
+             throw std::invalid_argument("invalid decode width");
+         for (uint32_t c=0;c<kCards;++c)
+-            for (uint32_t i=0;i<owner.width();++i)
++            if (home_[c].size()<n || rows[c].size()<n) throw std::invalid_argument("missing transient rows");
++        for (uint32_t c=0;c<kCards;++c)
++            for (uint32_t i=0;i<n;++i)
+                 state(rows[c].at(i),home_[c].at(owner.slot(i)));
+     }
+-    void restore(Rows& rows) const {
+-        for (uint32_t c=0;c<kCards;++c)
+-            for (uint32_t i=0;i<width_;++i) state(rows[c].at(i),home_[c][i]);
++    void restore(Rows& rows, uint32_t launched=far::kRowsMax) const {
++        for (uint32_t c=0;c<kCards;++c) {
++            const size_t n=std::min<size_t>(home_[c].size(),std::max(launched,width_));
++            for (uint32_t i=0;i<n;++i) state(rows[c].at(i),home_[c][i]);
++        }
+     }
+ 
+     // Wipe a vacant home only. Include incomplete packed pools, draft
+diff --git a/tools/hy41_engine.cpp b/tools/hy41_engine.cpp
+index 00ca80c..f6f5714 100644
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -364,7 +364,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+         }
+         catch (const std::exception& e) { die(e.what()); }
+         std::printf("PRIVATE_MODE slots=%u replicated=%u draft_loaded=%u speculation=%u serving=%u\n",
+-                    raw_width, unsigned(!stripe_store), unsigned(any_draft), unsigned(any_spec), unsigned(bool(slot_owner)));
++                    raw_width, unsigned(!stripe_store), unsigned(any_draft), unsigned(any_spec || (slot_owner && slot_owner->spec_enabled())), unsigned(bool(slot_owner)));
+     }
+     // Kernels of the arm in packing order (tools/hy41_icache.py --emit), next kernels only where a mixing site follows.
+     // --code-list FILE[,FILE2[,FILE3]]: FILE for @site, FILE2 for @site2, FILE3 for @site3. Every arm needs the list of exactly its own kernels: one for more kernels cost 170 us a step.
+diff --git a/tools/hy41_engine_rows.inc b/tools/hy41_engine_rows.inc
+index 2eb7789..4cd6247 100644
+--- a/tools/hy41_engine_rows.inc
++++ b/tools/hy41_engine_rows.inc
+@@ -137,9 +137,11 @@
+         const uint32_t region = cache_region(pos);
+         std::array<uint32_t, kSiteRowsMax> active{};
+         uint32_t active_slot_key = 0;
++        if (slot_owner && k!=slot_owner->pass_width()) die("private pass shape");
++        const uint32_t bases=slot_owner && k>slot_owner->width() ? slot_owner->width() : 0u;
+         if (list_cache) {
+             // Bounded serving admits only deep prompts, never the plain one-row form.
+-            if (first || k != slot_owner->width()) die("private list shape");
++            if (first) die("private list shape");
+             for (uint32_t m = 0; m < k; ++m) active[m] = slot_owner->slot(m);
+             active_slot_key = SlotListCache::key({active.data(), k}, A.relay && one_age >= 500u);
+         }
+@@ -174,7 +176,7 @@
+                 ls.push_back(&cl.list);
+             }
+             std::string why;
+-            if (!rows_merge(ls, row_list(0).barrier, merge_opts(c), out_k[c], &why)) die("several rows, card " + std::to_string(c) + ": " + why);
++            if (!rows_merge(ls, row_list(0).barrier, merge_opts(c), out_k[c], &why, bases)) die("several rows, card " + std::to_string(c) + ": " + why);
+             const auto checked_at=Clock::now();
+             const bool seen = list_cache ? slot_list_cache.merged_seen(c, region, active_slot_key) : k_seen[c][region][first ? 0u : k];
+             if (fresh_list || !seen) for (const RowLaunch& q : out_k[c]) if (Launch one; q.rows != 1u || !std::strncmp(q.x.kernel, "vj_hy41_site4_rows", 18) || !std::strcmp(q.x.kernel, "vj_hy41_site4_send64_mix")) {
+@@ -185,7 +187,7 @@
+                     else if (!rows_more_spans(q.x, [&](uint64_t va, uint64_t bytes) { guard.span(c, va, bytes); return true; })) throw std::runtime_error("arguments of the expert list");
+                     else if (rows_has_one(q.x)) for (uint32_t m = 0; m < q.rows; ++m) {
+                         Launch y; uint64_t closed = 0;
+-                        if (!rows_attn_row(q.x, q.rows, m, y, closed)) throw std::runtime_error("no one-row form");
++                        if (!rows_attn_row(q.x, q.rows, m, y, closed, bases)) throw std::runtime_error("no one-row form");
+                         guard.dispatch(c, y.kernel, y.gx, y.gy, y.block, y.ka, y.bytes);
+                         if (closed) guard.span(c, closed, 64);
+                     }
