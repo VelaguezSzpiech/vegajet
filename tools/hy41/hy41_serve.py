@@ -91,7 +91,7 @@ class Engine:
                     if int(w[1]) != a.ctx:
                         raise RuntimeError('native context differs from requested context')
                     self.context = int(w[1])
-                    print(f'ready on http://127.0.0.1:{a.port}, context {self.context}, {"stock" if a.stock else "uncensored"} weights', flush=True)
+                    print(f'ready on http://127.0.0.1:{S.server_port}, context {self.context}, {"stock" if a.stock else "uncensored"} weights', flush=True)
                 else:
                     if w[0] == 'READ' and time.time() - shown > 5:
                         shown = time.time()
@@ -271,7 +271,9 @@ class Handler(BaseHTTPRequestHandler):
         retries = q.get('tool_retries', 0)
         if type(retries) is not int or retries not in (0, 1) or retries and not tools:
             raise Bad('tool_retries must be 0, or 1 for a tool request')
-        stops = q.get('stop') or []
+        stops = q.get('stop')
+        if stops is None:
+            stops = []
         if isinstance(stops, str):
             stops = [stops]
         if not isinstance(stops, list) or not all(isinstance(s, str) and s for s in stops):
@@ -342,7 +344,8 @@ class Handler(BaseHTTPRequestHandler):
         policy = ' off' if cache == 'off' else (' ' + cache + ':' + session.encode().hex() if session else '')
         room = E.context - len(ids)
         if room < 1: raise Bad(f'the text has {len(ids)} tokens, the context holds {E.context}')
-        new = q.get('max_completion_tokens', q.get('max_tokens', min(room, 32768 if chat else 256)))
+        new = next((q[k] for k in ('max_completion_tokens', 'max_tokens') if q.get(k) is not None),
+                   min(room, 32768 if chat else 256))
         if type(new) is not int or new < 1:
             raise Bad('max_tokens must be a positive integer')
         if new > room:
@@ -410,6 +413,17 @@ class Handler(BaseHTTPRequestHandler):
             if stream and not retries and s:
                 chunk({'reasoning_content' if kind == 'reasoning' else 'content': s})
 
+        def checked_batch(frame, terminal, remaining):
+            batch = list(map(int, frame[2:]))
+            if terminal or any(token in STOPS for token in batch[:-1]):
+                raise RuntimeError('engine output followed a stop token')
+            eos = bool(batch and batch[-1] in STOPS)
+            if eos:
+                batch.pop()
+            if len(batch) > remaining:
+                raise RuntimeError('engine exceeded output budget')
+            return batch, eos
+
         # A retry changes the prompt and counts against the same output budget.
         # Buffer text as well when enabled, so the discarded attempt cannot leak.
         wasted = prior_prompt = prior_cached = 0
@@ -439,17 +453,12 @@ class Handler(BaseHTTPRequestHandler):
                                         prefix_source=w[4] if len(w) > 4 else ('live' if int(w[2]) else 'miss'))
                         elif w[0] == 'TOK':
                             first = first or time.time()
-                            batch = list(map(int, w[2:]))
-                            if eos or any(t in STOPS for t in batch[:-1]):
-                                raise RuntimeError('engine output followed a stop token')
-                            if batch and batch[-1] in STOPS:
-                                eos = True
-                                batch.pop()
-                            made_ids.extend(batch)
-                            if len(made_ids) > new - wasted:
-                                raise RuntimeError('engine exceeded output budget')
-                            if malformed is None:
-                                for t in batch:
+                            batch, eos = checked_batch(w, eos, new - wasted - len(made_ids))
+                            if malformed is not None:
+                                made_ids.extend(batch)  # discarded attempt still consumes retry budget
+                            else:
+                                for pos, t in enumerate(batch):
+                                    made_ids.append(t)
                                     try:
                                         pieces = P.feed(t)
                                     except ToolError as exc:
@@ -457,6 +466,7 @@ class Handler(BaseHTTPRequestHandler):
                                             raise
                                         # Wait for the real terminal status. Cancelled or
                                         # failed requests are never eligible for a retry.
+                                        made_ids.extend(batch[pos + 1:])
                                         malformed = exc
                                         break
                                     for kind, v in pieces:
@@ -464,6 +474,7 @@ class Handler(BaseHTTPRequestHandler):
                                             think_tokens += 1
                                         put(kind, v)
                                     if held is None:
+                                        info['discarded'] = info.get('discarded', 0) + len(batch) - pos - 1
                                         break
                             if held is None:
                                 end = 'stop'
@@ -490,31 +501,34 @@ class Handler(BaseHTTPRequestHandler):
                 if think_capped and close_think_ids and not E.gone.is_set():
                     cont_ids = ids + made_ids + close_think_ids
                     cont_room = E.context - len(cont_ids)
-                    cont_budget = min(cont_room, max(256, min(4096, new - wasted - len(made_ids))))
-                    if cont_budget >= 64:
+                    cont_budget = min(cont_room, 4096, new - wasted - len(made_ids))
+                    if cont_budget > 0:
                         info['thinking_capped'] = True
                         P_cont = Parser(T, False, contract)
                         g2 = E.ask(cont_ids, cont_budget, not a.no_drafts and q.get('drafts', True),
                                    policy, check_client, {})
                         end = None
+                        begin_cont = len(made_ids)
+                        eos_cont = False
                         try:
                             for w2 in g2:
                                 check_client()
                                 if w2[0] == 'TOK':
-                                    b2 = list(map(int, w2[2:]))
-                                    if b2 and b2[-1] in STOPS:
-                                        b2.pop()
-                                    made_ids.extend(b2)
-                                    for t2 in b2:
+                                    b2, eos_cont = checked_batch(w2, eos_cont, cont_budget - (len(made_ids) - begin_cont))
+                                    for pos, t2 in enumerate(b2):
+                                        made_ids.append(t2)
                                         for kind2, v2 in P_cont.feed(t2):
                                             put(kind2, v2)
                                         if held is None:
+                                            info['discarded'] = info.get('discarded', 0) + len(b2) - pos - 1
                                             break
                                     if held is None:
                                         end = 'stop'
                                         break
                                 elif w2[0] == 'END':
                                     end = w2[2]
+                                    if end not in ('stop', 'length'):
+                                        raise RuntimeError('engine interrupted the request: ' + end)
                         finally:
                             g2.close()
                         for kind2, v2 in P_cont.end(end or 'stop'):
