@@ -49,6 +49,18 @@ the guarded native pack. Cases cover partial UTF-8, the one-to-four verifier
 widths seen in [real HY4 traces](https://github.com/VelaguezSzpiech/vegajet-workshop/blob/99e475aa4336ce03742db85c30f1273f42c58da2/mri/hy41-flash/1227/steps.csv),
 client stop accounting and the shared reasoning/answer token budget.
 
+For the upstream parser/template and HTTP/pipe integrity suite, supply the real
+[tokenizer JSON at the tested Tencent revision](https://huggingface.co/tencent/Hy4.1-flash/blob/e08355106a4203e212bc512c809912a28d2509ff/tokenizer.json)
+(SHA-256 `2e3f3d22065c2be5765ce99ab2410411ae338b32ce809ea20dcdb61d00198e83`):
+
+```bash
+HY41_TEST_TOKENIZER=/path/to/tokenizer.json python3 -B tools/hy41/test_tool_integrity.py -v
+```
+
+This runs 28 CPU tests; it does not need or fetch inference weights. A synthetic
+byte vocabulary cannot stand in for the official tokenizer in template-cache
+sizing or special-token controls.
+
 For local qualification, build a **new** pack with the approved sealed inputs;
 do not change an installed file, manifest, rig guard or historical workshop
 snapshot. Repeat the delegate/client cases on the new pack. The pinned
