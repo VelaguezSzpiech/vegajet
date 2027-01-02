@@ -152,7 +152,7 @@ class UnifiedLauncher(unittest.TestCase):
         proc = types.SimpleNamespace(wait=wait, poll=lambda: 0 if halted.is_set() else None,
                                      stdin=types.SimpleNamespace(close=halted.set), terminate=halted.set)
         engine = types.SimpleNamespace(archive=None, room=250880, run=run, lock=threading.Lock(),
-                                       wait={}, alive=True, p=proc)
+                                       wait={}, alive=True, p=proc, r5d=None)
         arg = types.SimpleNamespace(tokenizer="fixture", model="fixture", swarm=True, independent=True,
                                     port=0, profile="q8", lanes=10, max_concurrent_requests=1, metrics=False)
         old_bind = http.server.ThreadingHTTPServer.server_activate
