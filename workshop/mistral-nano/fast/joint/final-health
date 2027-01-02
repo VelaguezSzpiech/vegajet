@@ -1,0 +1,14 @@
+import sys,json,re,statistics as st
+from pathlib import Path
+w=Path(sys.argv[1]);name=json.loads((w/'wave.json').read_text())['name']
+p=Path(name+'.jsonl')
+tele=list(map(json.loads,p.read_text().splitlines()))
+v=[float(l.split()[1])for l in Path(str(p)+'.vr').read_text().splitlines()]
+x=Path(name+'.log').read_text()
+print('MEASURED',name,len(tele),'polls',len(v),'memory polls',max(v),'max raw',*[max(t[1][r]for t in tele)for r in range(3)],'GiB')
+print('Junction / HBM',*[max(z[i]for t in tele for z in t[2].values())for i in [0,1]],'peak engine junction',max(map(float,re.findall('peak_j=([0-9.]+)',x))))
+cools=[l.split() for l in x.splitlines() if l.startswith('TURN_READY')]
+print('between-turn',len(cools),sum(float(l[3])for l in cools)*.001,'s max exit',max(float(l[2])for l in cools))
+pauses=list(map(float,re.findall('thermal pause_ms=([0-9.]+)',x)))
+print(len(pauses),'timed arms;',sum(t>0 for t in pauses),'pauses',sum(pauses),'ms')
+print('release',x.splitlines()[-1])

@@ -1,0 +1,15 @@
+set -eu
+cd "$B/path-b/tile/s8"
+for m in "$@"; do
+ mkdir -p co$m
+ g="$B/path-b/gate/d$m"
+ if [[ ! -d $g ]];then
+    mkdir "$g";ln -s "$R/work/ir" "$g/ir"
+    printf '{"once_strip4":%s,"once_strip8":%s}\n' "$((m<8?8192:1024*m))" "$((m<4?8192:2048*m))" >"$g/irdyn.json"
+ fi
+ [[ ! -e co$m/long20_wide$m.co ]] || cp "co$m/long20_wide$m.co" "tmp/first$m.co"
+ if bash compile "$m" >"shape$m.log" 2>&1;then
+  grep 'PASS(' "shape$m.log"
+  if [[ -f tmp/first$m.co ]];then cmp "co$m/long20_wide$m.co" tmp/first$m.co || echo "re-verify M$m bytes";fi
+ else tail -2 "shape$m.log";fi
+done

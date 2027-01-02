@@ -1,0 +1,45 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "SPLIT": 4,
+        "AUX": 3
+      },
+      "ok": false,
+      "compile_ms": 1177.0,
+      "error": "failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -O3 -fuse-cuid=none -I /srv/dev-bulk/vj-ds41-swarm/repo -I /srv/dev-bulk/vj-ds41-swarm/repo/ops/kernels -I /srv/dev-bulk/vj-ds41-swarm/repo/include -DSPLIT=4 -DAUX=3 -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -o \"/srv/dev-bulk/builds/m5n/release/work/wavesplit/b/v000.bundle\" -x hip /srv/dev-bulk/builds/m5n/release/work/wavesplit/wave.hip"
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "SPLIT": 4,
+        "AUX": 0
+      },
+      "ok": false,
+      "compile_ms": 1067.0,
+      "error": "failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -O3 -fuse-cuid=none -I /srv/dev-bulk/vj-ds41-swarm/repo -I /srv/dev-bulk/vj-ds41-swarm/repo/ops/kernels -I /srv/dev-bulk/vj-ds41-swarm/repo/include -DSPLIT=4 -DAUX=0 -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -o \"/srv/dev-bulk/builds/m5n/release/work/wavesplit/b/v001.bundle\" -x hip /srv/dev-bulk/builds/m5n/release/work/wavesplit/wave.hip"
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "SPLIT": 2,
+        "AUX": 3
+      },
+      "ok": false,
+      "compile_ms": 1173.3,
+      "error": "failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -O3 -fuse-cuid=none -I /srv/dev-bulk/vj-ds41-swarm/repo -I /srv/dev-bulk/vj-ds41-swarm/repo/ops/kernels -I /srv/dev-bulk/vj-ds41-swarm/repo/include -DSPLIT=2 -DAUX=3 -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -o \"/srv/dev-bulk/builds/m5n/release/work/wavesplit/b/v002.bundle\" -x hip /srv/dev-bulk/builds/m5n/release/work/wavesplit/wave.hip"
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "SPLIT": 2,
+        "AUX": 0
+      },
+      "ok": false,
+      "compile_ms": 1073.4,
+      "error": "failed to execute:$MNT/coding/opt/therock-7.12/lib/llvm/bin/clang++  --offload-arch=gfx906  --cuda-device-only -O3 -fuse-cuid=none -I /srv/dev-bulk/vj-ds41-swarm/repo -I /srv/dev-bulk/vj-ds41-swarm/repo/ops/kernels -I /srv/dev-bulk/vj-ds41-swarm/repo/include -DSPLIT=2 -DAUX=0 -I/srv/dev-bulk/builds/m5n/release/src -DM5N_LONG_SWARM -DM5N_PACKED -o \"/srv/dev-bulk/builds/m5n/release/work/wavesplit/b/v003.bundle\" -x hip /srv/dev-bulk/builds/m5n/release/work/wavesplit/wave.hip"
+    }
+  ],
+  "survivors": []
+}

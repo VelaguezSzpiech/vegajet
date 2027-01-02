@@ -1,0 +1,6 @@
+import csv,glob,collections
+p=collections.defaultdict(list)
+for r in csv.DictReader(open(glob.glob('pmc4/*/*counter*')[0])):
+ if r['Kernel_Name']=='direct' and r['Counter_Name']=='SQ_LDS_BANK_CONFLICT':p['direct'].append((int(r['VGPR_Count']),int(float(r['Counter_Value']))))
+for i in range(23):
+ print(i+8,p['direct'][4*i],*[round(float(a[3])-float(a[4]),1)for a in [l.split() for l in open('wide3.log') if l.startswith('PASS ')][:92] if int(a[2])==8+i])

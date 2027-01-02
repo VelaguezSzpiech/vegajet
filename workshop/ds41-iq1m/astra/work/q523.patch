@@ -1,0 +1,44 @@
+diff --git a/ops/kernels/vj_ds41_iq1m_dense_f32.hip b/ops/kernels/vj_ds41_iq1m_dense_f32.hip
+index 479ffd4..fa2715d 100644
+--- a/ops/kernels/vj_ds41_iq1m_dense_f32.hip
++++ b/ops/kernels/vj_ds41_iq1m_dense_f32.hip
+@@ -9,6 +9,7 @@
+ #include <hip/hip_runtime.h>
+ #include <stdint.h>
+ #include "ops/kernels/vj_ds41_iq1m_dense_abi.hpp"
++#include "ops/kernels/vj_ds41_iq1m_q5_header.hpp"
+ 
+ using namespace vegajet::ds41_iq1m_dense_abi;
+ 
+@@ -53,17 +54,11 @@ __device__ __forceinline__ float eval_q5k_blk8_f32(GBytePtr __restrict__ blk,
+                                                    const float* __restrict__ x_lds,
+                                                    uint32_t t, uint32_t ib, uint32_t l,
+                                                    float acc) {
+-    const float d = ld_f16(blk);
+-    const float dmin = ld_f16(blk + 2u);
+-    uint32_t sc, m;
+-    if (ib < 4u) {
+-        sc = blk[4u + ib] & 63u;
+-        m = blk[8u + ib] & 63u;
+-    } else {
+-        const uint32_t b_hi = blk[8u + ib];
+-        sc = (b_hi & 0xFu) | ((blk[ib] >> 6) << 4);
+-        m = (b_hi >> 4) | ((blk[4u + ib] >> 6) << 4);
+-    }
++    // Like vj_ling_kq_moe, issue the entire header before choosing low/high
++    // fields. memcpy avoids aliasing the packed model through a vector type.
++    Q5Header h;
++    __builtin_memcpy(&h, blk, sizeof(h));
++    const auto f = q5_factors(h, ib);
+     const uint32_t qs_off = 48u + ((ib >> 1) << 5) + (l << 3);
+     const uint32_t qh_off = 16u + (l << 3);
+     const uint32_t nsh = (ib & 1u) << 2;
+@@ -91,7 +86,7 @@ __device__ __forceinline__ float eval_q5k_blk8_f32(GBytePtr __restrict__ blk,
+         dot = fmaf(static_cast<float>((w_hi >> (j << 3)) & 0x1Fu), xj, dot);
+         sx += xj;
+     }
+-    const float term = fmaf(d * static_cast<float>(sc), dot, -(dmin * static_cast<float>(m) * sx));
++    const float term = fmaf(f.scale, dot, -(f.minimum * sx));
+     return acc + term;
+ }
+ 

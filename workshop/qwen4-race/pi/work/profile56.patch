@@ -1,0 +1,27 @@
+diff --git a/tools/q4/vj_q4_engine.cpp b/tools/q4/vj_q4_engine.cpp
+index 3b88f0e4..4e023ceb 100644
+--- a/tools/q4/vj_q4_engine.cpp
++++ b/tools/q4/vj_q4_engine.cpp
+@@ -457,6 +457,22 @@ static void profile_steps(Q4Instance& eng) {
+         eng.expect = eng.draft_shape(4u, pos - 1u, 0, 0);
+         eng.mtp_step_batch({row(pos - 4u), row(pos - 3u), row(pos - 2u), row(pos - 1u)}, false, nullptr, true, 0);
+     });
++    // Start both keep counts at position zero to stay within the original
++    // sequence budget. The warmup seeds pending replay.
++    for (uint32_t keep : {8u, 3u}) {
++        eng.drop_prepared();
++        eng.reset_seq(0);
++        pos = 0;
++        run(keep == 8 ? "check 8 tokens, keep 8" : "check 8 tokens, keep 3", n, [&] {
++            std::vector<BatchToken> b;
++            b.reserve(kQ4MaxCheck);
++            for (uint32_t i = 0; i < kQ4MaxCheck; ++i) b.push_back(row(pos+i));
++            if (keep == kQ4MaxCheck) eng.expect = eng.verify_shape(kQ4MaxCheck, pos+2*kQ4MaxCheck-1);
++            eng.step_batch(b, true, nullptr, true);
++            eng.rollback_seq(0, keep, kQ4MaxCheck, pos);
++            pos += keep;
++        });
++    }
+ }
+ 
+ static int run_path_test(Q4Instance& eng, const std::string& file, uint32_t chunk, uint32_t n_tok) {

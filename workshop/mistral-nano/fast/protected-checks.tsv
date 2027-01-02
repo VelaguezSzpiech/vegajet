@@ -1,0 +1,1139 @@
+2026-12-28T21:43:56Z	1737/1737	new rail, all current builds
+2026-12-28T21:44:35Z	1737/1737	offline agents + replay
+2026-12-28T21:45:17Z	1737/1737	offline lane receipts
+2026-12-28T21:46:04Z	1737/1737	shared arena standalone
+2026-12-28T21:46:54Z	1737/1737	CPU lanes current
+2026-12-28T21:47:15Z	1737/1737	heat build rc=0
+2026-12-28T21:47:59Z	1737/1737	bench-v build rc=0
+2026-12-28T21:48:24Z	1737/1737	all pre-screen probes
+2026-12-28T21:48:40Z	1737/1737	before both1
+2026-12-28T21:49:00Z	1737/1737	before both2
+2026-12-28T21:50:17Z	1737/1737	integrated strip and routing sources
+2026-12-28T21:51:50Z	1737/1737	pack build rc=0
+2026-12-28T21:53:17Z	1737/1737	merged local manifest gate build rc=0
+2026-12-28T21:53:18Z	1737/1737	w4_pick build rc=0
+2026-12-28T21:53:18Z	1737/1737	w4_pick extract build rc=0
+2026-12-28T21:53:20Z	1737/1737	draft_w4 build rc=0
+2026-12-28T21:53:20Z	1737/1737	draft_w4 extract build rc=0
+2026-12-28T21:53:21Z	1737/1737	integrated-host build rc=0
+2026-12-28T21:53:21Z	1737/1737	route12 build rc=0
+2026-12-28T21:53:21Z	1737/1737	route12 extract build rc=0
+2026-12-28T21:53:53Z	1737/1737	route12 build rc=0
+2026-12-28T21:53:53Z	1737/1737	route12 extract build rc=0
+2026-12-28T21:53:55Z	1737/1737	once2 build rc=0
+2026-12-28T21:53:55Z	1737/1737	once2 extract build rc=0
+2026-12-28T21:53:56Z	1737/1737	once3 build rc=0
+2026-12-28T21:53:56Z	1737/1737	once3 extract build rc=0
+2026-12-28T21:53:58Z	1737/1737	once4 build rc=0
+2026-12-28T21:53:58Z	1737/1737	once4 extract build rc=0
+2026-12-28T21:53:59Z	1737/1737	once5 build rc=0
+2026-12-28T21:53:59Z	1737/1737	once5 extract build rc=0
+2026-12-28T21:54:01Z	1737/1737	once6 build rc=0
+2026-12-28T21:54:01Z	1737/1737	once6 extract build rc=0
+2026-12-28T21:54:02Z	1737/1737	once7 build rc=0
+2026-12-28T21:54:02Z	1737/1737	once7 extract build rc=0
+2026-12-28T21:54:04Z	1737/1737	once8 build rc=0
+2026-12-28T21:54:04Z	1737/1737	once8 extract build rc=0
+2026-12-28T21:54:05Z	1737/1737	once9 build rc=0
+2026-12-28T21:54:05Z	1737/1737	once9 extract build rc=0
+2026-12-28T21:54:07Z	1737/1737	once10 build rc=0
+2026-12-28T21:54:07Z	1737/1737	once10 extract build rc=0
+2026-12-28T21:54:08Z	1737/1737	once11 build rc=0
+2026-12-28T21:54:08Z	1737/1737	once11 extract build rc=0
+2026-12-28T21:54:10Z	1737/1737	once12 build rc=0
+2026-12-28T21:54:10Z	1737/1737	once12 extract build rc=0
+2026-12-28T21:54:43Z	1737/1737	w4_pick build rc=0
+2026-12-28T21:54:44Z	1737/1737	w4_pick extract build rc=0
+2026-12-28T21:54:45Z	1737/1737	draft_w4 build rc=0
+2026-12-28T21:54:45Z	1737/1737	draft_w4 extract build rc=0
+2026-12-28T21:54:46Z	1737/1737	route12 build rc=0
+2026-12-28T21:54:46Z	1737/1737	route12 extract build rc=0
+2026-12-28T21:54:48Z	1737/1737	once2 build rc=0
+2026-12-28T21:54:48Z	1737/1737	once2 extract build rc=0
+2026-12-28T21:54:50Z	1737/1737	once3 build rc=0
+2026-12-28T21:54:50Z	1737/1737	once3 extract build rc=0
+2026-12-28T21:54:51Z	1737/1737	once4 build rc=0
+2026-12-28T21:54:51Z	1737/1737	once4 extract build rc=0
+2026-12-28T21:54:53Z	1737/1737	once5 build rc=0
+2026-12-28T21:54:53Z	1737/1737	once5 extract build rc=0
+2026-12-28T21:54:54Z	1737/1737	once6 build rc=0
+2026-12-28T21:54:55Z	1737/1737	once6 extract build rc=0
+2026-12-28T21:54:56Z	1737/1737	once7 build rc=0
+2026-12-28T21:54:56Z	1737/1737	once7 extract build rc=0
+2026-12-28T21:54:57Z	1737/1737	route-sim build rc=0
+2026-12-28T21:54:57Z	1737/1737	once8 build rc=0
+2026-12-28T21:54:58Z	1737/1737	once8 extract build rc=0
+2026-12-28T21:54:58Z	1737/1737	dense-sim-4 build rc=0
+2026-12-28T21:54:59Z	1737/1737	once9 build rc=0
+2026-12-28T21:54:59Z	1737/1737	once9 extract build rc=0
+2026-12-28T21:55:00Z	1737/1737	route-cold build rc=0
+2026-12-28T21:55:00Z	1737/1737	once10 build rc=0
+2026-12-28T21:55:00Z	1737/1737	once10 extract build rc=0
+2026-12-28T21:55:01Z	1737/1737	dense-cold-4 build rc=0
+2026-12-28T21:55:02Z	1737/1737	once11 build rc=0
+2026-12-28T21:55:02Z	1737/1737	once11 extract build rc=0
+2026-12-28T21:55:04Z	1737/1737	once12 build rc=0
+2026-12-28T21:55:04Z	1737/1737	once12 extract build rc=0
+2026-12-28T21:55:06Z	1737/1737	dense-sim-8 build rc=0
+2026-12-28T21:55:10Z	1737/1737	dense-cold-8 build rc=0
+2026-12-28T21:55:15Z	1737/1737	dense-sim-12 build rc=0
+2026-12-28T21:55:19Z	1737/1737	dense-cold-12 build rc=0
+2026-12-28T21:55:24Z	1737/1737	dense-sim-3 build rc=0
+2026-12-28T21:55:28Z	1737/1737	dense-cold-3 build rc=0
+2026-12-28T21:55:32Z	1737/1737	dense-sim-2 build rc=0
+2026-12-28T21:55:36Z	1737/1737	dense-cold-2 build rc=0
+2026-12-28T21:55:41Z	1737/1737	dense-sim-5 build rc=0
+2026-12-28T21:55:45Z	1737/1737	dense-cold-5 build rc=0
+2026-12-28T21:55:50Z	1737/1737	dense-sim-6 build rc=0
+2026-12-28T21:55:53Z	1737/1737	head-bench build rc=0
+2026-12-28T21:55:54Z	1737/1737	dense-cold-6 build rc=0
+2026-12-28T21:55:59Z	1737/1737	dense-sim-7 build rc=0
+2026-12-28T21:55:59Z	1737/1737	before heads1
+2026-12-28T21:56:03Z	1737/1737	dense-cold-7 build rc=0
+2026-12-28T21:56:08Z	1737/1737	dense-sim-9 build rc=0
+2026-12-28T21:56:12Z	1737/1737	dense-cold-9 build rc=0
+2026-12-28T21:56:17Z	1737/1737	dense-sim-10 build rc=0
+2026-12-28T21:56:22Z	1737/1737	dense-cold-10 build rc=0
+2026-12-28T21:56:26Z	1737/1737	dense-sim-11 build rc=0
+2026-12-28T21:56:31Z	1737/1737	dense-cold-11 build rc=0
+2026-12-28T21:56:33Z	1737/1737	before dyn1-screen
+2026-12-28T21:58:49Z	1737/1737	compact dynamic
+2026-12-28T22:00:14Z	1737/1737	before roll1
+2026-12-28T22:00:52Z	1737/1737	dismissed completed workers, hold 1737
+2026-12-28T22:01:26Z	1737/1737	compact padded probe
+2026-12-28T22:01:46Z	1737/1737	before cdown1
+2026-12-28T22:04:56Z	1737/1737	bench-j build rc=0
+2026-12-28T22:04:59Z	1737/1737	bench-j-overlay
+2026-12-28T22:05:08Z	1737/1737	before heads2
+2026-12-28T22:05:25Z	1737/1737	before heads2
+2026-12-28T22:09:24Z	1737/1737	slim local manifest gate build rc=0
+2026-12-28T22:09:26Z	1737/1737	slim4 build rc=0
+2026-12-28T22:09:26Z	1737/1737	slim4-extract build rc=0
+2026-12-28T22:09:27Z	1737/1737	slim8 build rc=0
+2026-12-28T22:09:27Z	1737/1737	slim8-extract build rc=0
+2026-12-28T22:09:28Z	1737/1737	slim12 build rc=0
+2026-12-28T22:09:29Z	1737/1737	slim12-extract build rc=0
+2026-12-28T22:09:36Z	1737/1737	slim2 build rc=0
+2026-12-28T22:09:36Z	1737/1737	slim2-extract build rc=0
+2026-12-28T22:09:37Z	1737/1737	slim3 build rc=0
+2026-12-28T22:09:37Z	1737/1737	slim3-extract build rc=0
+2026-12-28T22:09:39Z	1737/1737	slim5 build rc=0
+2026-12-28T22:09:39Z	1737/1737	slim5-extract build rc=0
+2026-12-28T22:09:40Z	1737/1737	slim6 build rc=0
+2026-12-28T22:09:40Z	1737/1737	slim6-extract build rc=0
+2026-12-28T22:09:41Z	1737/1737	slim7 build rc=0
+2026-12-28T22:09:42Z	1737/1737	slim7-extract build rc=0
+2026-12-28T22:09:43Z	1737/1737	slim9 build rc=0
+2026-12-28T22:09:43Z	1737/1737	slim9-extract build rc=0
+2026-12-28T22:09:44Z	1737/1737	slim10 build rc=0
+2026-12-28T22:09:45Z	1737/1737	slim10-extract build rc=0
+2026-12-28T22:09:46Z	1737/1737	slim11 build rc=0
+2026-12-28T22:09:46Z	1737/1737	slim11-extract build rc=0
+2026-12-28T22:09:56Z	1737/1737	slim-cpu build rc=0
+2026-12-28T22:11:28Z	1737/1737	slim sim 4 build rc=0
+2026-12-28T22:11:32Z	1737/1737	slim cold 4 build rc=0
+2026-12-28T22:11:35Z	1737/1737	slim sim 8 build rc=0
+2026-12-28T22:11:39Z	1737/1737	slim cold 8 build rc=0
+2026-12-28T22:11:42Z	1737/1737	slim sim 12 build rc=0
+2026-12-28T22:11:46Z	1737/1737	slim cold 12 build rc=0
+2026-12-28T22:11:49Z	1737/1737	slim sim 2 build rc=0
+2026-12-28T22:11:52Z	1737/1737	slim cold 2 build rc=0
+2026-12-28T22:11:56Z	1737/1737	slim sim 3 build rc=0
+2026-12-28T22:11:59Z	1737/1737	slim cold 3 build rc=0
+2026-12-28T22:12:03Z	1737/1737	slim sim 5 build rc=0
+2026-12-28T22:12:07Z	1737/1737	slim cold 5 build rc=0
+2026-12-28T22:12:10Z	1737/1737	slim sim 6 build rc=0
+2026-12-28T22:12:14Z	1737/1737	slim cold 6 build rc=0
+2026-12-28T22:12:18Z	1737/1737	slim sim 7 build rc=0
+2026-12-28T22:12:21Z	1737/1737	slim cold 7 build rc=0
+2026-12-28T22:12:25Z	1737/1737	slim sim 9 build rc=0
+2026-12-28T22:12:28Z	1737/1737	slim cold 9 build rc=0
+2026-12-28T22:12:32Z	1737/1737	slim sim 10 build rc=0
+2026-12-28T22:12:35Z	1737/1737	slim cold 10 build rc=0
+2026-12-28T22:12:39Z	1737/1737	slim sim 11 build rc=0
+2026-12-28T22:12:42Z	1737/1737	slim cold 11 build rc=0
+2026-12-28T22:12:56Z	1737/1737	post-worker-A
+2026-12-28T22:13:17Z	1737/1737	tail oracle build rc=1
+2026-12-28T22:13:36Z	1737/1737	tail M=2 build rc=0
+2026-12-28T22:13:37Z	1737/1737	tail M=2 build rc=0
+2026-12-28T22:13:40Z	1737/1737	tail M=3 build rc=0
+2026-12-28T22:13:40Z	1737/1737	tail M=3 build rc=0
+2026-12-28T22:13:42Z	1737/1737	tail M=4 build rc=0
+2026-12-28T22:13:42Z	1737/1737	tail M=4 build rc=0
+2026-12-28T22:13:45Z	1737/1737	tail M=5 build rc=0
+2026-12-28T22:13:45Z	1737/1737	tail M=5 build rc=0
+2026-12-28T22:13:49Z	1737/1737	tail M=6 build rc=0
+2026-12-28T22:13:50Z	1737/1737	tail M=6 build rc=0
+2026-12-28T22:13:54Z	1737/1737	tail M=7 build rc=0
+2026-12-28T22:13:55Z	1737/1737	tail M=7 build rc=0
+2026-12-28T22:14:00Z	1737/1737	tail M=8 build rc=0
+2026-12-28T22:14:00Z	1737/1737	tail M=8 build rc=0
+2026-12-28T22:14:04Z	1737/1737	tail M=9 build rc=0
+2026-12-28T22:14:04Z	1737/1737	tail M=9 build rc=0
+2026-12-28T22:14:08Z	1737/1737	tail M=10 build rc=0
+2026-12-28T22:14:08Z	1737/1737	tail M=10 build rc=0
+2026-12-28T22:14:14Z	1737/1737	tail M=11 build rc=0
+2026-12-28T22:14:14Z	1737/1737	tail M=11 build rc=0
+2026-12-28T22:14:20Z	1737/1737	tail M=12 build rc=0
+2026-12-28T22:14:21Z	1737/1737	tail M=12 build rc=0
+2026-12-28T22:14:25Z	1737/1737	tail M=12 build rc=0
+2026-12-28T22:14:25Z	1737/1737	tail M=12 build rc=0
+2026-12-28T22:14:26Z	1737/1737	before dense-pmc2 card 1
+2026-12-28T22:14:26Z	1737/1737	before dense-pmc3 card 2
+2026-12-28T22:14:26Z	1737/1737	before dense-pmc1 card 0
+2026-12-28T22:14:32Z	1737/1737	tail oracle 2 build rc=0
+2026-12-28T22:14:37Z	1737/1737	tail oracle 3 build rc=0
+2026-12-28T22:14:42Z	1737/1737	tail oracle 4 build rc=0
+2026-12-28T22:14:45Z	1737/1737	tail oracle 5 build rc=0
+2026-12-28T22:14:46Z	1737/1737	before slim2 card 2
+2026-12-28T22:14:46Z	1737/1737	before slim1 card 1
+2026-12-28T22:14:46Z	1737/1737	before slim0 card 0
+2026-12-28T22:14:50Z	1737/1737	tail oracle 6 build rc=0
+2026-12-28T22:14:53Z	1737/1737	tail oracle 7 build rc=0
+2026-12-28T22:14:57Z	1737/1737	tail oracle 8 build rc=0
+2026-12-28T22:15:00Z	1737/1737	before slim-pmc0 card 0
+2026-12-28T22:15:00Z	1737/1737	before slim-pmc2 card 2
+2026-12-28T22:15:00Z	1737/1737	before slim-pmc1 card 1
+2026-12-28T22:15:00Z	1737/1737	tail oracle 9 build rc=0
+2026-12-28T22:15:03Z	1737/1737	tail oracle 10 build rc=0
+2026-12-28T22:15:07Z	1737/1737	tail oracle 11 build rc=0
+2026-12-28T22:15:09Z	1737/1737	tail oracle 12 build rc=0
+2026-12-28T22:15:13Z	1737/1737	tail oracle linked build rc=0
+2026-12-28T22:15:23Z	1737/1737	shared arena standalone
+2026-12-28T22:15:23Z	1737/1737	view2 build rc=0
+2026-12-28T22:15:23Z	1737/1737	before view2
+2026-12-28T22:15:32Z	1737/1737	before cdown-pmc1 card 1
+2026-12-28T22:15:32Z	1737/1737	before cdown-pmc0 card 0
+2026-12-28T22:15:32Z	1737/1737	before cdown-pmc2 card 2
+2026-12-28T22:15:54Z	1737/1737	before slim-recheck0 card 0
+2026-12-28T22:15:54Z	1737/1737	before slim-recheck2 card 2
+2026-12-28T22:15:54Z	1737/1737	before slim-recheck1 card 1
+2026-12-28T22:16:26Z	1737/1737	before latent1 card 1
+2026-12-28T22:16:26Z	1737/1737	before latent2 card 2
+2026-12-28T22:16:26Z	1737/1737	before latent0 card 0
+2026-12-28T22:16:41Z	1737/1737	bench-j2 build rc=0
+2026-12-28T22:16:45Z	1737/1737	bench-j2 overlay
+2026-12-28T22:17:44Z	1737/1737	tail oracle 2 build rc=0
+2026-12-28T22:17:47Z	1737/1737	tail oracle linked build rc=0
+2026-12-28T22:30:51Z	1737/1737	open4 M4 build rc=0
+2026-12-28T22:30:51Z	1737/1737	open4 M4 extract build rc=0
+2026-12-28T22:30:52Z	1737/1737	open4 M8 build rc=0
+2026-12-28T22:30:52Z	1737/1737	open4 M8 extract build rc=0
+2026-12-28T22:30:54Z	1737/1737	open4 M12 build rc=0
+2026-12-28T22:30:54Z	1737/1737	open4 M12 extract build rc=0
+2026-12-28T22:32:05Z	1737/1737	open4-sim-4 build rc=0
+2026-12-28T22:32:09Z	1737/1737	open4-cold-4 build rc=0
+2026-12-28T22:32:13Z	1737/1737	open4-sim-8 build rc=0
+2026-12-28T22:32:17Z	1737/1737	open4-cold-8 build rc=0
+2026-12-28T22:32:22Z	1737/1737	open4-sim-12 build rc=0
+2026-12-28T22:32:26Z	1737/1737	open4-cold-12 build rc=0
+2026-12-28T22:32:53Z	1737/1737	redtest-cpu build rc=0
+2026-12-28T22:33:01Z	1737/1737	redtest-stock_s4 build rc=0
+2026-12-28T22:33:02Z	1737/1737	redtest-cand_s4 build rc=0
+2026-12-28T22:33:04Z	1737/1737	redtest-stock_s8 build rc=0
+2026-12-28T22:33:05Z	1737/1737	redtest-cand_s8 build rc=0
+2026-12-28T22:33:09Z	1737/1737	redtest-probe-cold build rc=0
+2026-12-28T22:33:19Z	1737/1737	redtest-stock_s4 build rc=0
+2026-12-28T22:33:21Z	1737/1737	redtest-cand_s4 build rc=0
+2026-12-28T22:33:22Z	1737/1737	redtest-stock_s8 build rc=0
+2026-12-28T22:33:23Z	1737/1737	redtest-cand_s8 build rc=0
+2026-12-28T22:33:27Z	1737/1737	redtest-probe-cold build rc=0
+2026-12-28T22:33:51Z	1737/1737	redtest-complete
+2026-12-28T22:35:49Z	1737/1737	batchreal-complete
+2026-12-28T22:41:56Z	1737/1737	post joint2
+2026-12-28T22:42:01Z	1737/1737	before bw1-A card 1
+2026-12-28T22:42:01Z	1737/1737	before bw1-B card 2
+2026-12-28T22:42:10Z	1737/1737	before neon1 card 0
+2026-12-28T22:42:13Z	1737/1737	before open1 card 0
+2026-12-28T22:42:41Z	1737/1737	before pipe1 card 1
+2026-12-28T22:42:41Z	1737/1737	before bw1-C card 2
+2026-12-28T22:42:41Z	1737/1737	before cmp-follow card 0
+2026-12-28T22:43:01Z	1737/1737	before cmpbw1 card 1
+2026-12-28T22:43:01Z	1737/1737	before openbw1 card 0
+2026-12-28T22:43:07Z	1737/1737	open4 M2 build rc=0
+2026-12-28T22:43:07Z	1737/1737	open4 M2 extract build rc=0
+2026-12-28T22:43:08Z	1737/1737	open4 M3 build rc=0
+2026-12-28T22:43:09Z	1737/1737	open4 M3 extract build rc=0
+2026-12-28T22:43:10Z	1737/1737	open4 M5 build rc=0
+2026-12-28T22:43:10Z	1737/1737	open4 M5 extract build rc=0
+2026-12-28T22:43:12Z	1737/1737	open4 M6 build rc=0
+2026-12-28T22:43:12Z	1737/1737	open4 M6 extract build rc=0
+2026-12-28T22:43:13Z	1737/1737	tile m4 build rc=0
+2026-12-28T22:43:13Z	1737/1737	open4 M7 build rc=0
+2026-12-28T22:43:13Z	1737/1737	tile extract m4 build rc=0
+2026-12-28T22:43:13Z	1737/1737	open4 M7 extract build rc=0
+2026-12-28T22:43:15Z	1737/1737	tile m8 build rc=0
+2026-12-28T22:43:15Z	1737/1737	tile extract m8 build rc=0
+2026-12-28T22:43:15Z	1737/1737	open4 M9 build rc=0
+2026-12-28T22:43:15Z	1737/1737	open4 M9 extract build rc=0
+2026-12-28T22:43:16Z	1737/1737	tile m12 build rc=0
+2026-12-28T22:43:16Z	1737/1737	tile extract m12 build rc=0
+2026-12-28T22:43:16Z	1737/1737	open4 M10 build rc=0
+2026-12-28T22:43:16Z	1737/1737	open4 M10 extract build rc=0
+2026-12-28T22:43:18Z	1737/1737	open4 M11 build rc=0
+2026-12-28T22:43:18Z	1737/1737	open4 M11 extract build rc=0
+2026-12-28T22:43:23Z	1737/1737	open4-sim-2 build rc=0
+2026-12-28T22:43:26Z	1737/1737	open4-cold-2 build rc=0
+2026-12-28T22:43:30Z	1737/1737	open4-sim-3 build rc=0
+2026-12-28T22:43:35Z	1737/1737	open4-cold-3 build rc=0
+2026-12-28T22:43:38Z	1737/1737	open4-sim-5 build rc=0
+2026-12-28T22:43:42Z	1737/1737	before rank-0 card 0
+2026-12-28T22:43:42Z	1737/1737	before rank-1 card 1
+2026-12-28T22:43:42Z	1737/1737	before rank-2 card 2
+2026-12-28T22:43:42Z	1737/1737	open4-cold-5 build rc=0
+2026-12-28T22:43:46Z	1737/1737	open4-sim-6 build rc=0
+2026-12-28T22:43:50Z	1737/1737	open4-cold-6 build rc=0
+2026-12-28T22:43:54Z	1737/1737	open4-sim-7 build rc=0
+2026-12-28T22:43:54Z	1737/1737	tile m2 build rc=0
+2026-12-28T22:43:54Z	1737/1737	tile extract m2 build rc=0
+2026-12-28T22:43:55Z	1737/1737	tile m3 build rc=0
+2026-12-28T22:43:55Z	1737/1737	tile extract m3 build rc=0
+2026-12-28T22:43:57Z	1737/1737	tile m6 build rc=0
+2026-12-28T22:43:57Z	1737/1737	tile extract m6 build rc=0
+2026-12-28T22:43:57Z	1737/1737	open4-cold-7 build rc=0
+2026-12-28T22:43:58Z	1737/1737	tile m7 build rc=0
+2026-12-28T22:43:58Z	1737/1737	tile extract m7 build rc=0
+2026-12-28T22:44:01Z	1737/1737	open4-sim-9 build rc=0
+2026-12-28T22:44:05Z	1737/1737	open4-cold-9 build rc=0
+2026-12-28T22:44:08Z	1737/1737	open4-sim-10 build rc=0
+2026-12-28T22:44:12Z	1737/1737	open4-cold-10 build rc=0
+2026-12-28T22:44:16Z	1737/1737	open4-sim-11 build rc=0
+2026-12-28T22:44:20Z	1737/1737	open4-cold-11 build rc=0
+2026-12-28T22:44:29Z	1737/1737	before openfull card 0
+2026-12-28T22:45:23Z	1737/1737	before opening-alt2 card 2
+2026-12-28T22:45:23Z	1737/1737	before opening-alt1 card 1
+2026-12-28T22:45:51Z	1737/1737	prefill64 capped pr32 build rc=0
+2026-12-28T22:45:51Z	1737/1737	prefill64 extract pr32 build rc=0
+2026-12-28T22:45:52Z	1737/1737	prefill64 capped prwide build rc=0
+2026-12-28T22:45:52Z	1737/1737	prefill64 extract prwide build rc=0
+2026-12-28T22:45:54Z	1737/1737	prefill64 capped ar_prefill build rc=0
+2026-12-28T22:45:54Z	1737/1737	prefill64 extract ar_prefill build rc=0
+2026-12-28T22:45:56Z	1737/1737	prefill64 capped xpup build rc=0
+2026-12-28T22:45:56Z	1737/1737	prefill64 extract xpup build rc=0
+2026-12-28T22:45:58Z	1737/1737	prefill64 capped xpdn build rc=0
+2026-12-28T22:45:58Z	1737/1737	prefill64 extract xpdn build rc=0
+2026-12-28T22:46:00Z	1737/1737	prefill64 capped gemm_q8_wide build rc=0
+2026-12-28T22:46:00Z	1737/1737	prefill64 extract gemm_q8_wide build rc=0
+2026-12-28T22:46:08Z	1737/1737	before openbw2 card 0
+2026-12-28T22:46:08Z	1737/1737	before cmpbw2 card 2
+2026-12-28T22:49:05Z	1737/1737	tile m4 build rc=0
+2026-12-28T22:49:05Z	1737/1737	tile extract m4 build rc=0
+2026-12-28T22:49:06Z	1737/1737	tile m8 build rc=0
+2026-12-28T22:49:07Z	1737/1737	tile extract m8 build rc=0
+2026-12-28T22:49:13Z	1737/1737	tile m2 build rc=0
+2026-12-28T22:49:13Z	1737/1737	tile extract m2 build rc=0
+2026-12-28T22:49:14Z	1737/1737	tile m3 build rc=0
+2026-12-28T22:49:14Z	1737/1737	tile extract m3 build rc=0
+2026-12-28T22:49:16Z	1737/1737	tile m5 build rc=0
+2026-12-28T22:49:16Z	1737/1737	tile extract m5 build rc=0
+2026-12-28T22:49:18Z	1737/1737	tile m6 build rc=0
+2026-12-28T22:49:18Z	1737/1737	tile extract m6 build rc=0
+2026-12-28T22:49:42Z	1737/1737	chunk5-11 build rc=0
+2026-12-28T22:49:44Z	1737/1737	before chunk1 card 0
+2026-12-28T22:49:45Z	1737/1737	tile m9 build rc=0
+2026-12-28T22:49:45Z	1737/1737	tile extract m9 build rc=0
+2026-12-28T22:49:47Z	1737/1737	tile m10 build rc=0
+2026-12-28T22:49:47Z	1737/1737	tile extract m10 build rc=0
+2026-12-28T22:49:48Z	1737/1737	tile m11 build rc=0
+2026-12-28T22:49:48Z	1737/1737	tile extract m11 build rc=0
+2026-12-28T22:49:50Z	1737/1737	tile m12 build rc=0
+2026-12-28T22:49:50Z	1737/1737	tile extract m12 build rc=0
+2026-12-28T22:50:26Z	1737/1737	moe-up build rc=1
+2026-12-28T22:50:35Z	1737/1737	moe-up build rc=0
+2026-12-28T22:50:35Z	1737/1737	moe-unbundle build rc=0
+2026-12-28T22:51:57Z	1737/1737	moe-up build rc=0
+2026-12-28T22:51:57Z	1737/1737	moe-unbundle build rc=0
+2026-12-28T22:53:38Z	1737/1737	bench-d3 build rc=1
+2026-12-28T22:54:29Z	1737/1737	latent-up build rc=0
+2026-12-28T22:54:29Z	1737/1737	latent-unbundle build rc=0
+2026-12-28T22:54:33Z	1737/1737	bench-d3b build rc=0
+2026-12-28T22:54:38Z	1737/1737	bench-d3b overlay
+2026-12-28T22:56:11Z	1737/1737	turbomass-tests build rc=1
+2026-12-28T22:56:20Z	1737/1737	turbomass-tests build rc=0
+2026-12-28T22:58:04Z	1737/1737	turbomass-extract build rc=0
+2026-12-28T22:58:42Z	1737/1737	turbomass-d3-w1 build rc=0
+2026-12-28T22:58:55Z	1737/1737	turbomass-d3-w2 build rc=0
+2026-12-28T22:59:01Z	1737/1737	latent-up build rc=0
+2026-12-28T22:59:01Z	1737/1737	latent-unbundle build rc=0
+2026-12-28T22:59:07Z	1737/1737	turbomass-d3-w3 build rc=0
+2026-12-28T23:00:00Z	1737/1737	bench-d4 build rc=0
+2026-12-28T23:00:07Z	1737/1737	bench-d4 overlay
+2026-12-28T23:00:44Z	1737/1737	latent-up build rc=1
+2026-12-28T23:00:59Z	1737/1737	latent-up build rc=0
+2026-12-28T23:01:00Z	1737/1737	latent-unbundle build rc=0
+2026-12-28T23:02:10Z	1737/1737	latent-iron
+2026-12-28T23:02:33Z	1737/1737	wide-policy build rc=0
+2026-12-28T23:03:21Z	1737/1737	stage-up build rc=0
+2026-12-28T23:03:21Z	1737/1737	stage-unbundle build rc=0
+2026-12-28T23:03:22Z	1737/1737	turbomass-study build rc=0
+2026-12-28T23:03:43Z	1737/1737	stage-up build rc=0
+2026-12-28T23:03:43Z	1737/1737	stage-unbundle build rc=0
+2026-12-28T23:05:03Z	1737/1737	bench-d5 build rc=0
+2026-12-28T23:05:07Z	1737/1737	bench-d5 overlay
+2026-12-28T23:05:14Z	1737/1737	jointD5 before load
+2026-12-28T23:06:50Z	1737/1737	latcheck-mix-test build rc=0
+2026-12-28T23:06:50Z	1737/1737	latcheck-mix-unbundle build rc=0
+2026-12-28T23:08:09Z	1737/1737	solo p1 build rc=0
+2026-12-28T23:08:10Z	1737/1737	solo unbundle p1 build rc=0
+2026-12-28T23:08:11Z	1737/1737	solo p2 build rc=0
+2026-12-28T23:08:11Z	1737/1737	solo unbundle p2 build rc=0
+2026-12-28T23:08:13Z	1737/1737	solo p3 build rc=0
+2026-12-28T23:08:13Z	1737/1737	solo unbundle p3 build rc=0
+2026-12-28T23:08:29Z	1737/1737	solo p1 build rc=0
+2026-12-28T23:08:29Z	1737/1737	solo unbundle p1 build rc=0
+2026-12-28T23:08:31Z	1737/1737	solo p2 build rc=0
+2026-12-28T23:08:31Z	1737/1737	solo unbundle p2 build rc=0
+2026-12-28T23:08:57Z	1737/1737	solo p1 build rc=0
+2026-12-28T23:08:57Z	1737/1737	solo unbundle p1 build rc=0
+2026-12-28T23:08:58Z	1737/1737	solo p2 build rc=0
+2026-12-28T23:08:58Z	1737/1737	solo unbundle p2 build rc=0
+2026-12-28T23:09:28Z	1737/1737	latcheck-cpu-build build rc=1
+2026-12-28T23:10:01Z	1737/1737	latcheck-cpu-build build rc=0
+2026-12-28T23:10:02Z	1737/1737	lds2-sim-up build rc=0
+2026-12-28T23:10:05Z	1737/1737	lds2-sim-down build rc=0
+2026-12-28T23:10:09Z	1737/1737	lds2-cold-up build rc=0
+2026-12-28T23:10:12Z	1737/1737	lds2-cold-down build rc=0
+2026-12-28T23:10:16Z	1737/1737	latcheck-cpu-build build rc=0
+2026-12-28T23:10:31Z	1737/1737	latcheck-cpu-build build rc=0
+2026-12-28T23:12:31Z	1737/1737	recur-up build rc=0
+2026-12-28T23:12:31Z	1737/1737	recur-unbundle build rc=0
+2026-12-28T23:12:38Z	1737/1737	stage-up build rc=0
+2026-12-28T23:12:39Z	1737/1737	stage-unbundle build rc=0
+2026-12-28T23:14:00Z	1737/1737	stage-up build rc=0
+2026-12-28T23:14:00Z	1737/1737	stage-unbundle build rc=0
+2026-12-28T23:14:35Z	1737/1737	mass-cpu build rc=0
+2026-12-28T23:14:46Z	1737/1737	stage-up build rc=0
+2026-12-28T23:14:46Z	1737/1737	stage-unbundle build rc=0
+2026-12-28T23:15:00Z	1737/1737	bench-d6 build rc=1
+2026-12-28T23:15:17Z	1737/1737	stage-up build rc=0
+2026-12-28T23:15:17Z	1737/1737	stage-unbundle build rc=0
+2026-12-28T23:15:48Z	1737/1737	sh2-sim-up build rc=0
+2026-12-28T23:15:52Z	1737/1737	sh2-sim-down build rc=0
+2026-12-28T23:15:55Z	1737/1737	stageprobe-stock-co build rc=0
+2026-12-28T23:15:55Z	1737/1737	stageprobe-stock-unbundle build rc=0
+2026-12-28T23:15:56Z	1737/1737	sh2-cold-up build rc=0
+2026-12-28T23:15:57Z	1737/1737	stageprobe-stage-co build rc=0
+2026-12-28T23:15:57Z	1737/1737	stageprobe-stage-unbundle build rc=0
+2026-12-28T23:15:58Z	1737/1737	bench-d6b build rc=0
+2026-12-28T23:16:01Z	1737/1737	sh2-cold-down build rc=0
+2026-12-28T23:16:01Z	1737/1737	before soloA card 0
+2026-12-28T23:16:02Z	1737/1737	bench-d6b overlay
+2026-12-28T23:16:08Z	1737/1737	lds1-sim-up build rc=0
+2026-12-28T23:16:13Z	1737/1737	lds1-sim-down build rc=0
+2026-12-28T23:16:16Z	1737/1737	before soloB card 0
+2026-12-28T23:16:16Z	1737/1737	before soloP card 1
+2026-12-28T23:16:17Z	1737/1737	lds1-cold-up build rc=0
+2026-12-28T23:16:21Z	1737/1737	lds1-cold-down build rc=0
+2026-12-28T23:16:29Z	1737/1737	sh1-sim-up build rc=0
+2026-12-28T23:16:33Z	1737/1737	sh1-sim-down build rc=0
+2026-12-28T23:16:37Z	1737/1737	sh1-cold-up build rc=0
+2026-12-28T23:16:38Z	1737/1737	before soloC card 0
+2026-12-28T23:16:42Z	1737/1737	sh1-cold-down build rc=0
+2026-12-28T23:16:57Z	1737/1737	before soloRank2 card 2
+2026-12-28T23:16:57Z	1737/1737	before soloD card 0
+2026-12-28T23:17:31Z	1737/1737	open4-sim-1 build rc=0
+2026-12-28T23:17:35Z	1737/1737	open4-cold-1 build rc=0
+2026-12-28T23:17:43Z	1737/1737	before soloGateP card 2
+2026-12-28T23:17:43Z	1737/1737	before soloGate card 0
+2026-12-28T23:18:00Z	1737/1737	latentprobe-stock-hip build rc=0
+2026-12-28T23:18:00Z	1737/1737	latentprobe-stock-unbundle build rc=0
+2026-12-28T23:18:02Z	1737/1737	latentprobe-latent-hip build rc=0
+2026-12-28T23:18:02Z	1737/1737	latentprobe-latent-unbundle build rc=0
+2026-12-28T23:18:03Z	1737/1737	latentprobe-flush-hip build rc=0
+2026-12-28T23:18:03Z	1737/1737	latentprobe-flush-unbundle build rc=0
+2026-12-28T23:18:11Z	1737/1737	latentprobe-host build rc=0
+2026-12-28T23:18:55Z	1737/1737	lat-test build rc=0
+2026-12-28T23:18:57Z	1737/1737	bench-q6 build rc=0
+2026-12-28T23:19:01Z	1737/1737	bench-q6 overlay
+2026-12-28T23:19:55Z	1737/1737	lat-test build rc=0
+2026-12-28T23:20:01Z	1737/1737	latent-up build rc=0
+2026-12-28T23:20:01Z	1737/1737	latent-unbundle build rc=0
+2026-12-28T23:20:15Z	1737/1737	lat-test build rc=0
+2026-12-28T23:20:22Z	1737/1737	before latf32 card 0
+2026-12-28T23:20:27Z	1737/1737	stageprobe-stock-hipcc build rc=0
+2026-12-28T23:20:27Z	1737/1737	stageprobe-stock-unbundle build rc=0
+2026-12-28T23:20:29Z	1737/1737	stageprobe-stage-hipcc build rc=0
+2026-12-28T23:20:29Z	1737/1737	stageprobe-stage-unbundle build rc=0
+2026-12-28T23:20:30Z	1737/1737	stageprobe-flush-hipcc build rc=0
+2026-12-28T23:20:30Z	1737/1737	stageprobe-flush-unbundle build rc=0
+2026-12-28T23:20:31Z	1737/1737	stageprobe-extract build rc=0
+2026-12-28T23:20:36Z	1737/1737	stageprobe-host build rc=1
+2026-12-28T23:20:47Z	1737/1737	stageprobe-stock-hipcc build rc=0
+2026-12-28T23:20:47Z	1737/1737	stageprobe-stock-unbundle build rc=0
+2026-12-28T23:20:49Z	1737/1737	stageprobe-stage-hipcc build rc=0
+2026-12-28T23:20:49Z	1737/1737	stageprobe-stage-unbundle build rc=0
+2026-12-28T23:20:50Z	1737/1737	stageprobe-flush-hipcc build rc=0
+2026-12-28T23:20:51Z	1737/1737	stageprobe-flush-unbundle build rc=0
+2026-12-28T23:20:51Z	1737/1737	stageprobe-extract build rc=0
+2026-12-28T23:21:00Z	1737/1737	stageprobe-host build rc=0
+2026-12-28T23:21:21Z	1737/1737	stageprobe-stock-hipcc build rc=0
+2026-12-28T23:21:21Z	1737/1737	stageprobe-stock-unbundle build rc=0
+2026-12-28T23:21:22Z	1737/1737	stageprobe-stage-hipcc build rc=0
+2026-12-28T23:21:23Z	1737/1737	stageprobe-stage-unbundle build rc=0
+2026-12-28T23:21:24Z	1737/1737	stageprobe-flush-hipcc build rc=0
+2026-12-28T23:21:24Z	1737/1737	stageprobe-flush-unbundle build rc=0
+2026-12-28T23:21:24Z	1737/1737	stageprobe-extract build rc=0
+2026-12-28T23:21:33Z	1737/1737	stageprobe-host build rc=0
+2026-12-28T23:22:17Z	1737/1737	recur-up build rc=1
+2026-12-28T23:22:35Z	1737/1737	recur-up build rc=0
+2026-12-28T23:22:35Z	1737/1737	recur-unbundle build rc=0
+2026-12-28T23:22:37Z	1737/1737	before stage1 card 0
+2026-12-28T23:22:47Z	1737/1737	recur-up build rc=0
+2026-12-28T23:22:47Z	1737/1737	recur-unbundle build rc=0
+2026-12-28T23:24:13Z	1737/1737	recur-up build rc=0
+2026-12-28T23:24:13Z	1737/1737	recur-unbundle build rc=0
+2026-12-28T23:24:25Z	1737/1737	quick-up build rc=0
+2026-12-28T23:24:25Z	1737/1737	quick-unbundle build rc=0
+2026-12-28T23:24:42Z	1737/1737	quick-up build rc=0
+2026-12-28T23:24:42Z	1737/1737	quick-unbundle build rc=0
+2026-12-28T23:25:29Z	1737/1737	recur-up build rc=0
+2026-12-28T23:25:29Z	1737/1737	recur-unbundle build rc=0
+2026-12-28T23:25:32Z	1737/1737	recur-up build rc=0
+2026-12-28T23:25:32Z	1737/1737	recur-unbundle build rc=0
+2026-12-28T23:26:15Z	1737/1737	scalarprobe build rc=0
+2026-12-28T23:26:34Z	1737/1737	recur-up build rc=0
+2026-12-28T23:26:34Z	1737/1737	recur-unbundle build rc=0
+2026-12-28T23:27:03Z	1737/1737	scalarprobe build rc=0
+2026-12-28T23:27:12Z	1737/1737	before quickrow card 0
+2026-12-28T23:27:26Z	1737/1737	recur-up build rc=0
+2026-12-28T23:27:27Z	1737/1737	recur-unbundle build rc=0
+2026-12-28T23:27:49Z	1737/1737	recur-up build rc=0
+2026-12-28T23:27:49Z	1737/1737	recur-unbundle build rc=0
+2026-12-28T23:27:57Z	1737/1737	before recurr64 card 0
+2026-12-28T23:28:39Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:28:39Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:28:41Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:28:41Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:29:41Z	1737/1737	bench-wave1 build rc=0
+2026-12-28T23:29:45Z	1737/1737	bench-wave1 overlay
+2026-12-28T23:29:51Z	1737/1737	turbocpu-test-off build rc=1
+2026-12-28T23:30:05Z	1737/1737	before jointWave1
+2026-12-28T23:30:06Z	1737/1737	turbocpu-test-off build rc=0
+2026-12-28T23:30:13Z	1737/1737	turbocpu-test-fast build rc=0
+2026-12-28T23:36:50Z	1737/1737	fast-q8-release-build build rc=1
+2026-12-28T23:38:13Z	1737/1737	turboattn-emu-ref build rc=1
+2026-12-28T23:38:22Z	1737/1737	turboattn-emu-ref build rc=0
+2026-12-28T23:38:24Z	1737/1737	turboattn-test-avx2 build rc=1
+2026-12-28T23:38:38Z	1737/1737	turboattn-emu-ref build rc=0
+2026-12-28T23:38:40Z	1737/1737	turboattn-test-avx2 build rc=0
+2026-12-28T23:38:42Z	1737/1737	turboattn-test-scalar build rc=0
+2026-12-28T23:39:21Z	1737/1737	turboattn-emu-ref build rc=0
+2026-12-28T23:39:23Z	1737/1737	turboattn-test-avx2 build rc=0
+2026-12-28T23:39:25Z	1737/1737	turboattn-test-scalar build rc=0
+2026-12-28T23:39:36Z	1737/1737	candidate-q8-resume build rc=0
+2026-12-28T23:40:23Z	1737/1737	pre-promotion q8 wave1
+2026-12-28T23:40:59Z	1737/1737	w1-fast_suffix build rc=1
+2026-12-28T23:41:25Z	1737/1737	w1-fast_suffix build rc=0
+2026-12-28T23:41:30Z	1737/1737	w1-fast_policy build rc=0
+2026-12-28T23:41:32Z	1737/1737	w1-arena build rc=0
+2026-12-28T23:41:35Z	1737/1737	w1-wide_sched build rc=0
+2026-12-28T23:41:38Z	1737/1737	w1-heat build rc=0
+2026-12-28T23:41:46Z	1737/1737	before Q8 commit
+2026-12-28T23:41:46Z	1737/1737	Q8 promoted locally
+2026-12-28T23:42:19Z	1737/1737	cpu-kl-probe build rc=0
+2026-12-28T23:43:15Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:43:15Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:43:16Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:43:16Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:43:53Z	1737/1737	turboindex_rel build rc=0
+2026-12-28T23:43:59Z	1737/1737	turboindex_asan build rc=0
+2026-12-28T23:44:40Z	1737/1737	turboindex_hdr build rc=1
+2026-12-28T23:44:44Z	1737/1737	turboindex_hdr build rc=0
+2026-12-28T23:46:57Z	1737/1737	cpu-kl-validate build rc=1
+2026-12-28T23:47:12Z	1737/1737	cpu-kl-validate build rc=0
+2026-12-28T23:48:22Z	1737/1737	cpu-kl-evaluate build rc=0
+2026-12-28T23:48:55Z	1737/1737	collapse-neon build rc=1
+2026-12-28T23:49:14Z	1737/1737	collapse-neon build rc=1
+2026-12-28T23:49:41Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:49:41Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:49:43Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:49:43Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:50:35Z	1737/1737	post-collapse-probe build rc=1
+2026-12-28T23:50:45Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:50:45Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:50:46Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:50:46Z	1737/1737	collapse-neon build rc=0
+2026-12-28T23:50:54Z	1737/1737	post-collapse-probe build rc=0
+2026-12-28T23:51:18Z	1737/1737	before finalcollapse card 0
+2026-12-28T23:52:10Z	1737/1737	separate gguf loader build rc=0
+2026-12-28T23:53:27Z	1737/1737	row_mix_i8 build rc=0
+2026-12-28T23:53:27Z	1737/1737	row_mix_i8 unbundle build rc=0
+2026-12-28T23:53:29Z	1737/1737	i8down4 build rc=0
+2026-12-28T23:53:29Z	1737/1737	i8down4 unbundle build rc=0
+2026-12-28T23:53:31Z	1737/1737	i8down8 build rc=0
+2026-12-28T23:53:31Z	1737/1737	i8down8 unbundle build rc=0
+2026-12-28T23:53:33Z	1737/1737	latent_i8 build rc=0
+2026-12-28T23:53:33Z	1737/1737	latent_i8 unbundle build rc=0
+2026-12-28T23:54:18Z	1737/1737	row_mix_i8 build rc=0
+2026-12-28T23:54:18Z	1737/1737	row_mix_i8 unbundle build rc=0
+2026-12-28T23:54:20Z	1737/1737	i8down4 build rc=0
+2026-12-28T23:54:20Z	1737/1737	i8down4 unbundle build rc=0
+2026-12-28T23:54:22Z	1737/1737	i8down8 build rc=0
+2026-12-28T23:54:22Z	1737/1737	i8down8 unbundle build rc=0
+2026-12-28T23:55:07Z	1737/1737	row_mix_i8 build rc=0
+2026-12-28T23:55:07Z	1737/1737	row_mix_i8 unbundle build rc=0
+2026-12-28T23:55:09Z	1737/1737	i8down4 build rc=0
+2026-12-28T23:55:09Z	1737/1737	i8down4 unbundle build rc=0
+2026-12-28T23:55:10Z	1737/1737	i8down8 build rc=0
+2026-12-28T23:55:11Z	1737/1737	i8down8 unbundle build rc=0
+2026-12-28T23:57:39Z	1737/1737	row-test build rc=0
+2026-12-28T23:58:07Z	1737/1737	prod-turbo build rc=0
+2026-12-28T23:58:10Z	1737/1737	bench-wave2 build rc=0
+2026-12-28T23:58:19Z	1737/1737	i8down4 build rc=0
+2026-12-28T23:58:19Z	1737/1737	i8down4 unbundle build rc=0
+2026-12-28T23:58:19Z	1737/1737	block-1m-neon build rc=0
+2026-12-28T23:58:20Z	1737/1737	block-1m-extract build rc=0
+2026-12-28T23:58:21Z	1737/1737	i8down8 build rc=0
+2026-12-28T23:58:21Z	1737/1737	i8down8 unbundle build rc=0
+2026-12-28T23:59:07Z	1737/1737	candidate-turbo build rc=0
+2026-12-28T23:59:10Z	1737/1737	candidate-turbo final bank
+2026-12-28T23:59:12Z	1737/1737	bench-wave2 build rc=0
+2026-12-28T23:59:16Z	1737/1737	bench-wave2 final bank
+2026-12-28T23:59:42Z	1737/1737	row-codec-all build rc=0
+2026-12-28T23:59:46Z	1737/1737	i8-expert-probe build rc=1
+2026-12-29T00:00:18Z	1737/1737	turbo-probe build rc=0
+2026-12-29T00:00:36Z	1737/1737	i8-expert-probe build rc=0
+2026-12-29T00:01:14Z	1737/1737	i8-expert-probe build rc=0
+2026-12-29T00:01:17Z	1737/1737	lane-local-forecast build rc=0
+2026-12-29T00:01:54Z	1737/1737	row_mix_i8 build rc=0
+2026-12-29T00:01:54Z	1737/1737	row_mix_i8 unbundle build rc=0
+2026-12-29T00:01:55Z	1737/1737	i8down4 build rc=0
+2026-12-29T00:01:55Z	1737/1737	i8down4 unbundle build rc=0
+2026-12-29T00:01:57Z	1737/1737	i8down8 build rc=0
+2026-12-29T00:01:57Z	1737/1737	i8down8 unbundle build rc=0
+2026-12-29T00:02:11Z	1737/1737	i8-expert-probe build rc=0
+2026-12-29T00:02:24Z	1737/1737	before turboexchange card 0
+2026-12-29T00:02:31Z	1737/1737	candidate-turbo build rc=0
+2026-12-29T00:02:35Z	1737/1737	candidate-turbo final bank
+2026-12-29T00:02:37Z	1737/1737	bench-wave2 build rc=0
+2026-12-29T00:02:41Z	1737/1737	bench-wave2 final bank
+2026-12-29T00:03:28Z	1737/1737	before jointWave2
+2026-12-29T00:08:58Z	1737/1737	candidate-turbo build rc=0
+2026-12-29T00:09:01Z	1737/1737	bench-wave2 build rc=0
+2026-12-29T00:09:02Z	1737/1737	candidate-turbo final bank
+2026-12-29T00:09:04Z	1737/1737	bench-wave2 final bank
+2026-12-29T00:09:07Z	1737/1737	before jointWave2b
+2026-12-29T00:09:25Z	1737/1737	Staged fast_lease build rc=0
+2026-12-29T00:09:26Z	1737/1737	staged q8 host build rc=1
+2026-12-29T00:09:28Z	1737/1737	Staged fast_checkpoint build rc=0
+2026-12-29T00:09:28Z	1737/1737	Staged arena build rc=0
+2026-12-29T00:09:29Z	1737/1737	Staged wide_sched build rc=1
+2026-12-29T00:09:42Z	1737/1737	Staged fast_lease build rc=0
+2026-12-29T00:09:45Z	1737/1737	Staged fast_checkpoint build rc=0
+2026-12-29T00:09:46Z	1737/1737	Staged arena build rc=0
+2026-12-29T00:09:48Z	1737/1737	Staged wide_sched build rc=0
+2026-12-29T00:10:05Z	1737/1737	staged q8 host build rc=0
+2026-12-29T00:10:08Z	1737/1737	staged q8 modules
+2026-12-29T00:10:37Z	1737/1737	staged turbo host build rc=0
+2026-12-29T00:10:41Z	1737/1737	staged turbo modules
+2026-12-29T00:13:02Z	1737/1737	mixed-width-epoch build rc=0
+2026-12-29T00:13:03Z	1737/1737	post failed Wave2b safe release
+2026-12-29T00:13:17Z	1737/1737	candidate-turbo build rc=0
+2026-12-29T00:13:20Z	1737/1737	candidate-turbo final bank
+2026-12-29T00:13:21Z	1737/1737	bench-wave2 build rc=0
+2026-12-29T00:13:25Z	1737/1737	bench-wave2 final bank
+2026-12-29T00:13:30Z	1737/1737	before jointWave2c
+2026-12-29T00:13:43Z	1737/1737	fastlease-cpp build rc=1
+2026-12-29T00:14:00Z	1737/1737	fastlease-cpp build rc=0
+2026-12-29T00:14:25Z	1737/1737	fastlease-q8 build rc=0
+2026-12-29T00:14:31Z	1737/1737	fastlease-turbo build rc=0
+2026-12-29T00:14:31Z	1737/1737	fastlease-py build rc=0
+2026-12-29T00:22:40Z	1737/1737	staged q8 host build rc=0
+2026-12-29T00:22:43Z	1737/1737	staged q8 modules
+2026-12-29T00:22:46Z	1737/1737	Staged fast_lease build rc=0
+2026-12-29T00:22:49Z	1737/1737	Staged fast_checkpoint build rc=0
+2026-12-29T00:22:50Z	1737/1737	Staged arena build rc=0
+2026-12-29T00:22:53Z	1737/1737	Staged wide_sched build rc=0
+2026-12-29T00:23:09Z	1737/1737	staged turbo host build rc=0
+2026-12-29T00:23:13Z	1737/1737	staged turbo modules
+2026-12-29T00:25:28Z	1737/1737	wiringcheck-lease build rc=1
+2026-12-29T00:25:30Z	1737/1737	wiringcheck-lease build rc=0
+2026-12-29T00:25:34Z	1737/1737	wiringcheck-ckpt build rc=0
+2026-12-29T00:26:22Z	1737/1737	admitfinal-lease-arena build rc=0
+2026-12-29T00:26:24Z	1737/1737	admitfinal-lease-plain build rc=1
+2026-12-29T00:26:28Z	1737/1737	admitfinal-ckpt build rc=0
+2026-12-29T00:26:29Z	1737/1737	admitfinal-arena build rc=0
+2026-12-29T00:26:29Z	1737/1737	admitfinal-interleave build rc=1
+2026-12-29T00:27:06Z	1737/1737	Wave 3 staged image build rc=0
+2026-12-29T00:27:10Z	1737/1737	admitfinal-engine-q8 build rc=1
+2026-12-29T00:27:16Z	1737/1737	admitfinal-engine-turbo build rc=1
+2026-12-29T00:27:50Z	1737/1737	admitfinal-engine-q8 build rc=0
+2026-12-29T00:27:55Z	1737/1737	pre Wave 2 opt-in promotion
+2026-12-29T00:27:55Z	1737/1737	post Wave 2 opt-in promotion
+2026-12-29T00:28:01Z	1737/1737	before unchanged swarm regression
+2026-12-29T00:28:17Z	1737/1737	admitfinal-engine-turbo build rc=0
+2026-12-29T00:28:21Z	1737/1737	admitfinal-interleave build rc=0
+2026-12-29T00:28:27Z	1737/1737	admitfinal-retained build rc=0
+2026-12-29T00:28:32Z	1737/1737	admitfinal-sdisk build rc=0
+2026-12-29T00:28:36Z	1737/1737	admitfinal-wide build rc=0
+2026-12-29T00:29:21Z	1737/1737	admitfinal-cpu build rc=1
+2026-12-29T00:29:32Z	1737/1737	admitfinal-cpu build rc=1
+2026-12-29T00:29:51Z	1737/1737	admitfinal-cpu build rc=0
+2026-12-29T00:30:03Z	1737/1737	wiringcheck-lease-2 build rc=0
+2026-12-29T00:30:06Z	1737/1737	wiringcheck-ckpt-2 build rc=0
+2026-12-29T00:30:11Z	1737/1737	admitfinal-cpu build rc=0
+2026-12-29T00:30:23Z	1737/1737	wiringcheck-clk build rc=0
+2026-12-29T00:31:41Z	1737/1737	live regression staged vs unchanged
+2026-12-29T00:32:02Z	1737/1737	before Wave 3 install
+2026-12-29T00:32:02Z	1737/1737	after Wave 3 install
+2026-12-29T00:32:13Z	1737/1737	after original swarm regression
+2026-12-29T00:32:19Z	1737/1737	before installed fast server
+2026-12-29T00:37:19Z	1737/1737	before Wave 3 verified checkpoint
+2026-12-29T00:37:28Z	1737/1737	post Wave 3 verified wiring commit
+2026-12-29T00:39:30Z	1737/1737	pair_down standalone build rc=0
+2026-12-29T00:39:30Z	1737/1737	pair_down extract build rc=0
+2026-12-29T00:40:18Z	1737/1737	Path B M1-pair-sim build rc=1
+2026-12-29T00:40:37Z	1737/1737	Path B M1-pair-sim build rc=0
+2026-12-29T00:40:40Z	1737/1737	Path B M1-pair-cold build rc=0
+2026-12-29T00:42:51Z	1737/1737	bpair-cpu-oracle build rc=0
+2026-12-29T00:42:54Z	1737/1737	bpair-sim-up build rc=0
+2026-12-29T00:42:57Z	1737/1737	bpair-sim-down build rc=0
+2026-12-29T00:43:00Z	1737/1737	bpair-cold-up build rc=0
+2026-12-29T00:43:03Z	1737/1737	bpair-cold-down build rc=0
+2026-12-29T00:43:04Z	1737/1737	bpair-stock_vs_stock-ctrl-co build rc=0
+2026-12-29T00:43:04Z	1737/1737	bpair-stock_vs_stock-ctrl-unbundle build rc=0
+2026-12-29T00:43:06Z	1737/1737	bpair-stock_vs_stock-cand-co build rc=0
+2026-12-29T00:43:06Z	1737/1737	bpair-stock_vs_stock-cand-unbundle build rc=0
+2026-12-29T00:43:18Z	1737/1737	bpair-cpu-oracle build rc=0
+2026-12-29T00:43:22Z	1737/1737	bpair-sim-up build rc=0
+2026-12-29T00:43:25Z	1737/1737	bpair-sim-down build rc=0
+2026-12-29T00:43:29Z	1737/1737	bpair-cold-up build rc=0
+2026-12-29T00:43:32Z	1737/1737	bpair-cold-down build rc=0
+2026-12-29T00:43:33Z	1737/1737	bpair-stock_vs_stock-ctrl-co build rc=0
+2026-12-29T00:43:33Z	1737/1737	bpair-stock_vs_stock-ctrl-unbundle build rc=0
+2026-12-29T00:43:35Z	1737/1737	bpair-stock_vs_stock-cand-co build rc=0
+2026-12-29T00:43:35Z	1737/1737	bpair-stock_vs_stock-cand-unbundle build rc=0
+2026-12-29T00:46:22Z	1737/1737	bpair-smoke2-ctrl-co build rc=0
+2026-12-29T00:46:22Z	1737/1737	bpair-smoke2-ctrl-unbundle build rc=0
+2026-12-29T00:46:24Z	1737/1737	bpair-smoke2-cand-co build rc=0
+2026-12-29T00:46:24Z	1737/1737	bpair-smoke2-cand-unbundle build rc=0
+2026-12-29T00:46:47Z	1737/1737	bpair-cpu-oracle build rc=0
+2026-12-29T00:46:50Z	1737/1737	bpair-sim-up build rc=0
+2026-12-29T00:46:53Z	1737/1737	bpair-sim-down build rc=0
+2026-12-29T00:46:57Z	1737/1737	bpair-cold-up build rc=0
+2026-12-29T00:46:59Z	1737/1737	bpair-cold-down build rc=0
+2026-12-29T00:47:01Z	1737/1737	bpair-stock_vs_stock-ctrl-co build rc=0
+2026-12-29T00:47:01Z	1737/1737	bpair-stock_vs_stock-ctrl-unbundle build rc=0
+2026-12-29T00:47:03Z	1737/1737	bpair-stock_vs_stock-cand-co build rc=0
+2026-12-29T00:47:03Z	1737/1737	bpair-stock_vs_stock-cand-unbundle build rc=0
+2026-12-29T00:48:06Z	1737/1737	bsolo compiler build rc=0
+2026-12-29T00:48:06Z	1737/1737	bsolo unpack build rc=0
+2026-12-29T00:49:08Z	1737/1737	bmri_probe build rc=0
+2026-12-29T00:49:29Z	1737/1737	Path B tile probe sim build rc=0
+2026-12-29T00:49:30Z	1737/1737	bmri_inspect build rc=1
+2026-12-29T00:49:33Z	1737/1737	Path B tile probe cold build rc=0
+2026-12-29T00:49:33Z	1737/1737	bmri_inspect build rc=0
+2026-12-29T00:49:43Z	1737/1737	bsolo compiler build rc=0
+2026-12-29T00:49:43Z	1737/1737	bsolo unpack build rc=0
+2026-12-29T00:50:26Z	1737/1737	solo4 standalone build rc=0
+2026-12-29T00:50:26Z	1737/1737	solo4 extract build rc=0
+2026-12-29T00:50:59Z	1737/1737	bmri_extract build rc=1
+2026-12-29T00:51:04Z	1737/1737	bmri_extract build rc=0
+2026-12-29T00:52:14Z	1737/1737	bmri_extract build rc=0
+2026-12-29T00:52:33Z	1737/1737	bmri_extract build rc=0
+2026-12-29T00:52:45Z	1737/1737	before pb1-4 card 0
+2026-12-29T00:52:45Z	1737/1737	before pb1-12 card 2
+2026-12-29T00:52:45Z	1737/1737	before pb1-8 card 1
+2026-12-29T00:52:58Z	1737/1737	before pair-b2 card 2
+2026-12-29T00:52:58Z	1737/1737	before solo-b1 card 0
+2026-12-29T00:52:58Z	1737/1737	before pair-b1 card 1
+2026-12-29T00:54:57Z	1737/1737	Path B Wide4 build rc=0
+2026-12-29T00:54:57Z	1737/1737	Path B Wide4 extract build rc=0
+2026-12-29T00:55:14Z	1737/1737	Path B Wide8 build rc=0
+2026-12-29T00:55:14Z	1737/1737	Path B Wide8 extract build rc=0
+2026-12-29T00:55:15Z	1737/1737	Path B Wide12 build rc=0
+2026-12-29T00:55:15Z	1737/1737	Path B Wide12 extract build rc=0
+2026-12-29T00:55:22Z	1737/1737	Path B tile probe sim build rc=1
+2026-12-29T00:55:38Z	1737/1737	Path B tile probe sim build rc=0
+2026-12-29T00:55:41Z	1737/1737	Path B tile probe cold build rc=0
+2026-12-29T00:55:46Z	1737/1737	Path B Wide12 build rc=0
+2026-12-29T00:55:46Z	1737/1737	Path B Wide12 extract build rc=0
+2026-12-29T00:55:55Z	1737/1737	before pbwide-4 card 0
+2026-12-29T00:55:55Z	1737/1737	before pbwide-8 card 1
+2026-12-29T00:55:55Z	1737/1737	before pbwide-12 card 2
+2026-12-29T00:56:24Z	1737/1737	Path B Wide2 build rc=0
+2026-12-29T00:56:24Z	1737/1737	Path B Wide2 extract build rc=0
+2026-12-29T00:56:26Z	1737/1737	Path B Wide3 build rc=0
+2026-12-29T00:56:26Z	1737/1737	Path B Wide3 extract build rc=0
+2026-12-29T00:56:28Z	1737/1737	Path B Wide4 build rc=0
+2026-12-29T00:56:28Z	1737/1737	Path B Wide4 extract build rc=0
+2026-12-29T00:56:29Z	1737/1737	Path B Wide5 build rc=0
+2026-12-29T00:56:30Z	1737/1737	Path B Wide5 extract build rc=0
+2026-12-29T00:56:31Z	1737/1737	Path B Wide6 build rc=0
+2026-12-29T00:56:31Z	1737/1737	Path B Wide6 extract build rc=0
+2026-12-29T00:56:33Z	1737/1737	Path B Wide7 build rc=0
+2026-12-29T00:56:33Z	1737/1737	Path B Wide7 extract build rc=0
+2026-12-29T00:56:35Z	1737/1737	Path B Wide8 build rc=0
+2026-12-29T00:56:35Z	1737/1737	Path B Wide8 extract build rc=0
+2026-12-29T00:56:37Z	1737/1737	Path B Wide9 build rc=0
+2026-12-29T00:56:37Z	1737/1737	Path B Wide9 extract build rc=0
+2026-12-29T00:56:38Z	1737/1737	Path B Wide10 build rc=0
+2026-12-29T00:56:39Z	1737/1737	Path B Wide10 extract build rc=0
+2026-12-29T00:56:40Z	1737/1737	Path B Wide11 build rc=0
+2026-12-29T00:56:40Z	1737/1737	Path B Wide11 extract build rc=0
+2026-12-29T00:56:41Z	1737/1737	Path B tile probe sim build rc=0
+2026-12-29T00:56:45Z	1737/1737	Path B tile probe cold build rc=0
+2026-12-29T00:56:56Z	1737/1737	before wnat2 card 2
+2026-12-29T00:56:56Z	1737/1737	before wnat0 card 0
+2026-12-29T00:56:56Z	1737/1737	before wnat1 card 1
+2026-12-29T00:57:08Z	1737/1737	before wnatB1 card 1
+2026-12-29T00:57:08Z	1737/1737	before wnatB2 card 2
+2026-12-29T00:57:08Z	1737/1737	before wnatB0 card 0
+2026-12-29T00:57:25Z	1737/1737	bcep-probe build rc=0
+2026-12-29T00:58:39Z	1737/1737	collapse_ep standalone build rc=0
+2026-12-29T00:58:39Z	1737/1737	collapse_ep extract build rc=0
+2026-12-29T00:58:44Z	1737/1737	Path B bench host build rc=0
+2026-12-29T00:58:48Z	1737/1737	Path B bench modules
+2026-12-29T01:00:30Z	1737/1737	before pbep-4 card 0
+2026-12-29T01:00:30Z	1737/1737	before pbep-12 card 2
+2026-12-29T01:00:30Z	1737/1737	before pbep-8 card 1
+2026-12-29T01:00:40Z	1737/1737	before pbepB-8 card 1
+2026-12-29T01:00:40Z	1737/1737	before pbepB-4 card 0
+2026-12-29T01:00:41Z	1737/1737	before pbepB-12 card 2
+2026-12-29T01:01:10Z	1737/1737	Path B Fold4 build rc=0
+2026-12-29T01:01:10Z	1737/1737	Path B Fold4 extract build rc=0
+2026-12-29T01:01:11Z	1737/1737	Path B Fold8 build rc=0
+2026-12-29T01:01:11Z	1737/1737	Path B Fold8 extract build rc=0
+2026-12-29T01:01:13Z	1737/1737	Path B Fold12 build rc=0
+2026-12-29T01:01:13Z	1737/1737	Path B Fold12 extract build rc=0
+2026-12-29T01:01:24Z	1737/1737	Path B Fold12 build rc=0
+2026-12-29T01:01:24Z	1737/1737	Path B Fold12 extract build rc=0
+2026-12-29T01:01:25Z	1737/1737	Path B Fold2 build rc=0
+2026-12-29T01:01:26Z	1737/1737	Path B Fold2 extract build rc=0
+2026-12-29T01:01:27Z	1737/1737	Path B Fold3 build rc=0
+2026-12-29T01:01:27Z	1737/1737	Path B Fold3 extract build rc=0
+2026-12-29T01:01:29Z	1737/1737	Path B Fold5 build rc=0
+2026-12-29T01:01:29Z	1737/1737	Path B Fold5 extract build rc=0
+2026-12-29T01:01:30Z	1737/1737	Path B Fold6 build rc=0
+2026-12-29T01:01:30Z	1737/1737	Path B Fold6 extract build rc=0
+2026-12-29T01:01:32Z	1737/1737	Path B Fold7 build rc=0
+2026-12-29T01:01:32Z	1737/1737	Path B Fold7 extract build rc=0
+2026-12-29T01:01:33Z	1737/1737	Path B Fold9 build rc=0
+2026-12-29T01:01:34Z	1737/1737	Path B Fold9 extract build rc=0
+2026-12-29T01:01:35Z	1737/1737	tile m4 build rc=1
+2026-12-29T01:01:35Z	1737/1737	Path B Fold10 build rc=0
+2026-12-29T01:01:35Z	1737/1737	Path B Fold10 extract build rc=0
+2026-12-29T01:01:36Z	1737/1737	Path B Fold11 build rc=0
+2026-12-29T01:01:37Z	1737/1737	Path B Fold11 extract build rc=0
+2026-12-29T01:01:44Z	1737/1737	Path B fold probe sim build rc=0
+2026-12-29T01:01:47Z	1737/1737	Path B fold probe cold build rc=0
+2026-12-29T01:02:02Z	1737/1737	before pbfold2 card 2
+2026-12-29T01:02:02Z	1737/1737	before pbfold1 card 1
+2026-12-29T01:02:02Z	1737/1737	before pbfold0 card 0
+2026-12-29T01:02:29Z	1737/1737	tile m4 build rc=0
+2026-12-29T01:02:29Z	1737/1737	tile extract m4 build rc=0
+2026-12-29T01:02:31Z	1737/1737	tile m8 build rc=0
+2026-12-29T01:02:31Z	1737/1737	tile extract m8 build rc=0
+2026-12-29T01:02:34Z	1737/1737	tile m12 build rc=0
+2026-12-29T01:02:34Z	1737/1737	tile extract m12 build rc=0
+2026-12-29T01:02:46Z	1737/1737	before pbn4-8 card 1
+2026-12-29T01:02:46Z	1737/1737	before pbn4-4 card 0
+2026-12-29T01:03:10Z	1737/1737	before np-4 card 0
+2026-12-29T01:03:10Z	1737/1737	before np-8 card 1
+2026-12-29T01:03:38Z	1737/1737	cep-capture build rc=0
+2026-12-29T01:03:53Z	1737/1737	before cepNative2 card 2
+2026-12-29T01:03:53Z	1737/1737	before cepNative1 card 1
+2026-12-29T01:03:53Z	1737/1737	before cepNative0 card 0
+2026-12-29T01:04:22Z	1737/1737	Path B ep copy
+2026-12-29T01:04:56Z	1737/1737	Path B bench host build rc=0
+2026-12-29T01:05:00Z	1737/1737	Path B bench modules
+2026-12-29T01:05:16Z	1737/1737	bscore-flush-co build rc=0
+2026-12-29T01:05:16Z	1737/1737	bscore-flush-unbundle build rc=0
+2026-12-29T01:05:16Z	1737/1737	bscore-flush-gate build rc=0
+2026-12-29T01:05:16Z	1737/1737	bscore-flush-hdr build rc=0
+2026-12-29T01:05:17Z	1737/1737	bscore-probe build rc=1
+2026-12-29T01:05:19Z	1737/1737	coarse score staged
+2026-12-29T01:05:23Z	1737/1737	bscore-flush-co build rc=0
+2026-12-29T01:05:23Z	1737/1737	bscore-flush-unbundle build rc=0
+2026-12-29T01:05:23Z	1737/1737	bscore-flush-gate build rc=0
+2026-12-29T01:05:23Z	1737/1737	bscore-flush-hdr build rc=0
+2026-12-29T01:05:26Z	1737/1737	bscore-probe build rc=0
+2026-12-29T01:05:33Z	1737/1737	bscore-flush-co build rc=0
+2026-12-29T01:05:33Z	1737/1737	bscore-flush-unbundle build rc=0
+2026-12-29T01:05:33Z	1737/1737	bscore-flush-gate build rc=0
+2026-12-29T01:05:33Z	1737/1737	bscore-flush-hdr build rc=0
+2026-12-29T01:05:36Z	1737/1737	bscore-probe build rc=0
+2026-12-29T01:06:00Z	1737/1737	bscore-flush-co build rc=0
+2026-12-29T01:06:00Z	1737/1737	bscore-flush-unbundle build rc=0
+2026-12-29T01:06:00Z	1737/1737	bscore-flush-gate build rc=0
+2026-12-29T01:06:01Z	1737/1737	bscore-flush-hdr build rc=0
+2026-12-29T01:06:03Z	1737/1737	bscore-probe build rc=0
+2026-12-29T01:06:24Z	1737/1737	bscore-flush-co build rc=0
+2026-12-29T01:06:24Z	1737/1737	bscore-flush-unbundle build rc=0
+2026-12-29T01:06:24Z	1737/1737	bscore-flush-gate build rc=0
+2026-12-29T01:06:24Z	1737/1737	bscore-flush-hdr build rc=0
+2026-12-29T01:06:27Z	1737/1737	bscore-probe build rc=0
+2026-12-29T01:06:39Z	1737/1737	bscore-flush-co build rc=0
+2026-12-29T01:06:39Z	1737/1737	bscore-flush-unbundle build rc=0
+2026-12-29T01:06:39Z	1737/1737	bscore-flush-gate build rc=0
+2026-12-29T01:06:39Z	1737/1737	bscore-flush-hdr build rc=0
+2026-12-29T01:06:42Z	1737/1737	bscore-probe build rc=0
+2026-12-29T01:06:56Z	1737/1737	before keycut-8 card 1
+2026-12-29T01:06:56Z	1737/1737	before keycut-4 card 0
+2026-12-29T01:06:56Z	1737/1737	before keycut-12 card 2
+2026-12-29T01:07:34Z	1737/1737	fine-probe build rc=0
+2026-12-29T01:07:37Z	1737/1737	before pbf12 card 2
+2026-12-29T01:07:37Z	1737/1737	before pbf1 card 0
+2026-12-29T01:07:37Z	1737/1737	before pbf8 card 1
+2026-12-29T01:07:38Z	1737/1737	block-1m-neon build rc=0
+2026-12-29T01:07:38Z	1737/1737	block-1m-extract build rc=0
+2026-12-29T01:10:04Z	1737/1737	before keyneon-12 card 2
+2026-12-29T01:10:04Z	1737/1737	before keyneon-8 card 1
+2026-12-29T01:10:04Z	1737/1737	before keyneon-4 card 0
+2026-12-29T01:11:19Z	1737/1737	heat hysteresis 122/116 build rc=0
+2026-12-29T01:11:38Z	1737/1737	Path B bench host build rc=0
+2026-12-29T01:11:42Z	1737/1737	Path B bench modules
+2026-12-29T01:12:59Z	1737/1737	pre-jointPathB
+2026-12-29T01:13:40Z	1737/1737	Path B q8 host build rc=0
+2026-12-29T01:13:44Z	1737/1737	Path B q8 modules
+2026-12-29T01:14:14Z	1737/1737	Path B turbo host build rc=0
+2026-12-29T01:14:18Z	1737/1737	Path B turbo modules
+2026-12-29T01:14:34Z	1737/1737	pre-helium-rule
+2026-12-29T01:14:34Z	1737/1737	post-helium-rule
+2026-12-29T01:16:11Z	1737/1737	spec-helium-manifest build rc=0
+2026-12-29T01:16:22Z	1737/1737	spec-helium-manifest-v2 build rc=0
+2026-12-29T01:16:40Z	1737/1737	unified gfx906 device PCH build rc=0
+2026-12-29T01:17:43Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/unified/test/v000.hsaco build rc=1
+2026-12-29T01:17:48Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/unified/test/v000.hsaco build rc=0
+2026-12-29T01:17:59Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/unified/test/v000.hsaco build rc=0
+2026-12-29T01:22:12Z	1737/1737	spec-export-test-cpu build rc=0
+2026-12-29T01:22:19Z	1737/1737	spec-export-test-pt build rc=0
+2026-12-29T01:22:23Z	1737/1737	spec-export-bench-dryrun build rc=0
+2026-12-29T01:22:49Z	1737/1737	spec-export-test-pt-v2 build rc=0
+2026-12-29T01:22:56Z	1737/1737	spec-export-smoke-2samples build rc=0
+2026-12-29T01:23:03Z	1737/1737	spec-export-smoke-verify build rc=0
+2026-12-29T01:23:06Z	1737/1737	Track1-after-release
+2026-12-29T01:24:08Z	1737/1737	before Track 1 promotion
+2026-12-29T01:24:08Z	1737/1737	after Track 1 promotion
+2026-12-29T01:27:21Z	1737/1737	rdsm-header-audit build rc=0
+2026-12-29T01:27:37Z	1737/1737	rdsm-pair-audit build rc=0
+2026-12-29T01:28:02Z	1737/1737	rdsm-verify-all build rc=0
+2026-12-29T01:28:06Z	1737/1737	rdsm-raw-meta build rc=0
+2026-12-29T01:29:10Z	1737/1737	Path C resident CPU/MM expert oracle build rc=0
+2026-12-29T01:29:16Z	1737/1737	cmass-tail build rc=1
+2026-12-29T01:29:25Z	1737/1737	cmass-tail build rc=1
+2026-12-29T01:29:38Z	1737/1737	cmass-tail build rc=0
+2026-12-29T01:29:39Z	1737/1737	cmass-recall build rc=0
+2026-12-29T01:29:48Z	1737/1737	cmass-routes build rc=0
+2026-12-29T01:30:42Z	1737/1737	Path C host build rc=1
+2026-12-29T01:30:53Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/agents/cpicker/tail.hsaco build rc=0
+2026-12-29T01:31:20Z	1737/1737	Path C host build rc=0
+2026-12-29T01:31:27Z	1737/1737	cmass-kl build rc=0
+2026-12-29T01:31:51Z	1737/1737	cmass-routes-v2 build rc=0
+2026-12-29T01:32:18Z	1737/1737	cmass-kl-tgcheck build rc=0
+2026-12-29T01:33:37Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-c/bench/tail.hsaco build rc=0
+2026-12-29T01:34:10Z	1737/1737	before mass01 card 0
+2026-12-29T01:34:28Z	1737/1737	Path C resident CPU/MM expert oracle build rc=0
+2026-12-29T01:34:31Z	1737/1737	before mass02 card 0
+2026-12-29T01:35:28Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-c/bench/tail.hsaco build rc=0
+2026-12-29T01:35:29Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-c/bench/pick.hsaco build rc=0
+2026-12-29T01:35:30Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-c/bench/group4.hsaco build rc=0
+2026-12-29T01:35:31Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-c/bench/group8.hsaco build rc=0
+2026-12-29T01:35:44Z	1737/1737	before mass03 card 0
+2026-12-29T01:36:19Z	1737/1737	Path C scalar GDP planner oracle build rc=0
+2026-12-29T01:37:51Z	1737/1737	Path C interleaved validation build rc=0
+2026-12-29T01:38:01Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/agents/cquick/quick.hsaco build rc=0
+2026-12-29T01:38:09Z	1737/1737	cquick-readelf build rc=0
+2026-12-29T01:38:09Z	1737/1737	cquick-objdump build rc=0
+2026-12-29T01:38:14Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-c/bench/quick.hsaco build rc=0
+2026-12-29T01:38:22Z	1737/1737	before mass04 card 0
+2026-12-29T01:39:27Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-c/bench/tail.hsaco build rc=0
+2026-12-29T01:39:28Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-c/bench/pick.hsaco build rc=0
+2026-12-29T01:39:28Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-c/bench/group4.hsaco build rc=0
+2026-12-29T01:39:29Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-c/bench/group8.hsaco build rc=0
+2026-12-29T01:39:30Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-c/bench/quick.hsaco build rc=0
+2026-12-29T01:39:37Z	1737/1737	Path C resident CPU/MM expert oracle build rc=0
+2026-12-29T01:39:45Z	1737/1737	Path C scalar GDP planner oracle build rc=0
+2026-12-29T01:39:51Z	1737/1737	before mass05 card 0
+2026-12-29T01:40:07Z	1737/1737	Path C bench host build rc=0
+2026-12-29T01:40:11Z	1737/1737	Path C bench modules
+2026-12-29T01:40:49Z	1737/1737	Track 2 before batched wave
+2026-12-29T01:41:39Z	1737/1737	ctalfinal objdump quick build rc=0
+2026-12-29T01:41:39Z	1737/1737	ctalfinal objdump tail build rc=0
+2026-12-29T01:41:39Z	1737/1737	ctalfinal objdump pick build rc=126
+2026-12-29T01:45:10Z	1737/1737	C release compile tail build rc=0
+2026-12-29T01:45:10Z	1737/1737	C release extract tail build rc=0
+2026-12-29T01:45:11Z	1737/1737	C release compile tailpick build rc=0
+2026-12-29T01:45:12Z	1737/1737	C release extract tailpick build rc=0
+2026-12-29T01:45:13Z	1737/1737	C release compile tailgroup4 build rc=0
+2026-12-29T01:45:13Z	1737/1737	C release extract tailgroup4 build rc=0
+2026-12-29T01:45:14Z	1737/1737	C release compile tailgroup8 build rc=0
+2026-12-29T01:45:14Z	1737/1737	C release extract tailgroup8 build rc=0
+2026-12-29T01:45:16Z	1737/1737	C release compile tailquick build rc=0
+2026-12-29T01:45:16Z	1737/1737	C release extract tailquick build rc=0
+2026-12-29T01:45:17Z	1737/1737	C release compile quick build rc=0
+2026-12-29T01:45:18Z	1737/1737	C release extract quick build rc=0
+2026-12-29T01:45:19Z	1737/1737	C release compile route12 build rc=0
+2026-12-29T01:45:19Z	1737/1737	C release extract route12 build rc=0
+2026-12-29T01:45:44Z	1737/1737	C release compile tail build rc=0
+2026-12-29T01:45:44Z	1737/1737	C release extract tail build rc=0
+2026-12-29T01:45:46Z	1737/1737	C release compile route12 build rc=0
+2026-12-29T01:45:46Z	1737/1737	C release extract route12 build rc=0
+2026-12-29T01:45:47Z	1737/1737	C release compile rf4 build rc=0
+2026-12-29T01:45:47Z	1737/1737	C release extract rf4 build rc=0
+2026-12-29T01:45:59Z	1737/1737	mass-test build rc=0
+2026-12-29T01:46:01Z	1737/1737	C release compile tail build rc=0
+2026-12-29T01:46:01Z	1737/1737	C release extract tail build rc=0
+2026-12-29T01:46:03Z	1737/1737	C release compile tailpick build rc=0
+2026-12-29T01:46:03Z	1737/1737	C release extract tailpick build rc=0
+2026-12-29T01:46:04Z	1737/1737	C release compile tailgroup4 build rc=0
+2026-12-29T01:46:04Z	1737/1737	C release extract tailgroup4 build rc=0
+2026-12-29T01:46:06Z	1737/1737	C release compile tailgroup8 build rc=0
+2026-12-29T01:46:06Z	1737/1737	C release extract tailgroup8 build rc=0
+2026-12-29T01:46:08Z	1737/1737	C release compile tailquick build rc=0
+2026-12-29T01:46:08Z	1737/1737	C release extract tailquick build rc=0
+2026-12-29T01:46:10Z	1737/1737	C release compile quick build rc=0
+2026-12-29T01:46:10Z	1737/1737	C release extract quick build rc=0
+2026-12-29T01:46:11Z	1737/1737	C release compile route12 build rc=0
+2026-12-29T01:46:11Z	1737/1737	C release extract route12 build rc=0
+2026-12-29T01:46:26Z	1737/1737	P checked-in pruning thresholds build rc=0
+2026-12-29T01:48:44Z	1737/1737	Non-pruned CPU planner regression build rc=1
+2026-12-29T01:49:14Z	1737/1737	Non-pruned CPU planner regression build rc=0
+2026-12-29T01:49:46Z	1737/1737	C release compile tail build rc=0
+2026-12-29T01:49:46Z	1737/1737	C release extract tail build rc=0
+2026-12-29T01:49:48Z	1737/1737	C release compile tailpick build rc=0
+2026-12-29T01:49:48Z	1737/1737	C release extract tailpick build rc=0
+2026-12-29T01:49:49Z	1737/1737	C release compile tailgroup4 build rc=0
+2026-12-29T01:49:49Z	1737/1737	C release extract tailgroup4 build rc=0
+2026-12-29T01:49:51Z	1737/1737	C release compile tailgroup8 build rc=0
+2026-12-29T01:49:51Z	1737/1737	C release extract tailgroup8 build rc=0
+2026-12-29T01:49:52Z	1737/1737	C release compile tailquick build rc=0
+2026-12-29T01:49:52Z	1737/1737	C release extract tailquick build rc=0
+2026-12-29T01:49:54Z	1737/1737	C release compile quick build rc=0
+2026-12-29T01:49:54Z	1737/1737	C release extract quick build rc=0
+2026-12-29T01:49:55Z	1737/1737	C release compile route12 build rc=0
+2026-12-29T01:49:55Z	1737/1737	C release extract route12 build rc=0
+2026-12-29T01:50:16Z	1737/1737	Path C 100 host build rc=0
+2026-12-29T01:50:19Z	1737/1737	Path C 100 modules
+2026-12-29T01:52:51Z	1737/1737	Q8 Turbo-Max pre-promotion checks
+2026-12-29T01:53:57Z	1737/1737	Track 2 released joint bank
+2026-12-29T01:54:45Z	1737/1737	Track 2 promotion
+2026-12-29T01:55:07Z	1737/1737	Before Track 2 commit
+2026-12-29T01:55:07Z	1737/1737	Track 2 local commit verified
+2026-12-29T01:57:57Z	1737/1737	aref-inspect build rc=1
+2026-12-29T01:58:00Z	1737/1737	aref-inspect build rc=0
+2026-12-29T01:59:15Z	1737/1737	aref-run build rc=0
+2026-12-29T01:59:22Z	1737/1737	aref-xcheck build rc=0
+2026-12-29T01:59:43Z	1737/1737	Path A adapter shape, scale and rollback build rc=0
+2026-12-29T02:04:37Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-a/bench/onewave.hsaco build rc=0
+2026-12-29T02:04:41Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/agents/alow/low.hsaco build rc=0
+2026-12-29T02:04:57Z	1737/1737	disasm low.hsaco build rc=0
+2026-12-29T02:05:15Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-a/bench/neon.hsaco build rc=0
+2026-12-29T02:05:16Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-a/bench/onewave.hsaco build rc=0
+2026-12-29T02:05:17Z	1737/1737	Path A sharded activation CPU and kernel probe build rc=0
+2026-12-29T02:05:41Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-a/bench/neon.hsaco build rc=0
+2026-12-29T02:05:55Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-a/bench/neon.hsaco build rc=0
+2026-12-29T02:06:18Z	1737/1737	before low-a0 card 0
+2026-12-29T02:06:18Z	1737/1737	before low-a1 card 1
+2026-12-29T02:06:18Z	1737/1737	before low-a2 card 2
+2026-12-29T02:06:21Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/agents/alow/low.hsaco build rc=1
+2026-12-29T02:06:56Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/path-a/bench/ship.hsaco build rc=0
+2026-12-29T02:07:25Z	1737/1737	verify low.hsaco strict gate build rc=0
+2026-12-29T02:07:25Z	1737/1737	verify low.hsaco isa audit build rc=0
+2026-12-29T02:07:25Z	1737/1737	verify low.hsaco text size build rc=0
+2026-12-29T02:07:25Z	1737/1737	verify low.hsaco notes build rc=0
+2026-12-29T02:07:29Z	1737/1737	Path A bench host build rc=0
+2026-12-29T02:07:33Z	1737/1737	Path A bench modules
+2026-12-29T02:08:48Z	1737/1737	Path A adapter shape, scale and rollback build rc=0
+2026-12-29T02:08:48Z	1737/1737	LoRA final CPU suite before load
+2026-12-29T02:09:14Z	1737/1737	Before Track3 3-card validation
+2026-12-29T02:18:35Z	1737/1737	After Track3 validation
+2026-12-29T02:18:48Z	1737/1737	Path A adapter shape, scale and rollback build rc=0
+2026-12-29T02:19:17Z	1737/1737	Path A q8 host build rc=0
+2026-12-29T02:19:17Z	1737/1737	Path A turbo-max host build rc=0
+2026-12-29T02:19:18Z	1737/1737	Path A turbo host build rc=0
+2026-12-29T02:19:20Z	1737/1737	Path A q8 modules
+2026-12-29T02:19:21Z	1737/1737	Path A turbo-max modules
+2026-12-29T02:19:21Z	1737/1737	Path A turbo modules
+2026-12-29T02:19:22Z	1737/1737	Pre Track 3 commit
+2026-12-29T02:19:43Z	1737/1737	Before commit nano-fast rdsm optional
+2026-12-29T02:19:51Z	1737/1737	After Track3 commit
+2026-12-29T02:24:32Z	1737/1737	Swarm4 resident CPU/MM expert oracle build rc=0
+2026-12-29T02:25:05Z	1737/1737	before tail4 card 0
+2026-12-29T02:25:20Z	1737/1737	cep-capture-swarm4 build rc=0
+2026-12-29T02:25:37Z	1737/1737	before cep4 card 0
+2026-12-29T02:25:51Z	1737/1737	Swarm tile probe sim build rc=0
+2026-12-29T02:25:55Z	1737/1737	Swarm tile probe cold build rc=0
+2026-12-29T02:27:31Z	1737/1737	s4score-host build rc=0
+2026-12-29T02:27:45Z	1737/1737	s4score-host build rc=0
+2026-12-29T02:28:23Z	1737/1737	s4score-host build rc=0
+2026-12-29T02:28:43Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/swarm4/tile/test/v000.hsaco build rc=0
+2026-12-29T02:29:05Z	1737/1737	Nano shared PCH compiler /srv/dev-bulk/builds/m5n/fast/swarm4/tile/test/v000.hsaco build rc=0
+2026-12-29T02:29:12Z	1737/1737	before tile4 card 0
+2026-12-29T02:29:33Z	1737/1737	before score4 card 0
+2026-12-29T02:29:48Z	1737/1737	s4other-stageone build rc=0
+2026-12-29T02:29:56Z	1737/1737	s4other-recur build rc=0
+2026-12-29T02:30:03Z	1737/1737	s4other-latent build rc=0
+2026-12-29T02:32:13Z	1737/1737	Swarm4 q8 host build rc=0
+2026-12-29T02:32:17Z	1737/1737	staged swarm q8 modules
+2026-12-29T02:33:00Z	1737/1737	Swarm4 bench host build rc=1
+2026-12-29T02:33:33Z	1737/1737	Swarm4 bench host build rc=0
+2026-12-29T02:33:37Z	1737/1737	staged swarm bench modules
+2026-12-29T02:36:06Z	1737/1737	before other4 card 0
+2026-12-29T02:37:54Z	1737/1737	Swarm4 bench host build rc=0
+2026-12-29T02:37:58Z	1737/1737	swarm wide schedule tests build rc=0
+2026-12-29T02:37:58Z	1737/1737	staged swarm bench modules
+2026-12-29T02:41:22Z	1737/1737	before swarm4 warm load
+2026-12-29T02:41:25Z	1737/1737	after swarm4 warm load
+2026-12-29T02:41:49Z	1737/1737	staged swarm timing module
+2026-12-29T02:42:02Z	1737/1737	before swarm4 warm load
+2026-12-29T02:51:01Z	1737/1737	before staging ten-slot q8
+2026-12-29T02:51:27Z	1737/1737	staged swarm q8 host build rc=0
+2026-12-29T02:51:33Z	1737/1737	ten-slot q8 assembled
+2026-12-29T02:51:33Z	1737/1737	before staging ten-slot turbo
+2026-12-29T02:51:58Z	1737/1737	staged swarm turbo host build rc=0
+2026-12-29T02:52:04Z	1737/1737	ten-slot turbo assembled
+2026-12-29T02:52:04Z	1737/1737	before staging ten-slot turbo-max
+2026-12-29T02:52:30Z	1737/1737	staged swarm turbo-max host build rc=0
+2026-12-29T02:52:36Z	1737/1737	ten-slot turbo-max assembled
+2026-12-29T02:54:30Z	1737/1737	Fast q8 capability check build rc=0
+2026-12-29T02:54:33Z	1737/1737	Fast Track 4 q8 modules
+2026-12-29T02:55:00Z	1737/1737	Fast turbo capability check build rc=0
+2026-12-29T02:55:03Z	1737/1737	Fast Track 4 turbo modules
+2026-12-29T02:55:29Z	1737/1737	Fast turbo-max capability check build rc=0
+2026-12-29T02:55:33Z	1737/1737	Fast Track 4 turbo-max modules
+2026-12-29T02:56:33Z	1737/1737	staged validation all banks
+2026-12-29T02:57:46Z	1737/1737	before golden q8
+2026-12-29T03:00:14Z	1737/1737	before offline assembly
+2026-12-29T03:00:14Z	1737/1737	after offline assembly
+2026-12-29T03:08:45Z	1737/1737	after swarm4 warm load
+2026-12-29T03:09:29Z	1737/1737	staged swarm final evidence
+2026-12-29T03:09:48Z	1737/1737	before track 4 checkpoint
+2026-12-29T03:09:48Z	1737/1737	after track 4 checkpoint
+2026-12-29T03:13:31Z	1737/1737	Spec5 measurement host build rc=0
+2026-12-29T03:13:35Z	1737/1737	Spec5 host module identity
+2026-12-29T03:14:33Z	1737/1737	before Native MTP data capture
+2026-12-29T03:18:40Z	1737/1737	post MTP capture
+2026-12-29T03:21:49Z	1737/1737	Spec5 A/B host build rc=0
+2026-12-29T03:21:53Z	1737/1737	Spec5 AB module identity
+2026-12-29T03:22:53Z	1737/1737	before Card 0 native readout QAT
+2026-12-29T03:23:26Z	1737/1737	after Card 0 native readout QAT
+2026-12-29T03:24:00Z	1737/1737	Spec5 CPU packet test build rc=0
+2026-12-29T03:26:00Z	1737/1737	s5patch readout test build rc=0
+2026-12-29T03:26:10Z	1737/1737	post Helium readout test compile
+2026-12-29T03:26:37Z	1737/1737	before spec5 warm load
+2026-12-29T03:32:53Z	1737/1737	after spec5 warm load
+2026-12-29T03:33:21Z	1737/1737	Track 5 final decision
+2026-12-29T03:33:25Z	1737/1737	before golden q8
+2026-12-29T03:33:34Z	1737/1737	before final golden-q8 server
+2026-12-29T03:33:35Z	1737/1737	before golden q8
+2026-12-29T03:36:13Z	1737/1737	before reviewed final installation
+2026-12-29T03:36:14Z	1737/1737	after reviewed final installation
+2026-12-29T03:36:28Z	1737/1737	final release golden-q8
+2026-12-29T03:36:31Z	1737/1737	before final fast server
+2026-12-29T03:38:06Z	1737/1737	final installed bank and registry recheck
+2026-12-29T03:43:07Z	1737/1737	final installed bank and registry recheck
+2026-12-29T03:50:49Z	1737/1737	post Fast safety stop
+2026-12-29T03:52:13Z	1737/1737	final release fast
+2026-12-29T03:52:23Z	1737/1737	before final fast-turbo server
+2026-12-29T03:55:17Z	1737/1737	final release fast-turbo
+2026-12-29T03:55:54Z	1737/1737	before final fast-turbo server
+2026-12-29T03:59:00Z	1737/1737	final release fast-turbo
+2026-12-29T03:59:10Z	1737/1737	before final fast-turbo-max server
+2026-12-29T04:01:24Z	1737/1737	final release fast-turbo-max
+2026-12-29T04:01:32Z	1737/1737	before final swarm-turbo-max server
+2026-12-29T04:01:43Z	1737/1737	final installed bank and registry recheck
+2026-12-29T04:04:00Z	1737/1737	final release swarm-turbo-max
+2026-12-29T04:04:05Z	1737/1737	final proof preaudit
+2026-12-29T04:07:12Z	1737/1737	final installed bank and registry recheck
+2026-12-29T04:07:13Z	1737/1737	final proof final

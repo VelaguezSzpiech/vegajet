@@ -1,0 +1,4 @@
+set -eu
+gpuq verify
+export BRIEF=1
+exec ./rbench

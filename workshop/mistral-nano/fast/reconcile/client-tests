@@ -1,0 +1,6 @@
+set -eu
+cd "$B/integration"
+export TMPDIR="$PWD/tmp" HOME="$PWD/test-home" PYTHONDONTWRITEBYTECODE=1
+python3 -B tests/test_m5n_nano.py
+python3 -B tests/test_m5n_delegate.py
+node --test tests/test_m5n_pi.mjs

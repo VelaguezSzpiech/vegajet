@@ -1,0 +1,811 @@
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index fdbdab3..4d32267 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1641,9 +1641,11 @@ vj_hy41_split_pick2 stream
+ vj_hy41_split_first2_rows stream
+ vj_hy41_split_first2_walk2 stream
+ vj_hy41_split_first2_walk4 tiled 84
++vj_hy41_split_first2_walk4_m12 tiled
+ vj_hy41_split_first2_walk2_va3w stream
+ vj_hy41_split_first2_walk4_va3w tiled 84
+ vj_hy41_split_pick2_rows stream
++vj_hy41_split_pick2_m12 stream
+ vj_hy41_split_pick2_list stream
+ vj_hy41_split_pick3 stream
+ vj_hy41_split_pick3_log stream
+@@ -1905,6 +1907,8 @@ vj_hy41_rmi_in4_k3 tiled 48
+ vj_hy41_rmi_val_k3 tiled 40
+ vj_hy41_rmi_in4_k4 tiled 48
+ vj_hy41_rmi_val_k4 tiled 40
++vj_hy41_rmi_in4_m12 stream
++vj_hy41_rmi_val_m12 stream
+ vj_hy41_down_rt_23 tiled 72
+ vj_hy41_down_rt_21 tiled 72
+ vj_hy41_down_rt_18 tiled
+diff --git a/ops/kernels/vj_hy41_rmi_in4_m12.hip b/ops/kernels/vj_hy41_rmi_in4_m12.hip
+new file mode 100644
+index 0000000..551d7c4
+--- /dev/null
++++ b/ops/kernels/vj_hy41_rmi_in4_m12.hip
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Four independent 12-record chains. No stage regrouping and no row pairs.
++#include "ops/kernels/vj_hy41_rmi_m12.hiph"
++using namespace vegajet::hy41;
++extern "C" __global__ __launch_bounds__(256, 1) __attribute__((amdgpu_num_vgpr(44)))
++void vj_hy41_rmi_in4_m12(const RmiInM12KA args) {
++    __shared__ float part[kDenseRowsM12 * 256];
++    const auto& k = args.k;
++    const auto& a = k.a.in;
++    const uint32_t rows = args.rows, g = blockIdx.x;
++    const uint32_t seg = uint32_t(g >= a.wg_end[0]) + uint32_t(g >= a.wg_end[1]);
++    if (rows - 1 >= kDenseRowsM12 || a.nseg > 3 || seg >= a.nseg || g >= a.wg_end[2]) return;
++    const uint32_t t = g - (seg ? a.wg_end[seg - 1] : 0);
++    const uint32_t wave = q8s::uniform(threadIdx.x >> 6), lane = threadIdx.x & 63;
++    const uint64_t w = a.w[seg] + (uint64_t(t) * 48 + wave * 12) * kQ8sRec;
++    const auto x = q8s::cp(a.x) + wave * 768;
++    rmi12::Tile v{};
++#pragma nounroll
++    for (unsigned i = 0; i < 12; ++i) {
++        const uint64_t rec = w + i * kQ8sRec;
++        const uint32_t scales = q8s::load_s(rec);
++#pragma nounroll
++        for (unsigned h = 0; h < 2; ++h) {
++            rmi12::Tile d;
++            rmi12::dot32(rec, h, x + i * 64 + h * 32, uint64_t(k.x) * 16, rows, d);
++            const float sc = rmi12::scale(scales >> (16 * h));
++#pragma unroll
++            for (unsigned r = 0; r < kDenseRowsM12; ++r) v[r] = fmaf(d[r], sc, v[r]);
++        }
++    }
++#pragma unroll
++    for (unsigned r = 0; r < kDenseRowsM12; ++r) part[r * 256 + threadIdx.x] = v[r];
++    __syncthreads();
++    const unsigned col = t * 64 + lane;
++    // Only the Q projection has a shared diagonal. Read it once per lane.
++    if (!seg && wave) return;
++    const float factor = seg ? 0.f : simd::gp<const float>(k.a.d)[col];
++#pragma nounroll
++    for (unsigned r = wave; r < rows; r += seg ? 4 : 1) {
++        const float s = rmi12::total(part, r, lane);
++        simd::gp<float>(a.y[seg] + uint64_t(k.y[seg]) * r * 64)[col] = s;
++        if (seg) continue;
++        auto qd = simd::gp<float>(k.a.qd + uint64_t(k.qd) * r * 64);
++        qd[col] = s * factor;
++        float ss = s * s;
++#pragma unroll
++        for (unsigned mask = 1; mask < 64; mask *= 2) ss += __shfl_xor(ss, mask, 64);
++        if (!lane) qd[kQRank + t] = ss;
++    }
++#ifndef HY41_EMU
++    __builtin_amdgcn_s_waitcnt(0);
++#endif
++}
+diff --git a/ops/kernels/vj_hy41_rmi_m12.hiph b/ops/kernels/vj_hy41_rmi_m12.hiph
+new file mode 100644
+index 0000000..6e3f211
+--- /dev/null
++++ b/ops/kernels/vj_hy41_rmi_m12.hiph
+@@ -0,0 +1,74 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#pragma once
++#include "ops/kernels/vj_hy41_q8s_loop.hiph"
++#include "ops/kernels/vj_hy41_split_rmi_m12_abi.hpp"
++
++namespace vegajet::hy41::rmi12 {
++using Tile = float[kDenseRowsM12];
++// Like half_of in the pair kernels: forbid v_fma_mix_f32 on tiny scales.
++__device__ __forceinline__ float scale(uint32_t bits) {
++#ifdef HY41_EMU
++    return simd::half(bits);
++#else
++    float f;
++    asm("v_cvt_f32_f16_e32 %0, %1" : "=v"(f) : "v"(bits));
++    return f;
++#endif
++}
++#ifdef HY41_EMU
++struct X4 { float x[4]; float operator[](unsigned j) const { return x[j]; } };
++inline X4 load4(q8s::C<float> p) { X4 x; memcpy(&x, p, sizeof x); return x; }
++#else
++using X4 = float __attribute__((ext_vector_type(4), aligned(4)));
++__device__ __forceinline__ X4 load4(q8s::C<float> p) {
++    return *reinterpret_cast<const volatile __attribute__((address_space(4))) X4*>(p);
++}
++#endif
++
++// One lane owns one output column of all M tokens. Two consecutive 16-byte
++// weight loads per half-record; keep the byte conversions outside the row loop.
++// A partial final quartet aliases the last valid activation, never a new weight.
++__device__ __forceinline__ void dot32(uint64_t w, uint32_t h, q8s::C<float> x,
++                                      uint64_t step, uint32_t rows, Tile& d) {
++#pragma unroll
++    for (unsigned r = 0; r < kDenseRowsM12; ++r) d[r] = 0.f;
++#pragma nounroll
++    for (unsigned p = 0; p < 2; ++p) {
++        const uint4 q = q8s::load_q(w, 2 * h + p);
++        const uint32_t words[4] = {q.x, q.y, q.z, q.w};
++#pragma unroll
++        for (unsigned j = 0; j < 4; ++j) {
++            float b[4];
++#ifdef HY41_EMU
++            for (unsigned i = 0; i < 4; ++i) b[i] = float(int8_t(words[j] >> (8 * i)));
++#else
++            asm("v_cvt_f32_i32_sdwa %0, sext(%4) src0_sel:BYTE_0\n\t"
++                "v_cvt_f32_i32_sdwa %1, sext(%4) src0_sel:BYTE_1\n\t"
++                "v_cvt_f32_i32_sdwa %2, sext(%4) src0_sel:BYTE_2\n\t"
++                "v_cvt_f32_i32_sdwa %3, sext(%4) src0_sel:BYTE_3"
++                : "=&v"(b[0]), "=&v"(b[1]), "=&v"(b[2]), "=v"(b[3]) : "v"(words[j]));
++#endif
++#pragma unroll
++            for (unsigned base = 0; base < kDenseRowsM12; base += 4) {
++                if (base >= rows) continue;
++                X4 a[4];
++#pragma unroll
++                for (unsigned r = 0; r < 4; ++r) {
++                    const unsigned m = base + r < rows ? base + r : rows - 1;
++                    a[r] = load4(x + uint64_t(m) * step + p * 16 + j * 4);
++                }
++#pragma unroll
++                for (unsigned i = 0; i < 4; ++i) {
++#pragma unroll
++                    for (unsigned r = 0; r < 4; ++r) d[base+r] = fmaf(b[i], a[r][i], d[base+r]);
++                }
++                __builtin_amdgcn_sched_barrier(0);
++            }
++        }
++    }
++}
++__device__ __forceinline__ float total(const float* part, unsigned row, unsigned lane) {
++    const float* p = part + 256 * row + lane;
++    return p[0] + p[64] + p[128] + p[192];
++}
++}  // namespace vegajet::hy41::rmi12
+diff --git a/ops/kernels/vj_hy41_rmi_val_m12.hip b/ops/kernels/vj_hy41_rmi_val_m12.hip
+new file mode 100644
+index 0000000..b4baa2b
+--- /dev/null
++++ b/ops/kernels/vj_hy41_rmi_val_m12.hip
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Four stages per chain, each owning 32 columns (including its own half scale).
++#include "ops/kernels/vj_hy41_rmi_m12.hiph"
++using namespace vegajet::hy41;
++extern "C" __global__ __launch_bounds__(1024, 1) __attribute__((amdgpu_num_vgpr(24)))
++void vj_hy41_rmi_val_m12(const RmiValM12KA args) {
++    __shared__ float part[kDenseRowsM12 * 256];
++    const auto& k = args.k;
++    const auto& a = k.a;
++    const unsigned g = blockIdx.x, head = g >> 2, rows = args.rows;
++    if (rows - 1 >= kDenseRowsM12 || head >= a.nh) return;
++    const unsigned wave = q8s::uniform(threadIdx.x >> 6), lane = threadIdx.x & 63;
++    const unsigned stage = wave & 3, chain = wave >> 2;
++    const uint64_t rec = a.v_b + (uint64_t(g) * 8 + wave / 2) * kQ8sRec;
++    const auto x = q8s::cp(a.lat) + head * 512 + wave * 32;
++    rmi12::Tile d;
++    rmi12::dot32(rec, wave & 1, x, uint64_t(k.lat) * 16, rows, d);
++    const float sc = rmi12::scale(simd::gp<const uint16_t>(rec)[2 * lane + (wave & 1)]);
++#pragma unroll
++    for (unsigned s = 0; s < 4; ++s) {
++        if (stage == s) {
++#pragma unroll
++            for (unsigned r = 0; r < kDenseRowsM12; ++r) {
++                float& sum = part[r * 256 + chain * 64 + lane];
++                sum = fmaf(d[r], sc, s ? sum : 0.f);
++                __builtin_amdgcn_sched_barrier(0);
++            }
++        }
++        __syncthreads();
++    }
++    if (wave >= rows) return;
++    const unsigned col = g * 64 + lane;
++    const float gate = simd::gp<const float>(a.gate + uint64_t(k.gate) * wave * 64)[col];
++    const float s = rmi12::total(part, wave, lane);
++    simd::gp<float>(a.o + uint64_t(k.o) * wave * 64)[col] = s * (1.f / (1.f + simd::expf1(-gate)));
++#ifndef HY41_EMU
++    __builtin_amdgcn_s_waitcnt(0);
++#endif
++}
+diff --git a/ops/kernels/vj_hy41_split_first2_walk4_m12.hip b/ops/kernels/vj_hy41_split_first2_walk4_m12.hip
+new file mode 100644
+index 0000000..22114d5
+--- /dev/null
++++ b/ops/kernels/vj_hy41_split_first2_walk4_m12.hip
+@@ -0,0 +1,133 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// One 192-thread walk per group. Hold TWO complete unpacked weight fragments
++// in VGPRs while streaming the activations of every token through both.
++#include "ops/kernels/vj_hy41_simd.hiph"
++#include "ops/kernels/vj_hy41_split_rmi_m12_abi.hpp"
++#include "ops/kernels/vj_hy41_cells.hiph"
++using namespace vegajet::hy41;
++namespace {
++using namespace simd;
++constexpr unsigned blocks = kDim / 256, pitch = 16 * blocks;
++struct Fragment { float w[16], scale; };
++__device__ __forceinline__ WideQ read16(uint64_t a) {
++    WideQ q;
++    __builtin_memcpy(&q, gp<const uint8_t>(a), 16);
++    return q;
++}
++template<bool Q8> __device__ __forceinline__ Fragment unpack(uint64_t w, unsigned t) {
++    Fragment f;
++    if constexpr (Q8) {
++        const WideQ v = read16(w + t * 16);
++        const uint32_t qs[4] = {v.x, v.y, v.z, v.w};
++#pragma unroll
++        for (unsigned i = 0; i < 16; ++i) f.w[i] = float(int8_t(qs[i / 4] >> (8 * (i % 4))));
++        // Two adjacent lanes share a scale. Only the even lane fetches it.
++        float sc = 0.f;
++        if (!(t & 1)) sc = half(gp<const uint16_t>(w + kDim)[t / 2]);
++        f.scale = dpp<0xa0>(sc); // quad_perm 0,0,2,2; also forces FP32 before multiply
++    } else {
++#pragma unroll
++        for (unsigned h = 0; h < 2; ++h) {
++            const WideQ v = read16(w + dense_off(t / 16, t % 16, h, kFmtBf16));
++            const uint32_t qs[4] = {v.x, v.y, v.z, v.w};
++#pragma unroll
++            for (unsigned i = 0; i < 4; ++i) {
++                f.w[h * 8 + 2 * i] = flt(qs[i] << 16);
++                f.w[h * 8 + 2 * i + 1] = flt(qs[i] & 0xffff0000u);
++            }
++        }
++        f.scale = 1.f;
++    }
++    return f;
++}
++template<bool Q8> __device__ __forceinline__ void walk_pairs(uint64_t w, uint64_t x, unsigned step,
++        unsigned n, unsigned rows, unsigned t, float* part) {
++    constexpr unsigned fmt = Q8 ? kFmtQ8 : kFmtBf16;
++    const unsigned stride = dense_unit_bytes(blocks, fmt);
++    const unsigned b = t / 16, l = t % 16;
++#pragma nounroll
++    for (unsigned i = 0; i < n; i += 2) {
++        const Fragment a = unpack<Q8>(w, t), c = unpack<Q8>(w + stride, t);
++        w += 2 * stride;
++#pragma nounroll
++        for (unsigned r = 0; r < rows; ++r) {
++            const uint64_t xr = x + uint64_t(r) * step + b * 1024;
++            WideQ xs[4];
++#pragma unroll
++            for (unsigned j = 0; j < 4; ++j) xs[j] = read16(xr + dense_x_chunk(l, j, fmt) * 4);
++            __builtin_amdgcn_sched_barrier(0); // issue all four requests before the first use
++            float da = 0.f, dc = 0.f;
++#pragma unroll
++            for (unsigned j = 0; j < 4; ++j) {
++                const WideQ v = xs[j];
++                const float f[4] = {flt(v.x), flt(v.y), flt(v.z), flt(v.w)};
++#pragma unroll
++                for (unsigned k = 0; k < 4; ++k) {
++                    da = fmaf(a.w[4 * j + k], f[k], da);
++                    dc = fmaf(c.w[4 * j + k], f[k], dc);
++                }
++            }
++            da = sum16(da * a.scale);
++            dc = sum16(dc * c.scale);
++            if (l == 15) {
++                float* dst = part + r * pitch + i * blocks + b;
++                dst[0] = da;
++                dst[blocks] = dc;
++            }
++        }
++    }
++}
++__device__ __forceinline__ float fold(const float* q) {
++    float v = 0.f;
++#pragma unroll
++    for (unsigned b = 0; b < blocks; ++b) v += q[b];
++    return v;
++}
++}  // namespace
++
++extern "C" __global__ __launch_bounds__(192, 1) __attribute__((amdgpu_num_vgpr(64)))
++void vj_hy41_split_first2_walk4_m12(const SplitFirstM12KA a) {
++    __shared__ float part[kDenseRowsM12 * pitch];
++    const unsigned g = blockIdx.x, t = threadIdx.x;
++    const unsigned e0 = a.s[0].wg_end, e1 = a.s[1].wg_end;
++    const unsigned si = g < e0 ? 0 : g < e1 ? 1 : 2;
++    const auto& s = a.s[si];
++    const bool glu = si == 2;
++    const unsigned fmt = si ? kFmtQ8 : kFmtBf16, mode = glu ? kQ8SwiGlu : kQ8Store;
++    const unsigned shape = blocks | (1u << 8) | (mode << 16) | (fmt << 24);
++    if (a.rows - 1 >= kDenseRowsM12 || a.abi != kQ8Abi || a.nseg != 3 || g >= s.wg_end ||
++        s.shape != shape || (a.rows > 1 && a.tx_step != kSplitM12Step)) return;
++    const unsigned local = g - (glu ? e1 : si ? e0 : 0);
++    Q8Span u = q8_units(local, s.q, s.rem, mode);
++    const unsigned limit = glu ? 2 * s.rows : s.rows;
++    if (u.first >= limit) return;
++    if (u.n > limit - u.first) u.n = limit - u.first;
++    if (u.n - 1 >= 16 || u.n % (glu ? 2u : kSplitBlockRows)) return;
++    const uint64_t w = s.w + uint64_t(u.first) * dense_unit_bytes(blocks, fmt);
++    if (si) walk_pairs<true>(w, a.s[0].x, a.x_step, u.n, a.rows, t, part);
++    else walk_pairs<false>(w, a.s[0].x, a.x_step, u.n, a.rows, t, part);
++    __syncthreads();
++    const unsigned r = t / 16, j = t % 16, mult = glu ? 2 : 1;
++    float* q = part + r * pitch;
++    if (r < a.rows && j < u.n / mult) {
++        float* p = q + j * mult * blocks;
++        float v = fold(p);
++        if (glu) v = v / (1.f + expf1(-v)) * fold(p + blocks);
++        else p[0] = v; // retire this lane's own 12 partials; publish the exact local result
++        gp<float>(s.y + uint64_t(r) * a.y_step[si])[u.first / mult + j] = v;
++    }
++    if (!glu) {
++        __syncthreads();
++        if (r < a.rows && j < u.n / kSplitBlockRows * kSplitBlockCells) {
++            const unsigned c = j % kSplitBlockCells, i = j / kSplitBlockCells * kSplitBlockRows + 3 * c;
++            const auto msg = make_cell(q[i * blocks], q[(i+1) * blocks], c == 2 ? 0.f : q[(i+2) * blocks], a.tag[r]);
++            const unsigned first = u.first + (si ? a.s[0].rows : 0);
++            const uint64_t at = uint64_t(r) * a.tx_step + (first / kSplitBlockRows * kSplitBlockCells + j) * sizeof(Cell);
++            put_cell(a.tx[0] + at, msg);
++            put_cell(a.tx[1] + at, msg);
++        }
++    }
++#ifndef HY41_EMU
++    __builtin_amdgcn_s_waitcnt(0);
++#endif
++}
+diff --git a/ops/kernels/vj_hy41_split_pick2_m12.hip b/ops/kernels/vj_hy41_split_pick2_m12.hip
+new file mode 100644
+index 0000000..dd3760b
+--- /dev/null
++++ b/ops/kernels/vj_hy41_split_pick2_m12.hip
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// No dense matrix here: the only model vector read by pick is the bias.
++// Keep it in one VGPR per expert across all rows. Never read expert weights.
++#include "ops/kernels/vj_hy41_simd.hiph"
++#ifdef HY41_EMU
++#include "tests/hy41_emu_amd.hpp"
++#endif
++#include "ops/kernels/vj_hy41_split_rmi_m12_abi.hpp"
++#include "ops/kernels/vj_hy41_cells.hiph"
++#define C512_STEP 4
++#include "ops/kernels/vj_hy41_choice512.hiph"
++#undef C512_STEP
++using namespace vegajet::hy41;
++
++extern "C" __global__ __launch_bounds__(512, 1) __attribute__((amdgpu_num_vgpr(24)))
++void vj_hy41_split_pick2_m12(const SplitPickM12KA r) {
++    __shared__ float logit[kExperts];
++    __shared__ Choice512 choice;
++    __shared__ uint32_t flag[8];
++    const SplitPickKA& a = r.a;
++    if (blockIdx.x || r.rows - 1 >= kDenseRowsM12 || a.card >= kCards ||
++        (r.rows > 1 && r.rx_step != kSplitM12Step)) return;
++    const unsigned p0 = a.card == 0 ? 1 : 0, p1 = a.card == 2 ? 1 : 2;
++    const Range own = split_router(a.card);
++    const unsigned c0 = split_r_cells(p0), n = c0 + split_r_cells(p1);
++    const float bias = tp<const float>(a.bias)[threadIdx.x];
++#pragma nounroll
++    for (unsigned m = 0; m < r.rows; ++m) {
++        unsigned t = threadIdx.x;
++#ifndef HY41_EMU
++        // Rematerialize cell and ranking offsets per iteration, not across the entire loop.
++        asm volatile("" : "+v"(t));
++#endif
++        const auto at = [&](uint64_t base, uint32_t step) { return base + uint64_t(m) * step; };
++        auto logits = tp<float>(at(a.logits, r.logits_step));
++        auto status = tp<volatile uint32_t>(at(a.status, r.status_step));
++        const unsigned tag = r.tag[m];
++        bool bad = *status != 0 || !tag;
++        if (t >= own.begin && t < own.end()) logit[t] = logits[t];
++        choice512_clear(choice, t);
++        if (!bad && t < n) {
++            const unsigned second = t + kSplitPickThreads < n ? t + kSplitPickThreads : t;
++            const auto from = [&](unsigned i) {
++                return at(i >= c0 ? a.rx[1] : a.rx[0], r.rx_step) + (i >= c0 ? i - c0 : i) * sizeof(Cell);
++            };
++            U4 x, y;
++            bad = !take_cells(from(t), from(second), tag, x, y);
++            const auto store = [&](unsigned i, const U4& v) {
++                const unsigned peer = i < c0 ? p0 : p1, c = i < c0 ? i : i - c0;
++                const unsigned j = c % kSplitBlockCells, row = c / kSplitBlockCells * kSplitBlockRows + j * 3;
++                const Range router = split_router(peer);
++                if (row < router.count) {
++                    auto o = logit + router.begin + row;
++                    o[0] = cell_float(v.x); o[1] = cell_float(v.y);
++                    if (j != 2) o[2] = cell_float(v.z);
++                } else {
++                    auto o = tp<float>(at(a.u, r.u_step)) + (split_u(peer).begin + row - router.count);
++                    o[0] = cell_float(v.x); o[1] = cell_float(v.y);
++                    if (j != 2) o[2] = cell_float(v.z);
++                }
++            };
++            if (!bad) {
++                store(t, x);
++                if (t != second) store(second, y);
++            }
++        }
++        const bool any = __builtin_amdgcn_ballot_w64(bad) != 0;
++        if (!(t & 63)) flag[t >> 6] = any;
++        __syncthreads();
++        unsigned stop = 0;
++#pragma unroll
++        for (unsigned i = 0; i < 8; ++i) stop |= flag[i];
++#ifndef HY41_EMU
++        stop = __builtin_amdgcn_readfirstlane(stop);
++#endif
++        unsigned e = t;
++        float weight = 0.f;
++        if (!stop) {
++            const float l = logit[t];
++            logits[t] = l;
++            e = choice512(t, l, bias, a.scale, choice, weight);
++        } else if (!t) *status = 1;
++        if (t < kTopK) {
++            tp<uint32_t>(at(a.ids, r.ids_step))[t] = e;
++            tp<float>(at(a.w, r.w_step))[t] = weight;
++            auto o = tp<ExpertSlot>(at(a.slots, r.slots_step)) + t;
++            o->gate = a.gate + uint64_t(e) * a.gate_stride;
++            o->up = a.up + uint64_t(e) * a.up_stride;
++            o->down = a.down + uint64_t(e) * a.down_stride;
++            o->inter = kInterShare;
++            o->weight = weight;
++        }
++        __syncthreads(); // all ranks, flags and any shared status consumed before reuse
++    }
++}
+diff --git a/ops/kernels/vj_hy41_split_rmi_m12_abi.hpp b/ops/kernels/vj_hy41_split_rmi_m12_abi.hpp
+new file mode 100644
+index 0000000..5a6d4f4
+--- /dev/null
++++ b/ops/kernels/vj_hy41_split_rmi_m12_abi.hpp
+@@ -0,0 +1,46 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Independent, by-value arguments. All grids are 1D (no row/pair dimension).
++#pragma once
++#include "core/hy41_rm.hpp"
++#include "core/hy41_split_abi.hpp"
++
++namespace vegajet::hy41 {
++constexpr uint32_t kDenseRowsM12 = 12;
++// Rm strides still count 64-byte lines. One group per 64 outputs of one row;
++// 256 threads for input, 1024 for values. As in rmi, x is read through the
++// scalar cache: require agent acquire after the writer and immutable inputs.
++struct RmiInM12KA { RmInKA k; uint32_t rows, pad; };
++struct RmiValM12KA { RmValKA k; uint32_t rows, pad; };
++static_assert(sizeof(RmiInM12KA) == 144 && sizeof(RmiValM12KA) == 64);
++
++// Split strides are bytes. Same 240 x 192 walk plan (8 or 16 sending rows);
++// omit unused s[3] to fit Launch::ka[256]. s[0].x is common to all segments.
++struct SplitFirstM12KA {
++    Q8Seg s[3];
++    uint32_t nseg, abi;
++    uint64_t tx[2];
++    uint32_t rows, x_step, y_step[3], tx_step;
++    uint16_t tag[kDenseRowsM12];
++};
++// One group of 512, one bias value per lane. a.tag unused. Tags must be
++// nonzero, fresh for the box and identical on all cards for each token.
++struct SplitPickM12KA {
++    SplitPickKA a;
++    uint32_t rows, logits_step, u_step, rx_step, status_step, ids_step, w_step, slots_step;
++    uint16_t tag[kDenseRowsM12];
++};
++static_assert(sizeof(SplitFirstM12KA) == 216 && sizeof(SplitPickM12KA) == 176);
++
++// tx/rx point at split_r_box(layer,sender) on the destination for token 0.
++// Each sender writes 258/258/252 cells (4128/4128/4032 B) to EACH peer
++// per token. Reserve the existing worst-case 261 * 16 = 4176 B per box.
++// Both parities x 3 senders: A = 6*14*22*16 = 29568 B (NOT rounded),
++// B = round_up(6*4176,4096) = 28672 B. tx_step = rx_step = 58240 B.
++// kSplitAt = 3672576 + 4096. kSplitAllBytes = 3734912 (one token),
++// kRowsInboxBytes = 3909632 (four). Twelve need 465920 MORE bytes/card.
++// Map and clear the enlarged inbox on all cards before using these launches;
++// this does not widen the legacy step's other buffers or its planner.
++constexpr uint64_t kSplitM12Step = kSplitAllBytes - kSplitAt;
++constexpr uint64_t kSplitM12InboxBytes = kSplitAt + kDenseRowsM12 * kSplitM12Step;
++static_assert(kSplitM12Step == 58240 && kSplitM12InboxBytes == 4375552);
++}  // namespace vegajet::hy41
+diff --git a/tests/test_hy41_split_rmi_m12.cpp b/tests/test_hy41_split_rmi_m12.cpp
+new file mode 100644
+index 0000000..7151bec
+--- /dev/null
++++ b/tests/test_hy41_split_rmi_m12.cpp
+@@ -0,0 +1,304 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// g++ -std=c++20 -O2 -ffp-contract=off -DHY41_EMU -fsanitize=address,undefined
++//     -I. tests/test_hy41_split_rmi_m12.cpp -o test_m12
++// Run the actual four device bodies in the wave64 emulator. Independent scalar
++// oracles below decode the bytes directly, not via the kernels' dot helpers.
++#include <algorithm>
++#include <bit>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <numeric>
++#include <random>
++#include <vector>
++#include "ops/kernels/vj_hy41_rmi_in4_m12.hip"
++#include "ops/kernels/vj_hy41_rmi_val_m12.hip"
++#include "ops/kernels/vj_hy41_split_first2_walk4_m12.hip"
++#include "ops/kernels/vj_hy41_split_pick2_m12.hip"
++
++namespace {
++using namespace vegajet::hy41;
++using Floats = std::vector<float>;
++using Bytes = std::vector<uint8_t>;
++constexpr unsigned M = kDenseRowsM12;
++constexpr float guard = -98765.125f;
++std::mt19937 rng(741);
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); std::abort(); } } while (0)
++template<class T> uint64_t addr(std::vector<T>& x) { return reinterpret_cast<uint64_t>(x.data()); }
++template<class T> T get(const uint8_t* p) { T v; memcpy(&v, p, sizeof v); return v; }
++void same(float x, float y, unsigned i) {
++    if (std::bit_cast<uint32_t>(x) != std::bit_cast<uint32_t>(y)) {
++        std::fprintf(stderr, "index %u got %a expected %a\n", i, x, y);
++        std::abort();
++    }
++}
++void check(const Floats& out, const Floats& ref, unsigned used) {
++    for (unsigned i = 0; i < out.size(); ++i) same(out[i], i < used ? ref[i] : guard, i);
++}
++Floats randoms(unsigned n) {
++    Floats v(n);
++    for (float& x : v) x = (int(rng() % 20001) - 10000) * 0.00007f;
++    return v;
++}
++void put_scale(uint8_t* p) {
++    const uint16_t s = (rng() & 0x8000) | (rng() % 13 ? 0x0c00 + rng() % 3072 : 1 + rng() % 1023);
++    memcpy(p, &s, 2);
++}
++Bytes q8s_weights(unsigned records) {
++    Bytes w(records * kQ8sRec);
++    for (auto& b : w) b = rng();
++    for (unsigned i = 0; i < records; ++i)
++        for (unsigned j = 0; j < 256; j += 2) put_scale(&w[i * kQ8sRec + j]);
++    return w;
++}
++// _k4 arithmetic: four successive chains of scaled half-record dots, then
++// ((p0 + p1) + p2) + p3. The first add must not start from another partial.
++float q8s_ref(const uint8_t* tile, unsigned lane, const float* x, unsigned records) {
++    float p[4]{};
++    for (unsigned i = 0; i < records; ++i) {
++        const uint8_t* rec = tile + i * kQ8sRec;
++        for (unsigned h = 0; h < 2; ++h) {
++            float d = 0.f;
++            for (unsigned j = 32 * h; j < 32 * h + 32; ++j) {
++                const int8_t q = int8_t(rec[256 + (j / 16) * 1024 + lane * 16 + j % 16]);
++                d = fmaf(float(q), x[64 * i + j], d);
++            }
++            const float sc = float(get<_Float16>(rec + 4 * lane + 2 * h));
++            float& v = p[i / (records / 4)];
++            v = fmaf(d, sc, v);
++        }
++    }
++    return p[0] + p[1] + p[2] + p[3];
++}
++void attention(unsigned m) {
++    constexpr unsigned sx = kDim, sq = kQRank + 32, sy[] = {144, 80, 96};
++    auto x = randoms(m * sx), diag = randoms(128);
++    Floats qd(M * sq, guard), qref = qd;
++    Bytes w[] = {q8s_weights(96), q8s_weights(48), q8s_weights(48)};
++    Floats y[3], ref[3];
++    RmiInM12KA in{};
++    auto& a = in.k.a.in;
++    in.rows = m; in.k.x = sx / 16; in.k.qd = sq / 16;
++    in.k.a.d = addr(diag); in.k.a.qd = addr(qd); a.x = addr(x); a.nseg = 3;
++    for (unsigned s = 0; s < 3; ++s) {
++        y[s].assign(M * sy[s], guard); ref[s] = y[s];
++        a.wg_end[s] = 2 + s; a.w[s] = addr(w[s]); a.y[s] = addr(y[s]); in.k.y[s] = sy[s] / 16;
++        for (unsigned r = 0; r < m; ++r) for (unsigned t = 0; t < (s ? 1u : 2u); ++t) {
++            float ss[64];
++            for (unsigned l = 0; l < 64; ++l) {
++                unsigned col = t * 64 + l;
++                const float f = q8s_ref(w[s].data() + t * 48 * kQ8sRec, l, &x[r * sx], 48);
++                ref[s][r * sy[s] + col] = f;
++                if (!s) qref[r * sq + col] = f * diag[col];
++                ss[l] = f * f;
++            }
++            for (unsigned b = 1; b < 64; b *= 2)
++                for (unsigned i = 0; i < 64; i += 2 * b) ss[i] += ss[i + b];
++            if (!s) qref[r * sq + kQRank + t] = ss[0];
++        }
++    }
++    emu::launch(5, 1, 1, 256, [&] { vj_hy41_rmi_in4_m12(in); }); // one excess group
++    for (unsigned s = 0; s < 3; ++s) check(y[s], ref[s], m * sy[s]);
++    check(qd, qref, m * sq);
++
++    constexpr unsigned heads = 2, sl = kRmLatRow, sg = 528, so = 544;
++    auto lat = randoms(m * sl), gate = randoms(m * sg);
++    auto vb = q8s_weights(heads * 4 * 8);
++    Floats o(M * so, guard), expected = o;
++    RmiValM12KA val{{{addr(lat), addr(vb), addr(gate), addr(o), heads, 0}, sl / 16, sg / 16, so / 16, 0}, m, 0};
++    for (unsigned r = 0; r < m; ++r) for (unsigned col = 0; col < heads * 256; ++col) {
++        const float f = q8s_ref(vb.data() + (col / 64) * 8 * kQ8sRec, col % 64,
++                                &lat[r * sl + (col / 256) * 512], 8);
++        expected[r * so + col] = f * (1.f / (1.f + expf(-gate[r * sg + col])));
++    }
++    emu::launch(4 * heads + 1, 1, 1, 1024, [&] { vj_hy41_rmi_val_m12(val); });
++    check(o, expected, m * so);
++}
++
++// Scalar version of _rows: lane-private FMAs, rounded scale multiply, the
++// lane-15 DPP tree, then a left fold over 12 blocks (not a tree over 3072).
++float walk_ref(const uint8_t* w, const float* x, bool bf) {
++    float sum = 0.f;
++    for (unsigned b = 0; b < 12; ++b) {
++        float d[16]{};
++        for (unsigned l = 0; l < 16; ++l) {
++            for (unsigned j = 0; j < 16; ++j) {
++                const unsigned col = b * 256 + (bf ? j / 8 * 128 + l * 8 + j % 8 : l * 16 + j);
++                const float v = bf ? std::bit_cast<float>(uint32_t(get<uint16_t>(w + col * 2)) << 16)
++                                   : float(int8_t(w[col]));
++                d[l] = fmaf(v, x[col], d[l]);
++            }
++            if (!bf) d[l] *= float(get<_Float16>(w + kDim + b * 16 + l / 2 * 2));
++        }
++        for (unsigned step = 1; step < 16; step *= 2)
++            for (unsigned j = 2 * step - 1; j < 16; j += 2 * step) d[j] += d[j - step];
++        sum += d[15];
++    }
++    return sum;
++}
++constexpr unsigned qbytes = 3264, bbytes = 6144, sx = kDim + 4;
++Bytes dense(unsigned n, bool bf) {
++    Bytes w(n * (bf ? bbytes : qbytes));
++    if (bf) {
++        for (unsigned i = 0; i < w.size(); i += 2) {
++            const uint16_t v = (rng() & 0x8000) | (0x3980 + rng() % 768);
++            memcpy(&w[i], &v, 2);
++        }
++    } else {
++        for (auto& b : w) b = rng();
++        for (unsigned i = 0; i < n; ++i)
++            for (unsigned j = kDim; j < qbytes; j += 2) put_scale(&w[i * qbytes + j]);
++    }
++    return w;
++}
++struct Model {
++    Floats x = randoms(M * sx), bias = randoms(kExperts);
++    Bytes router = dense(kExperts, true), down = dense(kLatent, false), shared = dense(2 * kInterShare, false);
++    Floats logits = Floats(M * kExperts), u = Floats(M * kLatent), z = Floats(M * kInterShare);
++    Model() {
++        std::fill_n(x.data(), kDim, 0.f); // exact ties on row 0
++        std::fill_n(bias.data(), 32, 1.f);
++        for (unsigned r = 0; r < M; ++r) {
++            const float* p = &x[r * sx];
++            for (unsigned j = 0; j < kExperts; ++j) logits[r * kExperts + j] = walk_ref(&router[j * bbytes], p, true);
++            for (unsigned j = 0; j < kLatent; ++j) u[r * kLatent + j] = walk_ref(&down[j * qbytes], p, false);
++            for (unsigned j = 0; j < kInterShare; ++j) {
++                const float v = walk_ref(&shared[2 * j * qbytes], p, false);
++                z[r * kInterShare + j] = v / (1.f + expf(-v)) * walk_ref(&shared[(2 * j + 1) * qbytes], p, false);
++            }
++        }
++    }
++};
++struct Card {
++    Floats logits = Floats(M * kExperts, guard), u = Floats(M * kLatent, guard), z = Floats(M * kInterShare, guard);
++    std::vector<Cell> box = std::vector<Cell>(kSplitM12InboxBytes / sizeof(Cell));
++    std::vector<uint32_t> ids = std::vector<uint32_t>(M * kTopK, ~0u), status = std::vector<uint32_t>(M);
++    Floats weights = Floats(M * kTopK, guard);
++    std::vector<ExpertSlot> slots = std::vector<ExpertSlot>(M * kTopK);
++};
++uint16_t tag(unsigned r) { return uint16_t(65535 - 307 * r); }
++constexpr float gain = 3.998f;
++void verify_pick(const Model& model, const Card& out, unsigned m, int failed = -1) {
++    for (unsigned r = 0; r < M; ++r) {
++        CHECK(out.status[r] == unsigned(int(r) == failed));
++        float prob[kExperts];
++        unsigned ids[kExperts];
++        std::iota(ids, ids + kExperts, 0u);
++        for (unsigned j = 0; j < kExperts; ++j) prob[j] = 1.f / (1.f + expf(-model.logits[r * kExperts + j]));
++        if (int(r) != failed) std::stable_sort(ids, ids + kExperts, [&](unsigned i, unsigned j) {
++            return prob[i] + model.bias[i] > prob[j] + model.bias[j];
++        });
++        float sum = 0.f;
++        for (unsigned i = 0; i < kTopK; ++i) sum += prob[ids[i]];
++        for (unsigned i = 0; i < kTopK; ++i) {
++            const unsigned j = r * kTopK + i, e = ids[i];
++            const auto& slot = out.slots[j];
++            if (r >= m) { CHECK(out.ids[j] == ~0u && out.weights[j] == guard && !slot.gate); continue; }
++            const float weight = int(r) == failed ? 0.f : prob[e] / fmaxf(sum, kRouterMinSum) * gain;
++            CHECK(out.ids[j] == e);
++            same(out.weights[j], weight, j); same(slot.weight, weight, j);
++            CHECK(slot.gate == (1ull << 40) + 32ull * e && slot.up == (2ull << 40) + 48ull * e);
++            CHECK(slot.down == (3ull << 40) + 64ull * e && slot.inter == kInterShare);
++        }
++    }
++}
++void split(Model& model, unsigned m, unsigned send) {
++    Card card[kCards];
++    const unsigned layer = send == 16 ? 1 : 2;
++    for (unsigned c = 0; c < kCards; ++c) {
++        auto& dst = card[c];
++        const Range a = split_router(c), b = split_u(c);
++        SplitFirstM12KA k{};
++        k.nseg = 3; k.abi = kQ8Abi; k.rows = m; k.tx_step = kSplitM12Step; k.x_step = sx * 4;
++        unsigned end = 0;
++        for (unsigned j = 0; j < 3; ++j) {
++            auto& s = k.s[j];
++            s.rows = j == 0 ? a.count : j == 1 ? b.count : kInterShare;
++            s.w = j == 0 ? addr(model.router) + a.begin * bbytes : j == 1 ? addr(model.down) + b.begin * qbytes : addr(model.shared);
++            s.x = addr(model.x);
++            s.y = j == 0 ? addr(dst.logits) + a.begin * 4 : j == 1 ? addr(dst.u) + b.begin * 4 : addr(dst.z);
++            s.shape = 268u | (j == 0 ? 1u << 24 : j == 2 ? 2u << 16 : 0u);
++            if (j < 2) { s.q = send; end += (s.rows + send - 1) / send; s.wg_end = end; }
++            else { s.q = s.rows / (240 - end); s.rem = s.rows % (240 - end); s.wg_end = 240; }
++            k.y_step[j] = (j == 0 ? kExperts : j == 1 ? kLatent : kInterShare) * 4;
++        }
++        for (unsigned r = 0; r < m; ++r) k.tag[r] = tag(r);
++        for (unsigned p = 0, j = 0; p < kCards; ++p) if (p != c) k.tx[j++] = addr(card[p].box) + split_r_box(layer, c);
++        emu::launch(240, 1, 1, 192, [&] { vj_hy41_split_first2_walk4_m12(k); });
++        check(dst.z, model.z, m * kInterShare);
++        for (unsigned r = 0; r < M; ++r) {
++            for (unsigned j = 0; j < kExperts; ++j) {
++                const unsigned i = r * kExperts + j;
++                same(dst.logits[i], r < m && j >= a.begin && j < a.end() ? model.logits[i] : guard, i);
++            }
++            for (unsigned j = 0; j < kLatent; ++j) {
++                const unsigned i = r * kLatent + j;
++                same(dst.u[i], r < m && j >= b.begin && j < b.end() ? model.u[i] : guard, i);
++            }
++        }
++    }
++    for (unsigned c = 0; c < kCards; ++c) {
++        auto& dst = card[c];
++        SplitPickM12KA k{};
++        k.rows = m; k.rx_step = kSplitM12Step; k.status_step = 4; k.logits_step = 4 * kExperts; k.u_step = 4 * kLatent;
++        k.ids_step = k.w_step = 4 * kTopK; k.slots_step = sizeof(ExpertSlot) * kTopK;
++        auto& a = k.a;
++        a.logits = addr(dst.logits); a.u = addr(dst.u); a.bias = addr(model.bias); a.card = c; a.scale = gain;
++        a.ids = addr(dst.ids); a.w = addr(dst.weights); a.slots = addr(dst.slots); a.status = addr(dst.status);
++        a.gate = 1ull << 40; a.up = 2ull << 40; a.down = 3ull << 40;
++        a.gate_stride = 32; a.up_stride = 48; a.down_stride = 64;
++        std::vector<Cell> expected(dst.box.size());
++        for (unsigned p = 0, j = 0; p < kCards; ++p) if (p != c) {
++            a.rx[j++] = addr(dst.box) + split_r_box(layer, p);
++            for (unsigned r = 0; r < m; ++r) {
++                k.tag[r] = tag(r);
++                unsigned at = (split_r_box(layer, p) + r * kSplitM12Step) / sizeof(Cell);
++                for (unsigned seg = 0; seg < 2; ++seg) {
++                    const auto range = seg ? split_u(p) : split_router(p);
++                    const float* v = seg ? &model.u[r * kLatent] : &model.logits[r * kExperts];
++                    for (unsigned i = range.begin; i < range.end(); i += 8) for (unsigned n : {0u, 3u, 6u}) {
++                        auto& cell = expected[at++];
++                        memcpy(cell.v, v + i + n, n == 6 ? 8 : 12);
++                        cell.check = cell_check(cell.v[0], cell.v[1], cell.v[2], tag(r));
++                    }
++                }
++            }
++        }
++        CHECK(!memcmp(dst.box.data(), expected.data(), kSplitM12InboxBytes)); // includes all padding, unused rows and other parity
++        auto pick = [&] { emu::launch(1, 1, 1, 512, [&] { vj_hy41_split_pick2_m12(k); }); };
++        pick();
++        check(dst.u, model.u, m * kLatent); check(dst.logits, model.logits, m * kExperts);
++        verify_pick(model, dst, m);
++        // Negative controls: stale tag, damaged payload (including a second
++        // cell on card 2), or an earlier failed step. Other rows stay valid.
++        const unsigned r = c == 2 ? m - 1 : m / 2;
++        if (c == 0) dst.status[r] = 1;
++        else {
++            auto& cell = reinterpret_cast<Cell*>(a.rx[1] + r * k.rx_step)[split_r_cells(c == 2 ? 1 : 2) - 1];
++            if (c == 1) cell.check ^= 1u << 16;
++            else cell.v[1] ^= 1;
++        }
++        pick(); verify_pick(model, dst, m, int(r));
++        if (c == 0 && m == M) {
++            // Legacy step-wide status: the fault is sticky for subsequent tokens.
++            k.status_step = 0;
++            dst.status[0] = 0;
++            k.tag[r] ^= 1;
++            pick();
++            CHECK(dst.status[0] == 1);
++            for (unsigned j = r * kTopK; j < m * kTopK; ++j)
++                CHECK(dst.ids[j] == j % kTopK && dst.weights[j] == 0.f);
++        }
++    }
++}
++} // namespace
++int main() {
++    Model model;
++    for (unsigned m = 1; m <= M; ++m) {
++        attention(m);
++        split(model, m, m % 2 ? 8 : 16);
++        std::printf("PASS M=%u: in4, val, walk, pick, all inbox bytes and failure controls (0 ULP)\n", m);
++        std::fflush(stdout);
++    }
++}

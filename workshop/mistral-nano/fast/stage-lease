@@ -1,0 +1,177 @@
+from pathlib import Path
+import os
+dest=Path(os.environ['B'])/'integration'
+def stage(file, changes):
+    p=Path(file)
+    s=p.read_text()
+    for before,after in changes:
+        if s.count(before)!=1:raise RuntimeError(f'{file}: {before[:80]} found {s.count(before)} times')
+        s=s.replace(before,after)
+    (dest/p).write_text(s)
+stage('tools/m5n/vj_m5n_engine.cpp',[
+('#include "core/m5n_spec.hpp"', '''#include "core/m5n_spec.hpp"
+#ifdef M5N_FAST_ARENA
+#include "tools/m5n/m5n_fast_lease.hpp"
+#endif'''),
+('struct Engine {','''struct Engine {
+#ifdef M5N_FAST_ARENA
+    vm::FastLease lease;
+    uint32_t request_output=0;
+    vm::FastLease::Estimate estimate{};
+#endif'''),
+('            if (local) pos = cached = resident[lane].match(ids);','''            if (local) pos = cached = resident[lane].match(ids);
+#ifdef M5N_FAST_ARENA
+            if (offset && request_output && lease.end_ms) {
+                estimate=lease.estimate(lane,uint32_t(ids.size()),cached,request_output,vm::FastLease::now());
+                std::fprintf(stderr,"Nano lane %u ESTIMATE %.3f s to read %zu uncached tokens, %.3f s with queued work and output, %.3f s left on lease%s\\n",
+                    lane,estimate.read_ms/1000.,ids.size()-cached,estimate.total_ms/1000.,estimate.left_ms/1000.,
+                    estimate.fits()?"":" (refused)");
+                if (!estimate.fits()) return -2;
+            }
+#endif'''),
+('        int prefill_slice(uint32_t lane,size_t i,uint32_t& offset,double& ms){','''#ifdef M5N_FAST_ARENA
+        void progress(uint32_t lane,size_t left){
+            if(in)e.lease.usage.at(lane)={0,uint32_t(left)};
+        }
+#endif
+        int prefill_slice(uint32_t lane,size_t i,uint32_t& offset,double& ms){'''),
+('''                // The pool checked all live allocations before assigning the lane.
+                // Discard any idle neighbour checkpoint whose KV will be overwritten.
+                auto& neighbour=e.resident[lane^1].tokens;
+                if (vm::arena::overlaps(lane,count,lane^1,neighbour.size())) {
+                    neighbour.clear();
+                    e.approximate[lane^1]=false;
+                    e.exact_rows[lane^1]=0;
+                }
+''',''),
+('            serving[lane] = i;', '''#ifdef M5N_FAST_ARENA
+            e.request_output=in?uint32_t(reqs[i].max_new):0;
+#endif
+            serving[lane] = i;'''),
+('            cached.resize(std::max(cached.size(), i + 1));','''#ifdef M5N_FAST_ARENA
+            // The pool excludes live allocations. A refused cold read has
+            // overwritten no rows. A restored prefix can have been copied in
+            // before the estimate, so only invalidate its actual footprint.
+            if(start) {
+                const uint64_t count=first==-2 ? e.cached : reqs[i].ids.size()+uint64_t(reqs[i].max_new);
+                auto& neighbour=e.resident[lane^1].tokens;
+                if (vm::arena::overlaps(lane,count,lane^1,neighbour.size())) {
+                    neighbour.clear();
+                    e.approximate[lane^1]=false;
+                    e.exact_rows[lane^1]=0;
+                }
+            }
+            if(in && first==-2) {
+                // Refused requests also count towards intake progress.
+                cached.resize(std::max(cached.size(), i+1));
+                const auto& est=e.estimate;
+                std::printf("VJ_M5N_ERROR {\\"id\\":%s,\\"error\\":\\"Estimated read %.1f s. With queued work, output and shutdown %.1f s are needed. Lease has %.1f s left. Shorten the request or start a fresh lease.\\"}\\n",
+                    reqs[i].id.c_str(),est.read_ms/1000.,est.total_ms/1000.,est.left_ms/1000.);
+                std::fflush(stdout);
+                e.lease.usage.at(lane)={};
+                std::vector<int>().swap(reqs[i].ids);
+                return first;
+            }
+            if(in) e.lease.usage.at(lane)={offset && first<0?uint32_t(reqs[i].ids.size()-*offset):0,e.request_output};
+#endif
+            cached.resize(std::max(cached.size(), i + 1));'''),
+('            e.fixture(root,stop?std::stoul(stop):1047552,create);', '''            const auto target=stop?std::stoul(stop):1047552;
+            e.fixture(root,target,create,[&](uint32_t end){
+                // Optional warm launch from the measured document. Preserve
+                // its shorter exact ancestor for later independent forks.
+                if(!create && end==249984 && target>end)e.snapshot.root=e.capture(e.resident[0]);
+            });'''),
+('        std::printf("VJ_M5N_READY {\\"wire_prefix\\":1,','''#ifdef M5N_FAST_ARENA
+        constexpr int fast_arena=1;
+#else
+        constexpr int fast_arena=0;
+#endif
+        std::printf("VJ_M5N_READY {\\"fast_arena\\":%d,\\"wire_prefix\\":1,'''),
+('cache_checkpoints\\":%u}\\n", lanes, e.ctx_rows, e.cache_pages, e.cache_slots);','cache_checkpoints\\":%u}\\n", fast_arena, lanes, e.ctx_rows, e.cache_pages, e.cache_slots);')
+])
+stage('tools/m5n/m5n_fast_checkpoint.inc',[
+('uint32_t target, bool create) {','uint32_t target, bool create, const std::function<void(uint32_t)>& visit={}) {'),
+('            resident[0].save(ids,end);','            resident[0].save(ids,end);\n            if(visit)visit(end);')])
+stage('tests/test_m5n_fast_checkpoint.cpp',[('#include <cstdlib>','#include <cstdlib>\n#include <functional>')])
+stage('tools/m5n/m5n_lane_sched.hpp',[
+('        if (!l.r.eos && left(l) > 0) return;','''        if constexpr (requires { be.progress(l.r.lane,size_t{}); })
+            be.progress(l.r.lane,l.r.eos?0:std::max(0,left(l)));
+        if (!l.r.eos && left(l) > 0) return;'''),
+('                if (first >= 0) ready(l, first);','''#ifdef M5N_FAST_ARENA
+                if(first==-2) { l=Lane{}; continue; }  // lease rejection was sent by prefill_slice
+#endif
+                if (first >= 0) ready(l, first);''')])
+# Live Fast servers admit readers in arrival order. Queued work has not
+# acquired a lane yet. Every earlier admitted read must count toward ETA.
+def refine(file, before, after):
+    p=dest/file
+    s=p.read_text()
+    if s.count(before)!=1: raise RuntimeError(f'{file}: {before[:80]} found {s.count(before)} times')
+    p.write_text(s.replace(before,after))
+engine='tools/m5n/vj_m5n_engine.cpp'
+refine('tools/m5n/m5n_lane_sched.hpp','''                ready(l, first);
+            }
+        }
+        // One chunk''','''                ready(l, first);
+            }
+#ifdef M5N_FAST_ARENA
+            // A lease holder admits exactly one new reader and gives it
+            // this round's slice. Its demand is registered before another
+            // reader can acquire a lane, even when cursor has wrapped.
+            else if constexpr (requires { be.live_lease(); }) {
+                if (be.live_lease()) { cursor=best; break; }
+            }
+#endif
+        }
+        // One chunk''')
+refine(engine,'''            return kResident && cache && reqs[i].cache != "0" ? e.affinity(lane, reqs[i].ids) : 0;''','''            const auto score=kResident && cache && reqs[i].cache != "0" ? e.affinity(lane, reqs[i].ids) : 0;
+#ifdef M5N_FAST_ARENA
+            if (in) {
+                const auto count=reqs[i].ids.size()+uint64_t(reqs[i].max_new);
+                return vm::arena::affinity(score,lane,count,e.resident[lane^1].tokens.size());
+            }
+#endif
+            return score;''')
+refine(engine,'''        void progress(uint32_t lane,size_t left){''','''        bool live_lease() const { return in && e.lease.end_ms; }
+        void progress(uint32_t lane,size_t left){''')
+stage('tools/m5n/m5n_arena.hpp',[('template<class Active, class Requests>', '''// Protect a double-width idle checkpoint when another physical pair can
+// satisfy this request. A direct prefix hit still wins among safe slots.
+constexpr uint64_t affinity(uint64_t score,uint32_t slot,uint64_t count,uint64_t neighbour) {
+    return overlaps(slot,count,slot^1,neighbour) ? 0 : score+1;
+}
+template<class Active, class Requests>''')])
+stage('tools/m5n/m5n_resident.hpp',[('    bool enabled() const { return fd>=0; }','''    bool enabled() const { return fd>=0; }
+#ifdef M5N_FAST_ARENA
+    uint32_t cached_rows(const std::vector<int>& ids) {
+        if (!enabled()) return 0;
+        poll();
+        uint32_t rows=0;
+        for (const auto& slot:slots) rows=std::max(rows,slot.prefix.match(ids));
+        return rows;
+    }
+#endif''')])
+refine(engine,'''            if (local) exchange_resting(ids);''','''#ifdef M5N_FAST_ARENA
+            if (offset && request_output && lease.end_ms &&
+                !lease.estimate(lane,uint32_t(ids.size()),0,request_output,vm::FastLease::now()).fits()) {
+                // Refuse an impossible read before evicting any idle prefix,
+                // copying pages or starting a spill. This is an upper bound
+                // on reusable rows. Check the actual restore again below.
+                uint32_t possible=0;
+                if (local) {
+                    configure_sessions();
+                    possible=std::max(snapshot.root.prefix.match(ids),session_disk.cached_rows(ids));
+                    if (share_prefix) possible=std::max(possible,common.match(ids));
+                    for (uint32_t j=0;j<lanes;++j)
+                        if (j==lane || (share_prefix && !approximate[j]))
+                            possible=std::max(possible,resident[j].match(ids));
+                    for (const auto& image:resting) possible=std::max(possible,image.prefix.match(ids));
+                }
+                estimate=lease.estimate(lane,uint32_t(ids.size()),possible,request_output,vm::FastLease::now());
+                if (!estimate.fits()) {
+                    std::fprintf(stderr,"Nano lane %u ESTIMATE %.3f s minimum to read, %.3f s needed, %.3f s left on lease (refused before restore)\\n",
+                        lane,estimate.read_ms/1000.,estimate.total_ms/1000.,estimate.left_ms/1000.);
+                    return -2;
+                }
+            }
+#endif
+            if (local) exchange_resting(ids);''')

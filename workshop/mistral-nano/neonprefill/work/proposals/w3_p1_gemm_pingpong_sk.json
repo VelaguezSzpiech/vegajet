@@ -1,0 +1,42 @@
+{
+  "id": "w3_p1_gemm_pingpong_sk",
+  "title": "Wave 3: Double-buffered ping-pong BK=64 <=32x32 Q8 GEMM + L2-cached W when M>BT + Split-K for small-N (lat_down, sh_up, qkvik)",
+  "chunk_size": 32,
+  "uses_64x64_gemm": false,
+  "target_buckets": [
+    "vj_prefill_gemm_q8_32x64_kernel",
+    "HOST_FLUSH_GAP",
+    "vj_m5n_quant",
+    "vj_m5n_act",
+    "vj_m5n_embed"
+  ],
+  "expected_chunk_ms_delta": -38.0,
+  "kernels": [
+    {
+      "name": "vj_m5n_gemm_q8_32x32_pp",
+      "vgpr": 40,
+      "sgpr": 60,
+      "lds_bytes": 10240,
+      "text_bytes": 8192,
+      "spills": 0,
+      "flat_load": 0,
+      "block_size": 256,
+      "dispatches": 144,
+      "hbm_bytes": 1240000000,
+      "ops_dp4a": 76000000000
+    },
+    {
+      "name": "vj_m5n_gemm_q8_sk4_red",
+      "vgpr": 24,
+      "sgpr": 32,
+      "lds_bytes": 0,
+      "text_bytes": 2048,
+      "spills": 0,
+      "flat_load": 0,
+      "block_size": 256,
+      "dispatches": 56,
+      "hbm_bytes": 30000000,
+      "ops_dp4a": 0
+    }
+  ]
+}

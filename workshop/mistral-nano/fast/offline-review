@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd /srv/dev-bulk/builds/m5n/fast/"$1"
+[[ ! -e review.log && -s prompt && $(wc -w < prompt) -lt 250 ]]
+export TMPDIR="$PWD/tmp"
+mkdir -p "$TMPDIR"
+export PI_CODEX_FAST=1
+timeout 500 pi -p --no-session --model openai-codex-2/gpt-6.3-astra --thinking medium "$(cat prompt)" </dev/null >review.log 2>&1

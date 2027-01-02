@@ -1,0 +1,113 @@
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -31,7 +31,7 @@
+     vjhsa::Kernel site_out, site_out_ar, site_moe_q5k, site_moe_ar_q5k, site_moe_q6k, site_moe_ar_q6k;
+     vjhsa::Kernel lin_conv, lin_l2, lin_gdn_m1, lin_gdn, lin_gdn_verify, lin_norm, lin_conv_gdn_m1;
+     vjhsa::Kernel full_prep, full_prep_fused, idx_pool, qsa_score, full_attn, dense_scores, dense_values, attn_scores, attn_values;
+-    vjhsa::Kernel router_logits, router_logits_m4, router_topk, router_fused_m1, router_fused_m4;
++    vjhsa::Kernel router_logits, router_logits_m8, router_topk, router_fused_m1, router_fused_m4;
+     vjhsa::Kernel moe_up_q4_q8, moe_up_q4_q4, moe_up_q8_q8;
+     vjhsa::Kernel moe_down_q4_q8, moe_down_q4_q4, moe_down_q8_q8;
+     // Lossless K-quant & BF16 kernels (UD-Q4_K_XL)
+@@ -117,7 +117,7 @@
+         attn_values = L("vj_q4_full_attn", "vj_q4_attn_values");
+ 
+         router_logits = L("vj_q4_moe", "vj_q4_router_logits");
+-        router_logits_m4 = L("vj_q4_moe", "vj_q4_router_logits_m4");
++        router_logits_m8 = L("vj_q4_moe", "vj_q4_router_logits_m8");
+         router_topk = L("vj_q4_moe", "vj_q4_router_topk");
+         router_fused_m1 = L("vj_q4_moe", "vj_q4_router_fused_m1");
+         router_fused_m4 = L("vj_q4_moe", "vj_q4_router_fused_m4");
+@@ -710,7 +710,7 @@
+             R.q.dispatch(R.k.router_fused_m4, rfka, true, cfg.n_experts + 1u, 1, 1, 256);
+         } else {
+             RouterLogitsKA rlka{L.router, L.sh_gate_w, R.mixed, R.rlog, R.sh_gate, M, cfg.n_experts, L.router_is_f32 ? 1u : 0u, 0};
+-            R.q.dispatch(R.k.router_logits_m4, rlka, true, cfg.n_experts + 1u, (M + 3u) / 4u, 1, 256);
++            R.q.dispatch(R.k.router_logits_m8, rlka, true, cfg.n_experts + 1u, (M + 7u) / 8u, 1, 256);
+             RouterTopkKA rtka{R.rlog, R.top_idx, R.top_w, M, cfg.n_experts, cfg.top_k, 0};
+             R.q.dispatch(R.k.router_topk, rtka, true, M, 1, 1, 64);
+         }
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -564,7 +564,7 @@
+     std::vector<uint32_t> top_idx(M * 8);
+     RouterLogitsKA rlka{addr(L.router_bf16.data()), addr(L.sh_gate_w.data()), addr(x.data()),
+                         addr(rlog.data()), addr(sh_g.data()), M, cfg.n_experts, 0, 0};
+-    emu::launch(cfg.n_experts + 1, (M + 3) / 4, 1, 256, [&] { vj_q4_router_logits_m4(rlka); });
++    emu::launch(cfg.n_experts + 1, (M + 7) / 8, 1, 256, [&] { vj_q4_router_logits_m8(rlka); });
+ 
+     RouterTopkKA rtka{addr(rlog.data()), addr(top_idx.data()), addr(top_w.data()), M, cfg.n_experts, 8, 0};
+     emu::launch(M, 1, 1, 256, [&] { vj_q4_router_topk(rtka); });
+@@ -847,12 +847,15 @@
+             if (idx[k] != wi[k] || std::fabs(top_w[k] - want[k] / sum) > 1e-5f) { std::printf("router round %d place %u: expert %u weight %g, expected %u %g\n", round, k, idx[k], top_w[k], wi[k], want[k] / sum); std::exit(1); }
+         }
+         assert(cnt[0] == 0u);
+-        std::vector<float> x5, l5(5 * E, 0), g5(5, 0);
+-        for (int k = 0; k < 5; ++k) x5.insert(x5.end(), x.begin(), x.end());
+-        RouterLogitsKA rl{addr(w.data()), addr(sg.data()), addr(x5.data()), addr(l5.data()), addr(g5.data()), 5u, E, 1u, 0u};
+-        emu::launch(E + 1u, 2, 1, 256, [&] { vj_q4_router_logits_m4(rl); });
+-        for (uint32_t k = 0; k < 5 * E; ++k)
+-            if (l5[k] != logits[k % E] || g5[k / E] != gate[0]) { std::printf("router round %d: several rows differ from one row at %u\n", round, k); std::exit(1); }
++        constexpr uint32_t rows = 11u;
++        std::vector<float> xb, lb(rows * E, 0), gb(rows, 0);
++        for (uint32_t k = 0; k < rows; ++k) xb.insert(xb.end(), x.begin(), x.end());
++        RouterLogitsKA rl{addr(w.data()), addr(sg.data()), addr(xb.data()), addr(lb.data()), addr(gb.data()), rows, E, 1u, 0u};
++        emu::launch(E + 1u, 2, 1, 256, [&] { vj_q4_router_logits_m8(rl); });
++        for (uint32_t k = 0; k < rows; ++k) {
++            assert(!std::memcmp(lb.data() + k * E, logits.data(), E * sizeof(float)));
++            assert(!std::memcmp(gb.data() + k, gate.data(), sizeof(float)));
++        }
+         std::vector<float> two(logits), w2(2 * K, 0);
+         two.insert(two.end(), logits.begin(), logits.end());
+         std::vector<uint32_t> i2(2 * K, 0);
+--- a/ops/kernels/q4/vj_q4_moe.hip
++++ b/ops/kernels/q4/vj_q4_moe.hip
+@@ -115,14 +115,14 @@
+ }
+ 
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_router_logits(const RouterLogitsKA a) { router_logits_impl<1u>(a); }
+-// Up to 4 input rows per group, weights read once. Grid: (n_experts + 1, ceil(M / 4)), the last group per tile does the shared gate.
++// Eight input rows share each weight load. The last group per tile does the shared gate.
+ // Adds up in the order of vj_q4_router_fused_m1, so one row and several rows give the same bits.
+-extern "C" __global__ __launch_bounds__(256) void vj_q4_router_logits_m4(const RouterLogitsKA a) {
+-    __shared__ float s_w[4][4];  // [input row][wave]
++extern "C" __global__ __launch_bounds__(256) void vj_q4_router_logits_m8(const RouterLogitsKA a) {
++    __shared__ float s_w[8][4];  // [input row][wave]
+     const uint32_t bx = blockIdx.x;
+-    const uint32_t m_base = blockIdx.y * 4u;
++    const uint32_t m_base = blockIdx.y * 8u;
+     if (bx > a.n_experts || m_base >= a.M) return;
+-    const uint32_t m_cur = (a.M - m_base) < 4u ? (a.M - m_base) : 4u;
++    const uint32_t m_cur = (a.M - m_base) < 8u ? (a.M - m_base) : 8u;
+     const uint32_t tid = threadIdx.x;
+     const bool gate = bx == a.n_experts;
+     const float4* x4 = reinterpret_cast<const float4*>(VJ_GLOBAL_PTR(const float, a.x) + uint64_t(m_base) * kD);
+@@ -136,10 +136,7 @@
+         w0 = float4{bf16_bits_to_f32(uint16_t(b0.x & 0xFFFFu)), bf16_bits_to_f32(uint16_t(b0.x >> 16)), bf16_bits_to_f32(uint16_t(b0.y & 0xFFFFu)), bf16_bits_to_f32(uint16_t(b0.y >> 16))};
+         w1 = float4{bf16_bits_to_f32(uint16_t(b1.x & 0xFFFFu)), bf16_bits_to_f32(uint16_t(b1.x >> 16)), bf16_bits_to_f32(uint16_t(b1.y & 0xFFFFu)), bf16_bits_to_f32(uint16_t(b1.y >> 16))};
+     }
+-#pragma unroll 1
+-    for (uint32_t t = 0u; t < m_cur; ++t) {
+-        const float4 x0 = x4[t * 512u + tid], x1 = x4[t * 512u + tid + 256u];
+-        Q4_SCHED_BARRIER();
++    auto product = [&](uint32_t t, float4 x0, float4 x1) {
+         float acc = 0.0f;
+         if (gate || a.is_f32) {
+             acc = fmaf(w0.x, x0.x, fmaf(w0.y, x0.y, fmaf(w0.z, x0.z, w0.w * x0.w)));
+@@ -150,6 +147,16 @@
+         }
+         acc = vjred::sum64_dpp(acc);
+         if ((tid & 63u) == 0u) s_w[t][tid >> 6] = acc;
++    };
++#pragma unroll 1
++    for (uint32_t t = 0; t < m_cur; t += 2u) {
++        const float4* x = x4 + t * 512u + tid;
++        const float4 a0 = x[0], a1 = x[256];
++        const bool pair = t + 1u < m_cur;
++        const float4 b0 = pair ? x[512] : float4{}, b1 = pair ? x[768] : float4{};
++        Q4_SCHED_BARRIER();
++        product(t, a0, a1);
++        if (pair) product(t + 1u, b0, b1);
+     }
+     __syncthreads();
+     if (tid < m_cur) {

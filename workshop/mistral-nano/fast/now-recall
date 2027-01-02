@@ -1,0 +1,11 @@
+import os,sys,json
+from pathlib import Path
+sys.path.insert(0,str(Path(os.environ["P"])/'tools/m5n'))
+from fast_report import *
+root=Path(os.environ['B'])
+x=parse(root/(sys.argv[1]+'.log'))
+tok=Tekken(TOKENIZER); manifest=json.loads((root/'pi-fixture/manifest.json').read_text())
+for a in x:
+ if a['op']=='recall' and 'total' in a:
+    r=stats(a,tok,manifest)
+    print(a['stop'],a['variant'],a['m'],[z['correct'] for z in r],[z['generated'] for z in r])

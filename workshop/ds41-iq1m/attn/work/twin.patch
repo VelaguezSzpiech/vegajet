@@ -1,0 +1,64 @@
+diff --git a/ops/kernels/vj_ds41_iq1m_dense_f32.hip b/ops/kernels/vj_ds41_iq1m_dense_f32.hip
+index fd1a1db..dda7c3a 100644
+--- a/ops/kernels/vj_ds41_iq1m_dense_f32.hip
++++ b/ops/kernels/vj_ds41_iq1m_dense_f32.hip
+@@ -70,10 +70,13 @@ __device__ __forceinline__ float eval_q5k_blk8_f32(GBytePtr __restrict__ blk,
+     const uint32_t qh_off = 16u + (l << 3);
+     const uint32_t nsh = (ib & 1u) << 2;
+ 
+-    const uint32_t q_lo = ld_u32(blk + qs_off);
+     const uint32_t h_lo = ld_u32(blk + qh_off);
+-    const uint32_t q_hi = ld_u32(blk + qs_off + 4u);
+     const uint32_t h_hi = ld_u32(blk + qh_off + 4u);
++    // Put the first dot dependency at the end of the load group so
++    // the shifts on both streams can share one compiler-issued wait.
++    __builtin_amdgcn_sched_barrier(0);
++    const uint32_t q_lo = ld_u32(blk + qs_off);
++    const uint32_t q_hi = ld_u32(blk + qs_off + 4u);
+ #ifdef __HIP_DEVICE_COMPILE__
+     // Schedule all five independent reads together. No hardware wait:
+     // LLVM retains the load dependencies and emits its own waitcnts.
+@@ -115,7 +118,8 @@ void vj_ds41_iq1m_dense_q5k_f32(DenseF32Args a) {
+     const uint32_t grp = y_id - tok * ng;
+     if (tok >= a.m_tokens) return;
+ 
+-    const uint32_t row_base = blockIdx.x << 3;
++    // Keep the 8-row grid ABI. Only the leading ceil(rows/16) groups work.
++    const uint32_t row_base = blockIdx.x << 4;
+     if (row_base >= a.rows) return;
+ 
+     const uint32_t tid = threadIdx.x;
+@@ -140,24 +144,31 @@ void vj_ds41_iq1m_dense_q5k_f32(DenseF32Args a) {
+                                   static_cast<uint64_t>(tok) * a.x_stride +
+                                   static_cast<uint64_t>(grp) * a.cols;
+ 
+-    float acc = 0.0f;
++    float acc = 0.0f, twin = 0.0f;
+     uint32_t blk_off = half_w ? row_bytes : 0u;
++    const bool paired = row + 8u < a.rows;
++    const auto second = wp_base + (paired ? uint64_t(row_bytes) * 8u : 0u);
+ 
+     #pragma nounroll
+     for (uint32_t b = 0u; b < nblk; ++b) {
+         if (active) {
+-            acc = eval_q5k_blk8_f32(wp_base + blk_off, load_x(xp, b, t), ib, l, acc);
++            const X8 x = load_x(xp, b, t);
++            acc = eval_q5k_blk8_f32(wp_base + blk_off, x, ib, l, acc);
++            __builtin_amdgcn_sched_barrier(0);
++            twin = eval_q5k_blk8_f32(second + blk_off, x, ib, l, twin);
+             blk_off += 176u;
+         }
+     }
+ 
+     if (active) {
+         acc = sum32(acc);
++        twin = sum32(twin);
+         if (t == 0u) {
+             auto* __restrict__ out = as_global<float>(a.y_out) +
+                                      static_cast<uint64_t>(tok) * a.y_stride +
+                                      static_cast<uint64_t>(grp) * a.rows;
+             out[row] = a.add_to_out ? (out[row] + acc) : acc;
++            if (paired) out[row+8] = a.add_to_out ? (out[row+8] + twin) : twin;
+         }
+     }
+ }

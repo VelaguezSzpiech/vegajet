@@ -1,0 +1,68 @@
+{
+  "label": "vulkan-cap225-hardened",
+  "command": [
+    "$HOME/src/llama.cpp/build/bin/llama-bench",
+    "-m",
+    "$MNT/d/LocalAI/models/Ornith-1.5-35B-A3B-Abliterated-TIEL_Calibrated-MTPv2-21G-ICE.gguf",
+    "-dev",
+    "Vulkan1",
+    "-ngl",
+    "99",
+    "-ncmoe",
+    "0",
+    "-lm",
+    "mmap",
+    "-lzm",
+    "on",
+    "-fa",
+    "on",
+    "-t",
+    "16",
+    "-b",
+    "2048",
+    "-ub",
+    "512",
+    "-r",
+    "30",
+    "-o",
+    "json",
+    "-p",
+    "8192",
+    "-n",
+    "1024",
+    "-d",
+    "4096"
+  ],
+  "elapsed_s": 87.8,
+  "outcome": "MI50 thermal stop",
+  "returncode": -9,
+  "samples": 88,
+  "turns_completed": 0,
+  "peaks": {
+    "edge_c": 68.0,
+    "junction_c": 90.0,
+    "hbm_c": 67.0,
+    "power_w": 272.0,
+    "vram_mib": 19967.41015625
+  },
+  "fan_modes": [
+    0
+  ],
+  "fan_rpm_range": [
+    2198,
+    2220
+  ],
+  "loaded_clock_ranges": {
+    "sclk_mhz": [
+      926.0,
+      1703.0,
+      1719.0
+    ],
+    "mclk_mhz": [
+      350.0,
+      1000.0,
+      1000.0
+    ]
+  },
+  "evidence_prefix": "$HOME/local-ai/results/flash-20261108-150503-vulkan-cap225-hardened"
+}

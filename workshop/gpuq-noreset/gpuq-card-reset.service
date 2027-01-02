@@ -1,0 +1,9 @@
+[Unit]
+Description=Reset a hung MI50 alone, without restarting the PC (see /etc/workstation/GPUQ.md)
+After=gpuq.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/sleep 5
+ExecStart=/usr/local/sbin/gpuq-card-reset
+TimeoutStartSec=2400

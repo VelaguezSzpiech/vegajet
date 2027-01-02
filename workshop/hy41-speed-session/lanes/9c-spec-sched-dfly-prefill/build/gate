@@ -1,0 +1,27 @@
+set -eu
+source build/env
+export VEGAJET_ROCM_PATH=/opt/rocm LLVM_BIN=/opt/rocm/llvm/bin
+python3 -B - <<'PY'
+import os,re
+from pathlib import Path
+rows=[]; names=set()
+for l in Path('ops/kernels/hsaco_gates.txt').read_text().splitlines():
+ l=l.strip()
+ if not l or l.startswith('#'):continue
+ a,b,*c=l.split(); assert a not in names and b in ['stream','tiled'] and len(c)<2; names.add(a)
+ rows.append('    {"%s", KernelClass::%s, %su},\n'%(a,b.title(),c[0] if c else '0'))
+Path(os.environ['B'],'hsaco_gates.inc').write_text(''.join(rows))
+PY
+flags=(-O2 -std=c++20 -I. -Iinclude -I$B -pthread)
+g++ "${flags[@]}" tools/hsaco_gate_main.cpp core/hsaco_gate.cpp core/grid_planner.cpp -o $B/vj_hsaco_gate
+g++ "${flags[@]}" tools/vj_isa_scan_main.cpp core/hsaco_isa_scan.cpp -o $B/vj_isa_scan
+g++ "${flags[@]}" -x c++ - -o $B/kas <<'CPP'
+#include "core/hy41_draft_batch.hpp"
+#include <cstdio>
+using namespace vegajet::hy41;
+int main(){for(const auto& op:draft::DraftBatch::grid_ops) std::printf("%s=%zu\n",op.grid,4*op.bytes);
+std::printf("vj_hy41_draft_q8_batch=%zu\nvj_hy41_draft_hs_batch=%zu\n",sizeof(DraftQ8BatchKA),sizeof(DraftHsBatchKA));}
+CPP
+$B/kas >$B/batch.kernargs
+args=(); for f in ops/kernels/vj_hy41_draft_batch*.hip*; do args+=(--src "$f"); done
+python3 -B tools/vj_strict_gate.py --max-vgpr 40 --max-lds 4096 --gate-bin-dir $B --kernarg-map $B/batch.kernargs --require-abi-set "${args[@]}" $B/*.hsaco

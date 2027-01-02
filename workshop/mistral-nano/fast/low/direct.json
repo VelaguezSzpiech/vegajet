@@ -1,0 +1,27 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "./probe",
+  "/srv/dev-bulk/builds/m5n/fast/low/captured.bin"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "vj_m5n_pick@3": {
+   "runs": 1,
+   "us": 7.335
+  },
+  "vj_m5n_group@1": {
+   "runs": 1,
+   "us": 3.156
+  },
+  "vj_m5n_direct_route@3": {
+   "runs": 1,
+   "us": 7.72
+  }
+ }
+}

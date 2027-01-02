@@ -20,3 +20,18 @@ docs/kb/.EXPERIMENT_LEDGER.tsv.*
 docs/kb/.DEAD_ENDS.md.*
 .claude/
 .hermes/repo.lock
+# Research archive is for offline investigation, not a build input. Also
+# deny downloaded evidence archives and nested copies of local run material.
+workshop/
+**/workshop-data-*/
+**/*.tar.zst
+**/.git
+**/.claude
+**/.venv
+**/__pycache__
+**/runs
+**/rig-results
+**/state
+**/logs
+**/weights
+**/*.[g]guf

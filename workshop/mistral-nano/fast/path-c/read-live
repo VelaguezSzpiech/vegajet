@@ -1,0 +1,13 @@
+import os,sys,json
+from pathlib import Path
+sys.path.insert(0,os.environ['P']+'/tools/m5n')
+from fast_report import parse,stats,compact,Tekken,TOKENIZER
+t=Tekken(TOKENIZER);d=json.loads(Path('pi-fixture/manifest.json').read_text())
+ref={}
+for a in parse(Path('jointPathC.log')):
+ if a['op'] not in ['recall','decode'] or 'total' not in a:continue
+ r=stats(a,t,d)
+ label=a['variant'].split('/')[1];k=label,a['name'],a['stop'],a['c']
+ answers=[a['results'][i]['ids'] for i in range(a['c'])]
+ if not a['m']:ref[k]=answers
+ print(*k,a['m'], 'equal' if ref[k]==answers else 'MISMATCH', [x['correct']for x in r] if a['op']=='recall' else round(compact(a,r)['tokens_s'],1))

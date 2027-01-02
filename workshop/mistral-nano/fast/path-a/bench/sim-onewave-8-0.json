@@ -1,0 +1,34 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "./low",
+  "sim",
+  "8",
+  "0",
+  "onewave"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "vj_m5n_low_a@512": {
+   "runs": 2,
+   "us": 8.827
+  },
+  "vj_m5n_low_b@384": {
+   "runs": 2,
+   "us": 5.641
+  },
+  "vj_m5n_low_a@256": {
+   "runs": 1,
+   "us": 4.228
+  },
+  "vj_m5n_low_head@384": {
+   "runs": 1,
+   "us": 6.959
+  }
+ }
+}

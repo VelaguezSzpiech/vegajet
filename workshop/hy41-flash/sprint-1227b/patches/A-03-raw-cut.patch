@@ -1,0 +1,64 @@
+From 61cc3e0a67d5220e446f8bebaa5317d2f5b71032 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 15:23:45 +0100
+Subject: [PATCH] Hy41: limit single-query direct selection to one workgroup
+ sweep
+
+---
+ core/hy41_far_step.hpp          | 5 ++++-
+ tests/test_hy41_direct_plan.cpp | 7 ++++---
+ 2 files changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/core/hy41_far_step.hpp b/core/hy41_far_step.hpp
+index 3f082c27..7efb8bb9 100644
+--- a/core/hy41_far_step.hpp
++++ b/core/hy41_far_step.hpp
+@@ -107,7 +107,10 @@ inline bool direct_shape(const ScanRows& ls, size_t i) {
+     if (x.bytes != sizeof(attn::IndexScanKA) || std::strcmp(x.kernel, "vj_hy41_stripe_scan")) return false;
+     attn::IndexScanKA s; std::memcpy(&s, x.ka, sizeof s);
+     static_assert(attn::kDirectTiles * kCards <= kMirroredPools);
+-    return s.own >= kFirstPool && s.own <= attn::kDirectTiles * kCards;
++    // A single query loses the benefit of reuse; keep it within one
++    // round of 16 keys per group. Paired and wider passes amortize staging.
++    const uint32_t limit = ls.size() == 1 ? 16u * attn::kIGroups : attn::kDirectTiles;
++    return s.own >= kFirstPool && s.own <= limit * kCards;
+ }
+ inline bool direct_launch(const ScanRows& ls, size_t i, uint32_t row, uint32_t count, Launch& out) {
+     if (!count || count > kRowsMax || row + count > ls.size() || !direct_shape(ls, i)) return false;
+diff --git a/tests/test_hy41_direct_plan.cpp b/tests/test_hy41_direct_plan.cpp
+index a4fb840c..e7e9eee0 100644
+--- a/tests/test_hy41_direct_plan.cpp
++++ b/tests/test_hy41_direct_plan.cpp
+@@ -15,6 +15,7 @@ int main() {
+             x.gx = attn::kIGroups; x.gy = 1; x.block = 256; x.bytes = sizeof(attn::IndexScanKA);
+             l[r].push_back(x); rows.push_back(&l[r]);
+         }
++        const uint32_t limit = k == 1 ? 960 : attn::kDirectTiles;
+         const auto build = [&](uint32_t pos, std::vector<RowLaunch>& out) {
+             for (uint32_t r = 0; r < k; ++r) {
+                 attn::IndexScanKA a{}; a.card = c; a.tmp = 100+r; a.sync = 200+r; a.list = 300+r; a.keys = 400;
+@@ -24,7 +25,7 @@ int main() {
+             }
+             std::string why;
+             assert(rows_merge(rows, {1}, {}, out, &why));
+-            const bool direct = width && (pos+k-1)/4 <= attn::kDirectTiles*kCards;
++            const bool direct = width && (pos+k-1)/4 <= limit*kCards;
+             assert(out.size() == (direct ? (k+width-1)/width : k));
+             uint32_t n = 0;
+             for (auto& v : out) {
+@@ -54,10 +55,10 @@ int main() {
+                 if (j == 9) return false;
+                 r = rows; build(base+997*j,out); return true;
+             }));
+-            for (uint32_t p : {2048u,2049u,6129u,6143u,8191u,24575u,36862u,36864u,36867u,36868u,190463u,980144u,1048572u,8192u,8191u}) {
++            for (uint32_t p : {2048u,2049u,6129u,6143u,8191u,11520u,11523u,11524u,24575u,36862u,36864u,36867u,36868u,190463u,980144u,1048572u,8192u,8191u}) {
+                 std::vector<RowLaunch> out; build(p,out);
+                 const bool patched = plan.patch_list(rows);
+-                assert(patched == (!width || ((base == 2048) == ((p+k-1)/4 <= attn::kDirectTiles*kCards))));
++                assert(patched == (!width || ((base == 2048) == ((p+k-1)/4 <= limit*kCards))));
+                 if (patched) {
+                     assert(out.size() == plan.list.size());
+                     for (size_t j = 0; j < out.size(); ++j) assert(RowsPlan::same(out[j],plan.list[j]));
+-- 
+2.43.0
+

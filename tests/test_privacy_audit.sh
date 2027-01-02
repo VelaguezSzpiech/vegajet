@@ -126,10 +126,50 @@ else
     bad 'Git history diagnostics leaked or lost a finding'
 fi
 
+# A normal merge commit may add content that neither parent had. Remove the
+# synthetic marker afterwards: the current tree is clean, history must still fail.
+git -C "$repo" checkout -q -b combined
+printf 'base side\n' > "$repo/left"
+commit 'left'
+git -C "$repo" checkout -q main
+git -C "$repo" reset -q --hard HEAD~1  # drop the synthetic metadata-only commit
+printf 'base main\n' > "$repo/right"
+commit 'right'
+# branch combined branched from the old dirty message; test the *patch* label.
+git -C "$repo" merge -q --no-ff --no-commit combined >/dev/null 2>&1
+printf 'synthetic %s\n' "$pci_a" > "$repo/merged-only"
+commit 'merge with a resolution-only change'
+git -C "$repo" rm -q merged-only
+commit 'remove the synthetic line'
+out=$(audit "$repo"); rc=$?
+if [[ $rc == 1 && $out == *'[history patch]:'* && $out != *"$pci_a"* ]]; then
+    pass 'merge-only added content survives later removal as a redacted history finding'
+else
+    bad 'merge-only history finding was lost or exposed'
+fi
+
+# Raw binary literals remain in scope even when the checkout has many text files.
+printf 'zero\0%s\n' "$canary" > "$work/export/blob"
+out=$(VJ_PRIVATE_TERMS="$canary" audit "$work/export" --source-only); rc=$?
+if [[ $rc == 1 && $out == *'blob:1: private-literal'* && $out != *"$canary"* ]]; then
+    pass 'batched source scan retains binary private literal detection'
+else
+    bad 'binary private literal finding was lost or exposed'
+fi
+
+mkdir "$work/empty-export"
+touch "$work/empty-export/$canary"
+out=$(VJ_PRIVATE_TERMS="$canary" audit "$work/empty-export" --source-only); rc=$?
+if [[ $rc == 1 && $out == *'[redacted path]:0: filename-private-literal'* && $out != *"$canary"* ]]; then
+    pass 'empty private-named file fails without echoing its name'
+else
+    bad 'filename-only private literal was lost or exposed'
+fi
+
 # Guard the context contract even on CPU-only hosts without a Docker daemon.
 source_root="$(dirname "$script")/.."
 for path in state/ runs/ docs/kb/EXPERIMENT_LEDGER.tsv docs/kb/DEAD_ENDS.md \
-    docs/kb/.EXPERIMENT_LEDGER.tsv.'*' docs/kb/.DEAD_ENDS.md.'*' .claude/ .hermes/repo.lock; do
+    docs/kb/.EXPERIMENT_LEDGER.tsv.'*' docs/kb/.DEAD_ENDS.md.'*' .claude/ .hermes/repo.lock workshop/ '**/*.tar.zst' '**/runs' '**/rig-results'; do
     if ! grep -Fxq -- "$path" "$source_root/.dockerignore"; then
         bad "Docker context must exclude $path"
     fi

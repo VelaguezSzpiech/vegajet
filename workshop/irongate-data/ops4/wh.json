@@ -1,0 +1,47 @@
+{
+ "tool": "irongate-sim",
+ "model": "3d90b9a1ce3b",
+ "parameters": {},
+ "command": [
+  "./ops4",
+  "WH"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "_Z5orderPyPKcPcjj@1": {
+   "runs": 84,
+   "us": 2.84
+  },
+  "_Z5orderPyPKcPcjj@60": {
+   "runs": 84,
+   "us": 4.851
+  },
+  "_Z5fetchPfPKcjj@1": {
+   "runs": 42,
+   "us": 2.403
+  },
+  "_Z5fetchPfPKcjj@16": {
+   "runs": 42,
+   "us": 2.567
+  },
+  "_Z5fetchPfPKcjj@240": {
+   "runs": 42,
+   "us": 9.191
+  },
+  "_Z6scalarPfPKcjj@1": {
+   "runs": 14,
+   "us": 6.597
+  },
+  "_Z6scalarPfPKcjj@60": {
+   "runs": 14,
+   "us": 6.597
+  },
+  "_Z3hopPfPKcjjjj@1": {
+   "runs": 14,
+   "us": 24.154
+  }
+ }
+}

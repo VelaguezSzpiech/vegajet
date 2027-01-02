@@ -55,9 +55,12 @@ constexpr uint32_t kIdxQHeads = 4u;
 constexpr uint32_t kPackKey = 260u;    // 256 x int8, scale, 2 free bytes; per position and K/V head
 constexpr uint32_t kPackValue = 144u;  // 256 x int4 (even channel in the low half), 8 scales, one per 32 channels
 constexpr uint32_t kPackIdx = 132u;    // 128 x int8, scale, 2 free bytes; per block of 4 positions
-constexpr uint32_t kRawRing = 64u;     // raw index keys: only the open block is read again, so a ring per chat is enough
+constexpr uint32_t kMaxPrefill = 128u;
+// Preserve up to three keys from an open pool block across an unaligned chunk.
+constexpr uint32_t kRawRing = 256u;
 constexpr uint32_t kIdxDim = 128u;
 constexpr uint32_t kIdxPool = 4u;              // indexer_compress_ratio
+static_assert(!(kRawRing & (kRawRing - 1u)) && kRawRing >= kMaxPrefill + kIdxPool - 1u);
 constexpr uint32_t kIdxBudget = 2048u;         // 512 blocks * 4 tokens
 constexpr uint32_t kIdxMaxBlocks = kIdxBudget / kIdxPool; // 512
 
@@ -365,7 +368,7 @@ struct DenseAttnKA {
 // Attention in two launches for any number of rows: scores of all visible keys, then values in kAttnParts partial sums.
 // Which part a key belongs to depends only on its place in the list, so every batch size gives the same bits.
 constexpr uint32_t kAttnParts = 32;
-constexpr uint32_t kQsaMaxBlocks = 32768;  // sparse attention: contexts up to 131072 tokens (test build)
+constexpr uint32_t kQsaMaxBlocks = 65536u;  // 262144 tokens, IDs 0..65535
 constexpr uint32_t kQsaLdsBlocks = 8192;   // the old one-launch selection keeps its scores in LDS
 struct AttnSplitKA {
     FullAttnKA attn;

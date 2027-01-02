@@ -1,0 +1,10 @@
+import sys,collections,os
+g=collections.defaultdict(list)
+for arg in sys.argv[1:]:
+ for l in open(arg+'.log'):
+    if not l.startswith('PASS'):continue
+    _,name,m,x,y,v,z=l.split()
+    sh=os.path.basename(name).split('_')
+    g[sh[1].split('.')[0]+('r' if len(sh)==6 else '')].append((int(m),float(x),float(y),int(v),float(z)))
+for k,v in g.items():
+ print(k.ljust(13),*['%d:%s/%s#%d'%(m,round(x),round(y),i) for m,x,y,i,d in [min((q for q in v if q[0]==m),key=lambda l:l[2])for m in sorted(set(x[0]for x in v))]])

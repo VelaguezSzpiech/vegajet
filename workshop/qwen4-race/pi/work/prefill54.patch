@@ -1,0 +1,132 @@
+diff -ru c54/ops/kernels/q4/vj_q4_full_attn.hip d54/ops/kernels/q4/vj_q4_full_attn.hip
+--- c54/ops/kernels/q4/vj_q4_full_attn.hip	2026-12-23 01:32:10.349039942 +0100
++++ d54/ops/kernels/q4/vj_q4_full_attn.hip	2026-12-23 01:33:37.866305071 +0100
+@@ -274,11 +274,13 @@
+ // One wave per 16 blocks, one lane per (head, block). Transpose the pool
+ // in padded LDS so each lane keeps the original 128 ordered FMAs. The
+ // attention partial buffer is idle until after selection (8192 floats/row).
+-extern "C" __global__ __launch_bounds__(64) Q4_SIX_WAVES void vj_q4_qsa_blocks(const AttnSplitKA ka) {
+-    __shared__ uint32_t keys[16][17];
+-    __shared__ float query[128], dots[64];
++template<uint32_t Waves>
++__device__ __forceinline__ void qsa_blocks_impl(const AttnSplitKA& ka) {
++    __shared__ uint32_t keys[16*Waves][17];
++    __shared__ float query[128], dots[64*Waves];
+     const auto& a = ka.attn;
+-    const uint32_t m = blockIdx.y, first = blockIdx.x * 16u, t = threadIdx.x;
++    const uint32_t m = blockIdx.y, first = blockIdx.x * (16u*Waves), t = threadIdx.x & 63u;
++    const uint32_t wave = threadIdx.x >> 6;
+     const uint32_t nb = (VJ_GLOBAL_PTR(const uint32_t, a.positions)[m] + 1u) >> 2;
+     if (nb <= (a.idx_budget >> 2) || first >= nb) return;
+     const uint32_t sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m];
+@@ -289,27 +291,31 @@
+     for (uint32_t step = 0; step < 64; step += 16) {
+         __syncthreads();
+         const uint32_t off = (t >> 4)*128 + 2*step + (t & 15);
+-        query[t] = iq[off]; query[t+64] = iq[off+16];
++        if (!wave) { query[t] = iq[off]; query[t+64] = iq[off+16]; }
+ #pragma unroll
+         for (uint32_t j = 0; j < 4; ++j) {
+-            const uint32_t r = j*4 + (t>>4);
++            const uint32_t r = wave*16 + j*4 + (t>>4);
+             keys[r][t&15] = first+r < nb ? pool[r*64+step+(t&15)] : 0u;
+         }
+         __syncthreads();
+ #pragma unroll 4
+         for (uint32_t i = 0; i < 16; ++i) {
+-            const uint32_t k = keys[t & 15u][i], q = (t & 48u) + (i>>3)*64 + 2*(i&7);
++            const uint32_t k = keys[wave*16 + (t & 15u)][i], q = (t & 48u) + (i>>3)*64 + 2*(i&7);
+             d = fmaf(query[q], f16_bits_to_f32(k & 65535u), d);
+             d = fmaf(query[q+1], f16_bits_to_f32(k >> 16), d);
+         }
+     }
+-    dots[t] = d > 0.f ? d : 0.f;
++    const uint32_t lane = threadIdx.x, b = first + wave*16 + t;
++    dots[lane] = d > 0.f ? d : 0.f;
+     __syncthreads();
+-    if (t < 16u && first+t < nb) {
+-        const float sc = dots[t] + dots[t+16] + dots[t+32] + dots[t+48];
+-        VJ_GLOBAL_PTR(float, ka.partial)[m*kQsaMaxBlocks + first+t] = sc * 0.0883883476f;
++    if (t < 16u && b < nb) {
++        const float sc = dots[lane] + dots[lane+16] + dots[lane+32] + dots[lane+48];
++        VJ_GLOBAL_PTR(float, ka.partial)[m*kQsaMaxBlocks + b] = sc * 0.0883883476f;
+     }
+ }
++extern "C" __global__ __launch_bounds__(64) Q4_SIX_WAVES void vj_q4_qsa_blocks(const AttnSplitKA ka) { qsa_blocks_impl<1>(ka); }
++// In prefill share each query between four waves and issue 1/4 as many groups.
++extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_qsa_prefill(const AttnSplitKA ka) { qsa_blocks_impl<4>(ka); }
+ 
+ // Exclusive scan of 256 counts. The caller supplies distinct wave totals
+ // for each scan, so no trailing barrier is necessary.
+diff -ru c54/tests/test_q4_emu.cpp d54/tests/test_q4_emu.cpp
+--- c54/tests/test_q4_emu.cpp	2026-12-23 01:32:27.347898170 +0100
++++ d54/tests/test_q4_emu.cpp	2026-12-23 01:33:59.549121205 +0100
+@@ -706,6 +706,28 @@
+     for (uint32_t i = 0; i < k; ++i) assert(got[i] == 0xABCDu && got[k+i] == 0xABCDu && got[3*k+i] == i);
+ }
+ 
++static void test_qsa_prefill() {
++    constexpr uint32_t M = 32, N = 2176;
++    uint32_t sid[M] = {}, pos[M];
++    for (uint32_t m = 0; m < M; ++m) pos[m] = 2043 + m;
++    auto iq = synth_f32(M*640, 7315, -.5f, .5f);
++    auto pf = synth_f32(N/4*128, 7316, -.5f, .5f);
++    std::vector<uint16_t> pool(pf.size());
++    for (size_t i = 0; i < pf.size(); ++i) pool[i] = f32_to_f16_bits(pf[i]);
++    std::vector<float> old(M*kQsaMaxBlocks, -1.f), got = old;
++    std::vector<uint32_t> top(M*512, 0xABCDu);
++    FullAttnKA a{0, addr(iq.data()), 0, 0, addr(pool.data()), addr(top.data()), 0, 0, 0, addr(sid), addr(pos), M, 1, 0, N, 2048, 0};
++    AttnSplitKA ka{a, 0, addr(old.data()), 0};
++    emu::launch(N/64, M, 1, 64, [&] { vj_q4_qsa_blocks(ka); });
++    emu::launch(M, 1, 1, 256, [&] { vj_q4_qsa_select(ka); });
++    const auto ref = top;
++    std::fill(top.begin(), top.end(), 0xABCDu);
++    ka.partial = addr(got.data());
++    emu::launch((N+255)/256, M, 1, 256, [&] { vj_q4_qsa_prefill(ka); });
++    emu::launch(M, 1, 1, 256, [&] { vj_q4_qsa_select(ka); });
++    assert(!std::memcmp(old.data(), got.data(), got.size()*sizeof(float)) && top == ref);
++}
++
+ // Exercise complete strided pairs, dense rows and every sparse tail.
+ static void test_sparse_quartets() {
+     constexpr uint32_t M = 4, N = 200, K = 136;
+@@ -1610,6 +1632,7 @@
+     test_emu_full_attn_dense_and_sparse();
+     test_emu_qsa_order();
+     test_sparse_quartets();
++    test_qsa_prefill();
+     test_emu_moe_and_lm_head();
+     test_emu_moe_up_grp_f32_exact();
+     test_draft_stages();
+diff -ru c54/tools/q4/q4_runtime.hpp d54/tools/q4/q4_runtime.hpp
+--- c54/tools/q4/q4_runtime.hpp	2026-12-23 01:32:31.991859355 +0100
++++ d54/tools/q4/q4_runtime.hpp	2026-12-23 01:33:49.744204432 +0100
+@@ -31,7 +31,7 @@
+     vjhsa::Kernel rollback_conv, ar_hc_combine;
+     vjhsa::Kernel site_out, site_out_ar, site_moe_q5k, site_moe_ar_q5k, site_moe_q6k, site_moe_ar_q6k;
+     vjhsa::Kernel lin_conv_check, lin_conv, lin_l2, lin_gdn_m1, lin_gdn, lin_gdn_verify, lin_norm, lin_conv_gdn_m1;
+-    vjhsa::Kernel full_prep, full_prep_fused, idx_pool, qsa_score, qsa_blocks, qsa_select, sparse_scores, sparse_values, full_attn, dense_scores, dense_values, attn_scores, scores_six, attn_values, values_pairs, values_check, values_first;
++    vjhsa::Kernel full_prep, full_prep_fused, idx_pool, qsa_score, qsa_blocks, qsa_prefill, qsa_select, sparse_scores, sparse_values, full_attn, dense_scores, dense_values, attn_scores, scores_six, attn_values, values_pairs, values_check, values_first;
+     vjhsa::Kernel router_pair, router_logits, router_logits_pair8, router_logits_m8, router_topk, router_fused_m1, router_wave, router_fused_m4;
+     vjhsa::Kernel moe_up_q4_q8, moe_up_q4_q4, moe_up_q8_q8;
+     vjhsa::Kernel moe_down_q4_q8, moe_down_q4_q4, moe_down_q8_q8;
+@@ -133,6 +133,7 @@
+         idx_pool = L("vj_q4_full_attn", "vj_q4_idx_pool");
+         qsa_score = L("vj_q4_full_attn", "vj_q4_qsa_score");
+         qsa_blocks = L("vj_q4_full_attn", "vj_q4_qsa_blocks");
++        qsa_prefill = L("vj_q4_full_attn", "vj_q4_qsa_prefill");
+         qsa_select = L("vj_q4_full_attn", "vj_q4_qsa_select");
+         sparse_scores = L("vj_q4_full_attn", "vj_q4_sparse_scores");
+         sparse_values = L("vj_q4_full_attn", "vj_q4_sparse_values");
+@@ -1000,7 +1001,10 @@
+         if (sparse && radix) {
+             static_assert(kQsaMaxBlocks <= kAttnParts * 256u);
+             AttnSplitKA ka{a, R.dense_scores, R.attn_partial, R.attn_done};
+-            R.q.dispatch(R.k.qsa_blocks, ka, true, ((a.max_seq >> 2) + 15u) / 16u, a.M, 1, 64);
++            static const bool wide = !std::getenv("VJ_Q4_OLD_QSA_PREFILL");
++            if (wide && a.M >= 16u)
++                R.q.dispatch(R.k.qsa_prefill, ka, true, ((a.max_seq >> 2) + 63u) / 64u, a.M, 1, 256);
++            else R.q.dispatch(R.k.qsa_blocks, ka, true, ((a.max_seq >> 2) + 15u) / 16u, a.M, 1, 64);
+             R.q.dispatch(R.k.qsa_select, ka, true, a.M, 1, 1, 256);
+         } else if (sparse) R.q.dispatch(R.k.qsa_score, a, true, a.M, 1, 1, 256);
+         // One pair of kernels for every row count, so that all paths round alike. VJ_Q4_ATTN=old: the kernels before it.

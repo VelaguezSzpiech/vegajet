@@ -1,0 +1,18 @@
+{
+  "id": "v000",
+  "macros": {
+    "ROWS": 3,
+    "TWODOT": 0,
+    "RB": 4,
+    "PIPE": 0,
+    "LOW": 1,
+    "COLS": 1
+  },
+  "ok": true,
+  "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/adj1/v000.hsaco",
+  "compile_ms": 1477.8,
+  "vgpr": 39,
+  "lds": 8192,
+  "text": 3904,
+  "x4_per_wait": 0.0
+}

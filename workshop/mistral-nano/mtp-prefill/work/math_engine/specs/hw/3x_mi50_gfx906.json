@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "spec_type": "hardware",
+  "spec_id": "3x_mi50_gfx906",
+  "arch": "gfx906",
+  "arch_name": "AMD Instinct MI50 (Vega 20)",
+  "sources": [
+    "$HOME/.config/vegajet/hw_profile.json",
+    "gfx906 ISA constants and VegaJet calibrated Finding C microbenchmark"
+  ],
+  "host": {
+    "ram_gb": 67.289
+  },
+  "topology": {
+    "gpu_count": 3,
+    "tp": 3,
+    "interconnect": "PCIe Gen4 x16 (16.0 GT/s x16 live sysfs verified) P2P BAR0 push-only dual-bar",
+    "allreduce_payload_mtype": "COH-WC",
+    "allreduce_flags_mtype": "UC",
+    "live_sysfs_snapshot_utc": "2026-12-20T22:49:14Z",
+    "live_sysfs_vram_total_bytes_per_gpu": 34342961152,
+    "live_sysfs_idle_tmem_c": [45, 44, 47]
+  },
+  "gpus": [
+    {
+      "rank": 0,
+      "bdf": "<pci-0c>",
+      "unique_id": "<machine-id>",
+      "n_cu": 60,
+      "sclk_ghz": 1.725,
+      "mclk_mhz": 1140,
+      "bw_hbm_gbs": 841.871,
+      "power_cap_w": 200,
+      "eta": 0.55,
+      "i_star": 4.3275,
+      "vram_ceiling_bytes": 32427003904
+    },
+    {
+      "rank": 1,
+      "bdf": "<pci-45>",
+      "unique_id": "<machine-id>",
+      "n_cu": 60,
+      "sclk_ghz": 1.725,
+      "mclk_mhz": 1140,
+      "bw_hbm_gbs": 840.778,
+      "power_cap_w": 200,
+      "eta": 0.55,
+      "i_star": 4.33313,
+      "vram_ceiling_bytes": 32427003904
+    },
+    {
+      "rank": 2,
+      "bdf": "<pci-48>",
+      "unique_id": "<machine-id>",
+      "n_cu": 60,
+      "sclk_ghz": 1.725,
+      "mclk_mhz": 1140,
+      "bw_hbm_gbs": 839.709,
+      "power_cap_w": 200,
+      "eta": 0.55,
+      "i_star": 4.33865,
+      "vram_ceiling_bytes": 32427003904
+    }
+  ],
+  "aggregate_hbm_bw_gbs": 2522.358,
+  "min_gpu_hbm_bw_gbs": 839.709,
+  "isa_constants": {
+    "n_cu_per_gpu": 60,
+    "simd_per_cu": 4,
+    "wavefront_size": 64,
+    "vgpr_per_simd": 256,
+    "sgpr_per_simd": 800,
+    "lds_bytes_per_cu": 65536,
+    "l1i_bytes_per_cu": 16384,
+    "l2_bytes_per_gpu": 4194304,
+    "memrealtime_hz": 25000000,
+    "vram_ceiling_bytes_per_gpu": 32427003904,
+    "vram_ceiling_gib_per_gpu": 30.2,
+    "max_total_vram_bytes_3gpu": 97281011712
+  },
+  "compute_peaks_per_gpu": {
+    "dp4a_int8_tops": 53.6,
+    "fp16_tflops": 26.8,
+    "fp32_tflops": 13.4,
+    "notes": "Peak theoretical at 1.725 GHz, 60 CUs, 4 SIMDs/CU (64 lanes/SIMD). dp4a = v_dot4_i32_i8."
+  },
+  "vgpr_occupancy_table": [
+    {"vgpr_min": 0,   "vgpr_max": 40,  "waves_per_simd": 6, "waves_per_cu": 24},
+    {"vgpr_min": 41,  "vgpr_max": 48,  "waves_per_simd": 5, "waves_per_cu": 20},
+    {"vgpr_min": 49,  "vgpr_max": 64,  "waves_per_simd": 4, "waves_per_cu": 16},
+    {"vgpr_min": 65,  "vgpr_max": 84,  "waves_per_simd": 3, "waves_per_cu": 12},
+    {"vgpr_min": 85,  "vgpr_max": 128, "waves_per_simd": 2, "waves_per_cu": 8},
+    {"vgpr_min": 129, "vgpr_max": 256, "waves_per_simd": 1, "waves_per_cu": 4}
+  ],
+  "hbm_efficiency_vs_waves_per_simd": {
+    "description": "Empirical HBM2 bandwidth utilization factor as a function of resident waves/SIMD on MI50 gfx906 (fraction of measured single-GPU bw_hbm_gbs).",
+    "points": [
+      {"waves_per_simd": 1, "efficiency": 0.42},
+      {"waves_per_simd": 2, "efficiency": 0.65},
+      {"waves_per_simd": 3, "efficiency": 0.78},
+      {"waves_per_simd": 4, "efficiency": 0.87},
+      {"waves_per_simd": 5, "efficiency": 0.92},
+      {"waves_per_simd": 6, "efficiency": 0.95}
+    ]
+  },
+  "pcie_bar0": {
+    "gen": 4,
+    "link_width": 16,
+    "link_speed_gts": 16.0,
+    "unidirectional_gbs": 24.0,
+    "aggregate_bar0_gbs": 36.0,
+    "sync_overhead_us_per_allreduce": 12.0,
+    "notes": "Live sysfs verified 16.0 GT/s PCIe Gen4 x16 on all 3 MI50 cards (<pci-0c>, <pci-45>, <pci-48>); BAR0 push-only dual-bar."
+  },
+  "launch_overhead": {
+    "aql_launch_us": 4.5,
+    "empty_wg_launch_ns": 3.5,
+    "empty_wg_calibration_note": "Calibrated from Finding C: 6.8M empty workgroups = ~24 ms (~3.53 ns/WG).",
+    "vram_kernarg_ring_bytes": 16777216
+  }
+}

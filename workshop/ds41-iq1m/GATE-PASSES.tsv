@@ -1,0 +1,431 @@
+12-25 00:19:07	clload		load: Checks that a test which borrows already loaded weights gives the same results as a normal run, first of two tests after one load
+12-25 00:19:07	clload		load: Checks that a second test after the same load gives the same results and leaves the shared weights unchanged, second of two
+12-25 00:21:43	dsdense	bfp24-1	dense-m6-bfp24
+12-25 00:21:54	dsdense	bfp24-1	dense-m6-bfp24
+12-25 00:21:57	clmri	cold-s315-g3	trace: attribute cold expert waits and disk reads in new text, no placement speed claim
+12-25 00:21:57	clkern	planes1	dense-q5-waveplanes
+12-25 00:30:05	clload		load: Checks that a test which borrows already loaded weights gives the same results as a normal run, first of two
+12-25 00:30:05	clload		load: Checks that a second test after the same load gives the same results and leaves the shared weights unchanged, second of two
+12-25 00:30:32	clload		load: Checks that a test which borrows already loaded weights gives the same results as a normal run, first of two
+12-25 00:30:32	clload		load: Checks that a second test after the same load gives the same results and leaves the shared weights unchanged, second of two
+12-25 00:31:37	experts		q1-gu-lut-sh
+12-25 00:31:48	experts	q1_sh_v1	q1-gu-lut-sh
+12-25 00:31:58	flow	flow_stack_ab_p1200	flow-router-stat-m6,flow-idx-qb-prep,flow-host-fast-route,flow-begin-fast,flow-r0-direct-y,flow-task-desc-direct,flow-newwin-batch,flow-router-r1-row1
+12-25 00:34:31	dsdense	bfp24-v2	dense-m6-bfp24-v2
+12-25 00:34:31	dsdense	bfp24-v2	dense-m6-bfp24-v2
+12-25 00:37:59	clload	norm4_17	exact: normal-load reference for shared-weight logits comparison
+12-25 00:38:30	clload	norm4_18	exact: normal-load reference for shared-weight logits comparison
+12-25 00:39:01	clload	norm4_19	exact: normal-load reference for shared-weight logits comparison
+12-25 00:39:14	dsdense	mixpair1	dense-m1-mixpair
+12-25 00:39:21	dsdense	mixpair1	dense-m1-mixpair
+12-25 00:39:31	clload	norm4_20	exact: normal-load reference for shared-weight logits comparison
+12-25 00:40:02	clload	norm4_21	exact: normal-load reference for shared-weight logits comparison
+12-25 00:41:48	clload		load: Deliberate failure: a test with the wrong card limit must be refused by the shared loading and run alone afterwards
+12-25 00:41:48	clload		load: Deliberate failure: a test is killed while it runs, the batch has to clean up the cards afterwards
+12-25 00:41:48	clload		load: Short decode test after a killed one; it has to load normally and give the known results
+12-25 00:42:35	clprefill	block4q1	iq-tile-block4-q1
+12-25 00:43:01	flow	flow_stack_ab_p16b	flow-kavram,flow-begin-fast,flow-r0-direct-y,flow-task-desc-direct,flow-newwin-batch,flow-host-fast-route,flow-router-r1-row1,flow-router-stat-m6,flow-idx-qb-prep
+12-25 00:44:28	dspark	rep-prose1	exact: prove whether prose1 one-row and six-row verification repeat bit for bit and print top-two margins at flips
+12-25 00:50:40	dsmoe		dense-row1-pairs
+12-25 00:50:57	dsmoe	pairs1	dense-row1-pairs
+12-25 00:53:31	dsmoe	pairs2	dense-row1-pairs
+12-25 00:54:42	dspark	rep-prose2	exact: prove whether prose1 one-row and six-row verification repeat bit for bit and print top-two margins at flips
+12-25 00:55:04	clprefill	width12	iq-tile-width
+12-25 01:06:45	dspark	draft-order1-a	exact: test joined depth-5 draft loop with sorted expert order and strict kernels, equal tokens vs plain, and record draft commit and wait cost
+12-25 01:06:49	clunlock	fold1	iq1-stage-fold
+12-25 01:09:35	dsmoe	q8p1	dense-row1-q8prep
+12-25 01:10:23	dsmoe	q8p2	dense-row1-q8prep
+12-25 01:12:04	flow	flow_aux_csa_p1200	flow-aux-queue-hcmix,flow-csa-vram-meta-union
+12-25 01:15:24	onelayer	oneattn_p1	onelayer-attn-entry
+12-25 01:21:01	clprefill	width14	iq-tile-width
+12-25 01:21:10	flow	flow_aux_p16	flow-aux-queue-hcmix,flow-csa-vram-meta-union
+12-25 01:21:14	onelayer	oneattn_ab16	onelayer-attn-entry
+12-25 01:21:19	prefill2	tilepipe1	prefill-tilepipe
+12-25 01:32:13	clprefill	tl15	trace: split per-card expert compute, traffic and idle wall
+12-25 01:32:44	clprefill	tl15	trace: split per-card expert compute, traffic and idle wall
+12-25 01:33:14	clprefill	tl15	trace: split per-card expert compute, traffic and idle wall
+12-25 01:36:15	clprefill	tl15	trace: split per-card expert compute, traffic and idle wall
+12-25 01:38:56	clunlock	offsets1	iq1-down-offsets
+12-25 01:41:53	onelayer	one2q_ab16	onelayer-ffn-2q-parallel
+12-25 01:42:54	prefill2	sl1d_probe1	prefill-gemm-sl1d-db
+12-25 01:43:14	accept	rr_fused1	accept-rr-fused-policy
+12-25 01:47:18	dsdense	spec6-1	dense-m6-spec6
+12-25 01:51:21	clunlock	offsets2	iq1-down-offsets
+12-25 01:51:35	clunlock	offsets3	iq1-down-offsets
+12-25 01:51:37	flow	flow_aux_tp3_p1200	flow-aux-queue-tp3,flow-aux-queue-hcmix
+12-25 01:52:13	prefill2	sl1d_probe2	prefill-gemm-sl1d-db
+12-25 01:54:28	clprefill	owner16	iq-tile-ob-owner
+12-25 01:55:08	onelayer	one2q_m6_ab16	onelayer-ffn-2q-parallel
+12-25 01:55:56	dsmoe	pipe2	dense-row1-pipe2
+12-25 01:58:20	prefill2	sl1d_db1	prefill-gemm-sl1d-db
+12-25 01:58:31	clprefill	owner16	iq-tile-ob-owner
+12-25 01:58:37	clmega	mega7-residence	combined-code-vram,flow-csa-vram-meta-union
+12-25 02:00:51	accept	rr_skip_mega6	accept-rr-fused-policy
+12-25 02:06:12	accept	rr_skip_mega6	accept-rr-fused-policy
+12-25 02:07:02	onelayer	one2q_mega6_p16	onelayer-ffn-2q-parallel
+12-25 02:09:54	dsmoe	pipe2d	fix: pipe2 print p2 q5k output diagnostics to find the parity fault before a new proof run
+12-25 02:09:59	dspark	bundle_mega6_1	accept-rr-fused-policy
+12-25 02:11:27	dsmoe	pipe2b	dense-row1-pipe2
+12-25 02:13:11	accept	rr_skip_mega6_v2	accept-rr-fused-policy
+12-25 02:16:29	flow	flow_aux_tp3_p1200b	flow-aux-queue-tp3
+12-25 02:20:25	accept	rr_skip_mega6_v3	fix: rr_skip_mega6_v2 verify wait_idle fix in Tp3Body::commit_build_ring and measure bundled Cycle 1+2 arms 5,0,10,11,12 exact greedy parity and tok/s on mega6
+12-25 02:25:16	dspark	bundle_mega6_3	accept-rr-fused-policy
+12-25 02:26:31	dsdense	mixm6-1	dense-m6-mixpair
+12-25 02:31:30	dsdense	mixm6-2	dense-m6-mixpair
+12-25 02:33:58	dspark	bundle_mp_1	accept-rr-fused-policy
+12-25 02:48:50	clmega	mega7-exact1200	dense-m6-mixpair
+12-25 02:48:54	clmega	mega7-exact16	dense-m6-mixpair
+12-25 02:53:21	clprefill	gucold1	trace: do cold inputs or cold weights limit gate and up at full grid size
+12-25 03:03:41	clunlock	flat1	iq1-flat-launch
+12-25 03:09:02	clunlock	x	iq1-flat-launch
+12-25 03:10:19	clprefill	joint19	iq-tile-x-ahead
+12-25 03:12:42	clprefill	joint19	iq-tile-x-ahead
+12-25 03:13:33	clprefill	joint19	iq-tile-x-ahead
+12-25 03:20:17	clmega	mega8-exact1200	iq1-flat-launch
+12-25 03:20:41	clmega	mega8-exact16	iq1-flat-launch
+12-25 03:28:12	prefill2	q8_owner1	prefill-q8-owner-bundle
+12-25 03:31:09	clprefill	joint20	iq-tile-x-ahead
+12-25 03:31:22	prefill2	q8_owner1	prefill-q8-owner-bundle
+12-25 03:38:39	onelayer	gpuroute_mega6_p16	onelayer-gpu-route-m1
+12-25 03:38:52	flow	flow_hostfast_p1200	flow-host-fast-wb
+12-25 03:42:12	clprefill	host21	iq-tile-host-threads
+12-25 03:42:38	clprefill	host21	iq-tile-host-threads
+12-25 03:43:05	clprefill	host21	iq-tile-host-threads
+12-25 03:43:32	clprefill	host21	iq-tile-host-threads
+12-25 03:43:59	clprefill	host21	iq-tile-host-threads
+12-25 03:48:11	clprefill	host21	iq-tile-host-threads
+12-25 03:49:07	onelayer	gpuroute_mega6_p16b	onelayer-gpu-route-m1
+12-25 03:53:56	prefill2	k32_probe1	prefill-k32-gpuroute
+12-25 03:58:04	flow	flow_hostfast_p1200b	flow-host-fast-wb
+12-25 04:02:44	clprefill	jtrace22	trace: where the cards wait in the expert phase of the joint build, to choose the next change
+12-25 04:03:55	clmega	mega10-p1200	csa-m1-sel-local
+12-25 04:05:20	clmega	mega10-p16	csa-m1-sel-local
+12-25 04:05:34	accept	spec_trace_m9_p12	exact: timeline of real draft step on staging f0ea58e1 next to mega8 trace with top-2 margins, no speed claim
+12-25 04:06:13	accept	spec_trace_m9_p12	exact: timeline of real draft step on staging f0ea58e1 next to mega8 trace with top-2 margins, no speed claim
+12-25 04:06:55	dsmoe	pairs2b	dense-row1-pairs2
+12-25 04:07:00	prefill2	gpuroute1	prefill-k32-gpuroute
+12-25 04:09:26	dsmoe	pairs2c	dense-row1-pairs2
+12-25 04:09:58	dsmoe	pairs2d	dense-row1-pairs2
+12-25 04:14:33	clmega	mega11-p1200	csa-m1-sel-local,index-bf16-one-launch
+12-25 04:15:52	dsmoe	pairs2e	dense-row1-pairs2
+12-25 04:22:25	flow	flow_csag2_probe1	flow-csa-g2-fast
+12-25 04:22:31	dsmoe	q8pqb1	dense-row1-q8prepqb
+12-25 04:25:33	dsmoe	q8pqb3	dense-row1-q8prepqb
+12-25 04:26:14	clmega	mega12-p1200	csa-m1-sel-local,index-bf16-one-launch
+12-25 04:26:21	accept	spec_trace_m9_p12b	exact: timeline of real draft step on staging f0ea58e1 next to mega8 trace with top-2 margins, no speed claim
+12-25 04:33:22	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:33:25	accept	spec_trace_m9_p12b	exact: timeline of real draft step on staging f0ea58e1 next to mega8 trace with top-2 margins, no speed claim
+12-25 04:33:29	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:33:48	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:33:55	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:34:14	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:34:21	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:34:40	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:34:47	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:35:06	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:35:13	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:35:32	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:35:39	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:35:59	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:36:05	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:36:25	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:36:31	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:36:51	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:36:57	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:37:17	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:37:23	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:37:43	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:37:50	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:37:58	onelayer	qasplit_mega6_p1200	onelayer-qasplit-par
+12-25 04:38:10	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:38:16	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:38:24	onelayer	qasplit_mega6_p1200	onelayer-qasplit-par
+12-25 04:38:36	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:38:43	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:38:48	onelayer	qasplit_mega6_p1200	onelayer-qasplit-par
+12-25 04:39:02	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:39:09	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:39:10	dspark	trace-commit1	exact: draft commit phase trace with opt-in VJ_DSPARK_COMMIT_TRACE on prose1 and code2
+12-25 04:40:50	clprefill	mtile24	exact: merged build, prompt tile bit-identical to the old tile order, before staging moves
+12-25 04:40:53	accept	spec_trace_m9_p12b	exact: timeline of real draft step on staging f0ea58e1 next to mega8 trace with top-2 margins, no speed claim
+12-25 04:40:55	dspark	trace-commit1	exact: draft commit phase trace with opt-in VJ_DSPARK_COMMIT_TRACE on prose1 and code2
+12-25 04:41:08	clprefill	jtrace23	trace: where the cards wait in the joint build, input for the simulator and the table per block
+12-25 04:42:50	onelayer	qasplit_mega6_p1200	onelayer-qasplit-par
+12-25 04:46:01	clprefill	mstep24	exact: merged build, token step at one and six rows, before staging moves; no speed claim
+12-25 04:47:36	onelayer	check	onelayer-qasplit-par
+12-25 04:50:22	onelayer	qasplit_mega12_p1200	onelayer-qasplit-par
+12-25 04:52:11	clprefill	mstep25	exact: merged build on mega12, token step at one and six rows, before staging moves; no speed claim
+12-25 04:52:15	clprefill	mtile25	exact: merged build on mega12, prompt tile bit-identical to the old order, before staging moves; no speed claim
+12-25 04:52:32	clprefill	mstep25	exact: merged build on mega12, token step at one and six rows, before staging moves; no speed claim
+12-25 04:52:36	clprefill	mtile25	exact: merged build on mega12, prompt tile bit-identical to the old order, before staging moves; no speed claim
+12-25 04:52:53	clprefill	mstep25	exact: merged build on mega12, token step at one and six rows, before staging moves; no speed claim
+12-25 04:52:56	clprefill	mtile25	exact: merged build on mega12, prompt tile bit-identical to the old order, before staging moves; no speed claim
+12-25 04:53:13	clprefill	mstep25	exact: merged build on mega12, token step at one and six rows, before staging moves; no speed claim
+12-25 04:53:17	accept	rr_skip_v3_m12	accept-predraft-skip
+12-25 04:53:17	clprefill	mtile25	exact: merged build on mega12, prompt tile bit-identical to the old order, before staging moves; no speed claim
+12-25 04:53:34	clprefill	mstep25	exact: merged build on mega12, token step at one and six rows, before staging moves; no speed claim
+12-25 04:53:38	clprefill	mtile25	exact: merged build on mega12, prompt tile bit-identical to the old order, before staging moves; no speed claim
+12-25 04:53:55	clprefill	mstep25	exact: merged build on mega12, token step at one and six rows, before staging moves; no speed claim
+12-25 04:53:59	clprefill	mtile25	exact: merged build on mega12, prompt tile bit-identical to the old order, before staging moves; no speed claim
+12-25 04:54:15	clprefill	mstep25	exact: merged build on mega12, token step at one and six rows, before staging moves; no speed claim
+12-25 04:54:19	clprefill	mtile25	exact: merged build on mega12, prompt tile bit-identical to the old order, before staging moves; no speed claim
+12-25 04:54:36	clprefill	mstep25	exact: merged build on mega12, token step at one and six rows, before staging moves; no speed claim
+12-25 04:54:40	clprefill	mtile25	exact: merged build on mega12, prompt tile bit-identical to the old order, before staging moves; no speed claim
+12-25 04:54:56	clprefill	mstep25	exact: merged build on mega12, token step at one and six rows, before staging moves; no speed claim
+12-25 04:55:01	clprefill	mtile25	exact: merged build on mega12, prompt tile bit-identical to the old order, before staging moves; no speed claim
+12-25 04:55:17	clprefill	mstep25	exact: merged build on mega12, token step at one and six rows, before staging moves; no speed claim
+12-25 04:55:22	clprefill	mtile25	exact: merged build on mega12, prompt tile bit-identical to the old order, before staging moves; no speed claim
+12-25 04:55:38	clprefill	mstep25	exact: merged build on mega12, token step at one and six rows, before staging moves; no speed claim
+12-25 04:55:43	clprefill	mtile25	exact: merged build on mega12, prompt tile bit-identical to the old order, before staging moves; no speed claim
+12-25 04:55:58	clprefill	mstep25	exact: merged build on mega12, token step at one and six rows, before staging moves; no speed claim
+12-25 04:56:03	clprefill	mtile25	exact: merged build on mega12, prompt tile bit-identical to the old order, before staging moves; no speed claim
+12-25 04:56:19	clprefill	mstep25	exact: merged build on mega12, token step at one and six rows, before staging moves; no speed claim
+12-25 04:56:24	clprefill	mtile25	exact: merged build on mega12, prompt tile bit-identical to the old order, before staging moves; no speed claim
+12-25 05:01:45	dspark	commit-new1	exact: verify fused wkv3 and kv_put3 kernels plus async upload commit phase times on prose
+12-25 05:04:02	onelayer	onelayer_ab_p1200	onelayer-copy-pub-cut
+12-25 05:05:55	onelayer	onelayer_ab_p1200	onelayer-copy-pub-cut
+12-25 05:07:41	onelayer	onelayer_ab_p1200b	onelayer-copy-pub-cut
+12-25 05:08:57	clunlock	rows1	iq1-down-rows
+12-25 05:10:34	clprefill	last27	iq-tile-early-experts,iq-tile-last-layer
+12-25 05:11:07	accept	c2_v3_engram_m12	accept-predraft-skip
+12-25 05:12:20	dspark	commit-new2	exact: verify deferred commit overlap and async run uploads on prose with fused ring kernels
+12-25 05:12:20	accept	c2_v3_engram_m12	accept-predraft-skip
+12-25 05:16:39	onelayer	check	onelayer-wb-logit-stage
+12-25 05:17:17	onelayer	wbhead_mega12_p1200	onelayer-wb-logit-stage
+12-25 05:19:58	clprefill	last28	iq-tile-early-experts,iq-tile-last-layer
+12-25 05:25:11	accept	c3_engram_p2c1_m12	accept-engram-overlap
+12-25 05:29:49	dsmoe	waves1	dense-row1-waves
+12-25 05:40:59	clmega	mega13-p1200	router-gu-one-launch,iq1-down-rows
+12-25 05:50:46	accept	c4_genplace_p2c1	accept-general-placement
+12-25 05:52:50	dspark	bundle-abc1	exact: verify FP8 body wq_a-wkv, split-K main_proj and swizzled attn on prose tokens with commit trace
+12-25 06:14:02	dspark	bundle-abc2	exact: verify FP8 body wq_a-wkv, split-K main_proj and swizzled attn on prose tokens with commit trace
+12-25 06:14:38	onelayer	intertok_both1	onelayer-intertok-pause
+12-25 06:17:25	accept	place30_cap1	exact: route capture of 33 held-out diverse texts for placement miss study
+12-25 07:15:28	dsdense		dense-m6-lane
+12-25 08:25:25	dspark	testcheck	dspark-attn-split
+12-25 09:26:52	dspark	body-v8-ab1	dspark-body-u4-hc
+12-25 09:51:16	clprefill	last30	iq-tile-last-layer,iq-tile-launch-ends
+12-25 10:21:35	accept	c5_c6_c7_combined_cap33	accept-engram-pin-scales
+12-25 10:22:03	accept	c5_c6_c7_combined_cap33	accept-engram-pin-scales
+12-25 10:24:21	clmega	mega14-p1200	iq1-down-row1,dense-row1-q8prep
+12-25 10:30:03	onelayer	copycut_m1_both1	onelayer-m1-copycut
+12-25 10:35:11	clprose	text1	exact: replays the first different token with all values, no speed claim
+12-25 10:35:16	accept	margin_code1_cap33	exact: top-2 logit margin values at code1 diff plus 33 held-out text route capture after 82C stop
+12-25 10:35:34	dsdense	lane-m6-1	dense-m6-lane
+12-25 10:36:37	clmega	mega14r-p1200	iq1-down-row1,dense-row1-q8prep
+12-25 10:36:40	onelayer	copycut_m1_both1	onelayer-m1-copycut
+12-25 10:39:28	clprefill	last32	iq-tile-last-layer,iq-tile-launch-ends
+12-25 10:42:04	clprose	text2	exact: replays the first different token with all values, no speed claim
+12-25 10:44:08	onelayer	copycut_m1_both1	onelayer-m1-copycut
+12-25 10:44:10	clprefill	last32	iq-tile-last-layer,iq-tile-launch-ends
+12-25 10:47:12	clprefill	last32	iq-tile-last-layer,iq-tile-launch-ends
+12-25 10:48:46	onelayer	copycut_m1_both1	onelayer-m1-copycut
+12-25 10:48:55	clprefill	last32	iq-tile-last-layer,iq-tile-launch-ends
+12-25 10:49:06	cldense	r64-p1200	dense-r64
+12-25 10:50:13	cldense	r64-p1200	dense-r64
+12-25 10:51:32	onelayer	copycut_m1_both2	onelayer-m1-copycut
+12-25 10:51:42	accept	c8_m25_ab_m14	accept-m25-routed-dispatch
+12-25 10:53:41	accept	c8_m25_ab_m14	accept-m25-routed-dispatch
+12-25 10:54:57	clprose	survey1	exact: one row against six rows from the same state at every token, no speed claim
+12-25 11:00:39	clrule	ops4	trace: basic timings of the card for five open rules of the kernel simulator
+12-25 11:01:25	onelayer	intertok_both2	onelayer-intertok-pause
+12-25 11:04:42	clmega	mega15-p1200	dense-r64
+12-25 11:45:34	clprose	survey4	exact: one row against six rows from the same state at every token, no speed claim
+12-25 11:46:04	clrule	ops4b	trace: remaining basic timings of the card for the open rules of the kernel simulator
+12-25 11:50:17	clmega	mega15c-p1200	dense-r64
+12-25 11:52:37	clprefill	slide1	exact: all buffers at another start address, results against the usual one
+12-25 11:54:06	clprefill	slide2	exact: all buffers at another start address, results against the usual one
+12-25 12:00:45	clprose	survey5	exact: one row against six rows from the same state at every token, no speed claim
+12-25 12:05:16	clmega	mega15d-p1200	dense-r64
+12-25 12:06:25	clmega	mega15e-p1200	dense-r64
+12-25 12:15:01	clprose	survey6	exact: one row against six rows from the same state at every token, no speed claim
+12-25 12:15:12	clpipe	side1	iq-tile-second-queue,iq-tile-launch-ends
+12-25 13:01:03	cldense	zz	dense-r64
+12-25 13:05:51	clpipe	trace2	trace: why the router phase grew 84 ms with the exchange in a second queue, and what still waits
+12-25 13:09:31	clrace3	v8ab1	dspark-body-u4-hc
+12-25 13:10:31	clprose	trace1	trace: parts of real draft steps on held-out prose, no speed claim
+12-25 13:17:26	clprose	early1	exact: capture of router inputs and routes on twelve texts, no speed claim
+12-25 13:24:56	accept	held20_1	accept-m25-routed-dispatch
+12-25 13:36:06	clrace3	exact9	exact: do the repaired draft kernels give the same draft rows as the old ones on the same input
+12-25 13:38:49	clrule	ops5	trace: calibration of the simulator, scalar cache rate
+12-25 13:41:37	accept	held20_2	accept-m25-routed-dispatch
+12-25 13:43:52	clmega	mega16-p1200	iq1-down-rows-typed,iq1-gu-rows,iq1-gu-rows-q1,clattn-csa-quad
+12-25 13:45:09	clrace3	v9held	dspark-body-u4-hc
+12-25 13:51:43	onelayer	intertok_both3	onelayer-intertok-pause
+12-25 13:55:23	clrace1	a1-e16	exact: output products in one launch and shared q_b rows at 16 tokens; no speed claim
+12-25 13:56:03	cldense	p8-ab	dense-p8
+12-25 13:58:32	cldense	p8-ab	dense-p8
+12-25 13:58:34	clrace3	v9held	dspark-body-u4-hc
+12-25 13:58:44	clrace5	ends1-ex16	exact: one-row feed-forward launches that only move data folded into their neighbours, 16 tokens, no speed claim
+12-25 13:59:34	clrule	ops6	trace: calibration of the simulator, placement of groups
+12-25 14:19:00	cldense	p8-card1	dense-p8
+12-25 14:33:44	main	adapt1_1	exact: near-tie verdict at the first differing token of 20 held-out texts, ordered by the user; speeds per text are only observed
+12-25 14:37:38	main	adapt2_1	exact: near-tie verdict at the first differing token of 20 held-out texts, ordered by the user; speeds per text are only observed
+12-25 14:43:34	clctx	far1	trace: where the step spends its time at 64K, 256K and 1M positions, no speed claim
+12-25 14:43:34	main	adapt2_2	exact: near-tie verdict at the first differing token of 20 held-out texts, ordered by the user; speeds per text are only observed
+12-25 14:54:05	clprefill	ced1	iq-tile-ced
+12-25 14:56:35	clctx	far2	fix: far1 step past 524,288 rows failed because split scores overwrote status words; checks exactness and step trace at 600,000 and 1,048,000, no speed claim
+12-25 15:00:14	clctx	far3	fix: far1 step past 524,288 rows failed because split scores overwrote status words; same load checks switch idxbatch for exactness, no speed claim
+12-25 15:04:29	clprefill	ced3a	iq-tile-ced
+12-25 15:11:00	clctx	far4	fix: far1 step past 524,288 rows failed because split scores overwrote status words; far3 ran out of time before 1M, exactness and trace, no speed claim
+12-25 15:12:11	clprefill	ced4a	iq-tile-ced
+12-25 15:23:07	clprefill	ced5b	iq-tile-ced
+12-25 18:14:13	clrace3	drafttrace1	exact: pruned word choice of the draft (arms 41, 43) must give the same words as the full scan (37, 36); draft timeline of the same load; speeds are only observed
+12-25 18:18:14	main	long12a	exact: 12K real text, every needle against answers fixed before, one and six rows, no speed claim
+12-25 18:19:18	clprefill	dot1	screen: iq-tile-dot-q5k speed and values of the approved approximate prompt product against the float kernel on one card
+12-25 18:22:10	main	long12b	exact: 12K real text, needles against answers fixed before; repeat of long12a (stopped by the heat guard, rc=75) with shorter bursts
+12-25 18:28:33	main	long12c	exact: 12K real text, needles against answers fixed before; part c, continues from the saved state
+12-25 18:33:10	main	long12d	exact: 12K real text, needles against answers fixed before; part d, continues from the saved state
+12-25 18:37:46	main	long12e	exact: 12K real text, needles against answers fixed before; part e, continues from the saved state
+12-25 18:42:31	main	long12f	exact: 12K real text, questions again from the saved state with the answer key corrected from the text itself
+12-25 18:46:09	clctx	union1	trace: are six-row repeats equal bit for bit with a fixed union order at 16K and 256K, and what does it cost, no speed claim
+12-25 18:53:35	main	long20a	exact: 20K real text past the 16,384 bound, needles against answers fixed before; part a, continues from the saved state
+12-25 18:56:50	clprefill	dot2	screen: iq-tile-dot-gate speed and values of the approved approximate expert products of the prompt against the float kernels on one card
+12-25 18:58:11	main	long20b	exact: 20K real text past the 16,384 bound, needles against answers fixed before; part b, continues from the saved state
+12-25 18:58:38	clprefill	qual1a	quality: iq-tile-dot-q5k,iq-tile-dot-gate whole prompt with 8-bit products against the same replay 384 in float, criteria in the head of qual1.sh
+12-25 19:02:59	clrace3	long_m12k	trace: first baseline of plain and drafts on a real text of 12,288 words, RAM experts counted, new arms for exactness only, no speed claim
+12-25 19:02:59	main	long20c	exact: 20K real text past the 16,384 bound, needles against answers fixed before; part c, continues from the saved state
+12-25 19:07:01	clctx	split-gatecheck	l20split
+12-25 19:07:30	clctx	split-gatecheck2	l20split,idxsplit
+12-25 19:08:19	clctx	split1-256k	l20split,idxsplit
+12-25 19:10:18	main	prose12a	exact: reads a real prose text of 12,288 words once, needles checked, and keeps the state for the draft test; part a
+12-25 19:15:18	clctx	split2-256k	l20split,idxsplit
+12-25 19:15:42	main	long20d	exact: 20K real text past the 16,384 bound, needles against answers fixed before; part d, continues from the saved state
+12-25 19:16:07	main	prose12b	exact: reads a real prose text of 12,288 words once, needles checked, and keeps the state for the draft test; part b
+12-25 19:20:31	clctx	split2-1m	l20split,idxsplit
+12-25 19:25:03	main	long20e	exact: 20K real text past the 16,384 bound, needles against answers fixed before; part e, continues from the saved state
+12-25 19:25:05	clrace3	long2_m12k	trace: baseline of plain and drafts on a real text of 12,288 words, RAM experts counted, repeat of long_m12k with the router file on all three cards
+12-25 19:29:42	main	prose12c	exact: reads a real prose text of 12,288 words once, needles checked, and keeps the state for the draft test; part c
+12-25 19:48:32	clprefill	qual2	quality: iq-tile-dot-q5k,iq-tile-dot-gate which 8-bit shape changes the answers, against float and three one-bit nudges; repeats the 4,032 text after the fixed read-ahead; criteria in the head of qual
+12-25 19:53:41	main	prose12d	exact: reads a real prose text of 12,288 words once, needles checked, and keeps the state for the draft test; part d
+12-25 19:53:42	clrace3	long3_m12k	trace: repeat after a start fault, baseline of plain and drafts on a real text of 12,288 words, RAM experts counted, repeat of long_m12k with the router file on all three cards
+12-25 19:58:21	main	prose12e	exact: reads a real prose text of 12,288 words once, needles checked, and keeps the state for the draft test; part e
+12-25 20:11:04	clrace3	prose_p12k	trace: drafts on real prose of 12,288 words (papers), plain against today's drafts and the pruned word choice, RAM experts counted
+12-25 20:18:08	clctx	long5a-256k	longchain
+12-25 20:18:41	clctx	long5a-256k	longchain
+12-25 20:39:02	clrace3	long4_m12k	exact: does plain repeat within one load, bit for bit per step, and does arm 45 differ from it
+12-25 20:41:37	clprefill	qual3	quality: iq-tile-dot-q5k,iq-tile-dot-gate the version chosen by the user (4096 in two planes, rest 8-bit) against float on a story and the 4,032 text; criteria in the head of qual3.sh
+12-25 20:42:02	clctx	long6a-256k	longchain
+12-25 20:54:43	clprefill	qual4	quality: iq-tile-dot-q5k,iq-tile-dot-gate the chosen version on the other seven texts beside one nudge per text; criteria in the head of qual4.sh
+12-25 21:01:45	main	comb1	exact: combined staging build, all long-context switches on against off, bit equality and running decode, no speed credit
+12-25 21:02:07	clrace3	routes_p12k	trace: expert routes of the prose text p12k for the simulation of the expert choice
+12-25 21:15:59	main	comb2	exact: combined staging build, all long-context switches on against off, bit equality and running decode, no speed credit
+12-25 21:17:46	clrace3	hunt1_m12k	exact: which step, layer and card does not repeat in plain decoding
+12-25 21:49:21	main	tile20a	exact: prompt tiles past 16,384 words, keys, KV and windows against the 64-row path and needles with answers fixed before, no speed claim
+12-25 21:59:58	main	tile20b	exact: prompt tiles past 16,384 words, keys, KV and windows against the 64-row path and needles with answers fixed before, no speed claim
+12-25 21:59:58	clrace3	hunt2_m12k	exact: does plain decoding repeat with stops of the host in between, with and without the flag beside the data
+12-25 22:12:17	clprefill	qual5a	quality: iq-tile-dot-q5k,iq-tile-dot-gate the chosen version on 16 new German and technical texts beside a nudge, load a; rule in ced/verdict.py fixed before
+12-25 22:17:41	main	floor_a	exact: noise floor of the state comparison, 64-row path against itself and against prompt tiles, no speed claim
+12-25 22:23:15	clprefill	qual5b	quality: iq-tile-dot-q5k,iq-tile-dot-gate the chosen version on 16 new German and technical texts beside a nudge, load b; rule in ced/verdict.py fixed before
+12-25 22:26:36	main	floor_b	exact: noise floor of the state comparison, 64-row path against itself and against prompt tiles, no speed claim
+12-25 22:33:05	main	floor_c	exact: noise floor of the state comparison, 64-row path against itself and against prompt tiles, no speed claim
+12-25 22:47:28	clprefill	qual5b	quality: iq-tile-dot-q5k,iq-tile-dot-gate replacement of the cancelled second load on the remaining new texts, approved by the user; rule in ced/verdict.py fixed before
+12-25 22:58:20	clrace3	hunt3_m12k	exact: does plain decoding repeat with both corrected flag switches on and off, with stops of the host in between
+12-25 23:18:27	clprefill	qual5c	quality: iq-tile-dot-q5k,iq-tile-dot-gate seventh and last load, the five missing new texts, approved by the user; all that fit count and the verdict after it is final
+12-25 23:21:55	clprefill	own1	iq-tile-engram-own
+12-25 23:30:02	main	judge20a	exact: kept state of the prompt tiles against the 64-row path and four needles with answers fixed before, no speed claim
+12-25 23:30:38	clctx	rows1a	csarows
+12-25 23:30:38	clprefill	dqtoday1	trace: time of the present dense kernels at 2 to 6 rows, no new kernel is launched
+12-25 23:31:43	main	tile64a	exact: prompt tiles over 65,536 words, last words against the 64-row path from one state and eight needles with answers fixed before, no speed claim
+12-25 23:34:58	clprefill	dqlines1	dense-p8-lines
+12-25 23:46:53	clctx	rows3a	csarows
+12-26 00:09:42	clprefill	dqwhole1	dense-p8-whole-lines
+12-26 00:19:18	clctx	rows1b	csarows
+12-26 00:32:25	clctx	rows3b	csarows
+12-26 00:36:31	clprefill	dmodel1	dense-p8-whole-lines
+12-26 00:36:32	astra2	targetrows1	trace: missing target timelines for rows two through five at one million context, committed attention r3 baseline
+12-26 00:41:35	astra3	order1	trace: matched historical timing-gap diagnosis with duplicate ordered and unordered arms; existing exact checks stay enforced, no optimization credit
+12-26 00:44:48	astra2	targetrows2	trace: missing target timelines for rows two through five at one million context, committed attention r3 baseline
+12-26 00:53:08	clctx	rows3c	csarows
+12-26 00:57:36	astra3	selectearly-exact1	exact: Verify radix early-exit synchronization and stable picks against the existing selector and a CPU sort across 81 edge cases; no timing collected
+12-26 00:59:47	clprefill	dmodel2	dense-p8-whole-lines
+12-26 01:01:23	astra2	hill1	hill-p8-r3
+12-26 01:10:19	astra3	selectcombined-exact1	exact: combined selector flags; 81 previously passing ISA cases; no timing collected
+12-26 01:17:21	clprefill	stage1	exact: the new prompt default gives the same bits as the bundle named switch by switch, and normal math above 4,096 tokens; no speed claim
+12-26 01:22:42	clctx	idx1a	idxscan
+12-26 01:23:51	clprefill	stage1b	exact: the new prompt default gives the same bits as the bundle named switch by switch, and normal math above 4,096 tokens; no speed claim
+12-26 01:23:53	clprefill	dmodel256	dense-p8-whole-lines
+12-26 01:33:17	clprefill	stage1c	exact: the new prompt default gives the same bits as normal math above 4,096 tokens and as the named bundle at 4,096; no speed claim
+12-26 01:43:56	astra2	hill2	hill-p8-r3
+12-26 01:46:03	astra1	front-exact-r8	exact: CPU sanitizer passed front projection variants; validate compiled arithmetic and output bounds on hardware, no timing or speed claim
+12-26 01:53:10	astra3	selectrecursive-exact5	exact: CPU-validated recursive, register-held and vector-digit selection, 368 synthetic correctness cases, no timing or speed claim
+12-26 01:58:04	astra3	realbounds12k	trace: read-only index capture from complete real-text state; ordinary M1 steps, no kernel change and no timing claim
+12-26 01:58:54	astra2	control1	trace: identical one-row masks only, diagnose hill2 control drift; no candidate and no speedup claim
+12-26 01:59:41	astra1	attn-exact-r9	exact: correctness only for new one-row attention structures; no timing collected
+12-26 02:00:33	astra3	realbounds12k-full	trace: read-only index capture from complete real-text state; ordinary M1 steps, no kernel change and no timing claim
+12-26 02:01:13	clctx	idx1c	idxscan
+12-26 02:06:26	clctx	idx1e	idxscan
+12-26 02:11:17	astra3	realselect-r7	exact: 11400 CPU and compiled-ISA checked row selections; real scores plus synthetic edge cases, no timing
+12-26 02:11:55	astra1	shared-exact-r10	exact: shared down and gate up prototypes against current kernels, no hardware timing
+12-26 02:14:10	clctx	idx1d	idxscan,idxcut
+12-26 02:16:50	astra2	hill3	hill-p8-r3
+12-26 02:23:23	astra3	radixwidth-r8	exact: nine-bit radix selection, all368 real captures and60 synthetic cases at widths1-6 plus81 mask cases; CPU ISA checks passed; no timings
+12-26 02:26:25	clctx	idx1b	idxscan,idxcut
+12-26 02:30:15	clprefill	prose1	drafts-p8-csarows
+12-26 02:47:10	clrace3	gudeal2	iq1-gu-deal,iq1-down-rows-typed,iq1-gu-rows-q1,iq1-down-toks
+12-26 02:50:48	astra2	down-exact-r6	exact: Validate lookup-depth, fixed-width and full-strip Down kernels on held-out activations, all widths and route shapes; no timing collected
+12-26 02:51:12	astra1	down-router-shared-exact-r12	exact: independently audited fresh-arm probes, no timing or speed claim
+12-26 02:57:30	clrace3	whole1	iq1-experts-joint
+12-26 03:07:42	clprefill	prose2	drafts-all-kernels
+12-26 03:15:13	clctx	all1	long-all
+12-26 03:17:29	clctx	all1b	long-all
+12-26 03:32:56	clprefill	why2	fix: prose2 repeats the steps of the jump with old and new kernels, bit for bit
+12-26 03:45:18	clprefill	draft256	drafts-long-256k
+12-26 04:32:42	clrace3	slots1m	slots-1m
+12-26 04:56:27	clrace3	slots1mb	slots-1m
+12-26 05:17:47	clrace3	slotsauto1	slots-auto-1m
+12-26 05:29:24	clprefill	draft256b	drafts-long-256k
+12-26 05:31:34	main	chat1	exact: joined chat program, handover from prompt tiles to drafts and state between messages, no speed claim
+12-26 05:42:27	clprefill	draft1m	drafts-long-1m
+12-26 05:44:20	clrace3	slotstwo1	slots-two-1m
+12-26 06:06:40	clrace3	slotstwo1m	slots-two-1m
+12-26 06:18:41	main	chat2	exact: joined chat program, handover from prompt tiles to drafts and state between messages, no speed claim
+12-26 06:32:33	clprefill	comb1m_a	combined-1m
+12-26 06:34:05	main	chat3	exact: is the distance of the prompt tiles from six words a step ordinary, control with one and three words a step, no speed claim
+12-26 06:39:42	clprefill	comb1m_b	combined-1m
+12-26 06:54:27	clprefill	comb256_a	combined-256k
+12-26 07:00:17	main	chat4win	exact: draft model rows of later chat messages against freshly read rows, state between messages, no speed claim
+12-26 07:10:13	clprefill	comb256_b	combined-256k
+12-26 07:18:29	clprefill	comb12_a	combined-12k
+12-26 07:30:54	clprefill	comb12_b	combined-12k
+12-26 07:40:41	main	chatlong	exact: chat past 16,384 words, state against the whole text and a clean second chat behind it, no speed claim
+12-26 09:22:47	main	bundleq1	bundle-quality: finished 8-bit prompt bundle against full normal math on 16 texts, condition of the user
+12-26 09:27:36	main	bundleq2	bundle-quality: finished 8-bit prompt bundle against full normal math on 16 texts, condition of the user
+12-26 09:32:40	main	bundleq3	bundle-quality: finished 8-bit prompt bundle against full normal math on 16 texts, condition of the user
+12-26 10:54:33	clctx	kern1m_a	kernels-1m
+12-26 12:07:49	clprefill	score1m_on	level: real prose for the scoreboard, plain and drafted, ordered by the user, no speed claim
+12-26 12:12:28	clprefill	score1m_stack	level: real prose for the scoreboard, plain and drafted, ordered by the user, no speed claim
+12-26 12:16:09	clprefill	scoresh_stack	level: real prose for the scoreboard, plain and drafted, ordered by the user, no speed claim
+12-26 12:20:30	clprefill	scoresh_on	level: real prose for the scoreboard, plain and drafted, ordered by the user, no speed claim
+12-26 12:32:09	clprefill	scoresh_on_r	level: repeat of scoresh_on, only the text that lost its passes to the time limit
+12-26 12:34:45	clprefill	scoresh_stack_r	level: repeat of scoresh_stack, only the text that lost its passes to the time limit
+12-26 13:29:46	clprefill	novel_read1	exact: read 12,288 words of one novel, needle found, last rows against the 64-row path, state for the 1M prose measurement, no speed claim
+12-26 13:33:55	clprefill	score1n_stack	level: a novel as the tail at 1M for the scoreboard, plain and drafted, no speed claim
+12-26 13:37:40	clprefill	score1n_on	level: a novel as the tail at 1M for the scoreboard, plain and drafted, no speed claim
+12-26 14:41:08	main	ms1_r2	exact: the full stack as default of --spec at 1M, bits, memory and replays with the probe, no speed claim
+12-26 14:44:02	main	ms1_r1	exact: short chat, chat behind the 1M state, short chat again, state and slots come back, no speed claim
+12-26 15:46:15	main	ms1_r1b	exact: chats again, now with the line that names the stored form of the matrices; short chat, chat behind the 1M state, short chat, no speed claim
+12-26 16:13:32	main	chatsave_one	exact: chats saved to the disk and continued by a new program, part one, same state bit for bit, no speed claim
+12-26 16:26:29	main	chatsave_two	exact: chats saved to the disk and continued by a new program, part two, same state bit for bit, no speed claim
+12-26 16:32:11	main	ms1_r1c	exact: margin of the place where two equal chats parted (word 159), and card memory per text with the repair e75de995, no speed claim
+12-26 16:44:11	main	far1m_one	exact: a chat saved and continued behind the 1M state, part one, same state bit for bit, no speed claim
+12-26 16:48:12	main	far1m_two	exact: a chat saved and continued behind the 1M state, part two, same state bit for bit, no speed claim
+12-26 16:50:27	main	far1m_three	exact: a chat saved and continued behind the 1M state, part three, same state bit for bit, no speed claim
+12-26 16:52:52	clprefill	steptrace1	trace: whole drafted steps of 1 to 6 rows at 1M
+12-26 17:24:14	clctx	cs1_s36	chat-auto-1m
+12-26 17:31:32	clctx	cs2_auto	chat-auto-1m
+12-26 17:34:30	clctx	cs3_auto	chat-auto-1m
+12-26 17:45:30	clprefill	look1m	trace: drafted steps at 1M with fixed step widths, and why the host sees card 1 late
+12-26 18:21:33	clprefill	short_mri1	trace: full time breakdown of drafted steps on short text, asked for by the user; no speed claim
+12-26 18:27:37	clctx	cs4_s36	chat-auto-1m
+12-26 18:45:13	clprefill	look1h	trace: does the program now stay off the processor of the display card's interrupt, and are the late signals gone; no speed claim
+12-26 19:06:23	clprefill	draftrec1	trace: records the inputs of the draft model and the words of the main model for the ordered training test; no speed claim
+12-26 19:19:43	clrace3	words1m	trace: writes out the words of the scoreboard passes to see whether the model repeats itself; no speed claim
+12-26 19:22:52	clrace3	wordsshort	trace: writes out the words of the scoreboard passes to see whether the model repeats itself; no speed claim
+12-26 19:27:11	clrace3	words1mq	trace: writes out the words of the replacement texts at 1M to see whether the model repeats itself; no speed claim
+12-26 19:40:26	clprefill	draftrec2	trace: records the inputs of the draft model and the words of the main model for the ordered training test; no speed claim
+12-26 19:49:25	clprefill	draftrec3	trace: records the inputs of the draft model and the words of the main model for the ordered training test; no speed claim
+12-26 19:54:51	clprefill	draftrec4	trace: records the inputs of the draft model and the words of the main model for the ordered training test; no speed claim
+12-26 19:59:19	clprefill	draftrec5	trace: records the inputs of the draft model and the words of the main model for the ordered training test; no speed claim
+12-27 02:16:22	clprefill	mri27anne	trace: whole prompt tail and decode stamps on parked DeepSeek with matched controls
+12-27 02:26:44	clprefill	mri27novel	trace: whole prompt tail and decode stamps on parked DeepSeek with matched controls after the built million-token state

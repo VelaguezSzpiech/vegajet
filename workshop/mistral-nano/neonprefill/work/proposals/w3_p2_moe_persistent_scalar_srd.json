@@ -1,0 +1,68 @@
+{
+  "id": "w3_p2_moe_persistent_scalar_srd",
+  "title": "Wave 3: Persistent 300-WG scalar-SRD multi-tile MUBUF MoE (0 waterfall loops, 0 empty WGs, DPP reduce, fused ar_push in moe_up)",
+  "chunk_size": 32,
+  "uses_64x64_gemm": false,
+  "target_buckets": [
+    "vj_m5n_moe_down",
+    "vj_m5n_moe_up",
+    "vj_m5n_router_plan",
+    "vj_m5n_moe_reduce",
+    "vj_m5n_moe_norm"
+  ],
+  "expected_chunk_ms_delta": -5.5,
+  "kernels": [
+    {
+      "name": "vj_m5n_moe_up_p_with_push",
+      "vgpr": 44,
+      "sgpr": 48,
+      "lds_bytes": 8448,
+      "text_bytes": 10240,
+      "spills": 0,
+      "flat_load": 0,
+      "block_size": 256,
+      "dispatches": 28,
+      "hbm_bytes": 1950000000,
+      "ops_dp4a": 19000000000
+    },
+    {
+      "name": "vj_m5n_moe_down_p",
+      "vgpr": 46,
+      "sgpr": 48,
+      "lds_bytes": 13072,
+      "text_bytes": 10240,
+      "spills": 0,
+      "flat_load": 0,
+      "block_size": 256,
+      "dispatches": 28,
+      "hbm_bytes": 1950000000,
+      "ops_dp4a": 19000000000
+    },
+    {
+      "name": "vj_m5n_router_plan_desc",
+      "vgpr": 24,
+      "sgpr": 36,
+      "lds_bytes": 12304,
+      "text_bytes": 3072,
+      "spills": 0,
+      "flat_load": 0,
+      "block_size": 256,
+      "dispatches": 28,
+      "hbm_bytes": 2000000,
+      "ops_dp4a": 0
+    },
+    {
+      "name": "vj_m5n_moe_reduce_push_f16",
+      "vgpr": 31,
+      "sgpr": 38,
+      "lds_bytes": 3160,
+      "text_bytes": 2048,
+      "spills": 0,
+      "flat_load": 0,
+      "block_size": 256,
+      "dispatches": 28,
+      "hbm_bytes": 15000000,
+      "ops_dp4a": 0
+    }
+  ]
+}

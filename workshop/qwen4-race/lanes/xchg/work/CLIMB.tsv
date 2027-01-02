@@ -1,0 +1,24 @@
+time	hypothesis	DERIVED_ms	MEASURED_ms	decision
+26 01:05	Split fp16 reduce/broadcast halves x8 traffic at 30 chats	-1.112	-0.810	KEEP opt-in lossy e7dd4719 only; quality pending
+26 02:01	Raw embeddings to device for plain decode at 30 chats/2480 tokens	-0.550	-1.110	KEEP d865f167 exact 20564 tokens; second pair -0.640
+26 02:01	State-only tuning at 90% peak HBM	-0.299 ceiling	-	PARK under gate
+26 02:01	Split exact sums via one bitmap plus residuals (21.84 bits)	-0.310 optimistic	-	PARK under gate
+26 02:04	Raw inputs reforecast d6476e8ccf61 old/new M16;M30	0.00360/0.00262;0.00486/0.00292	old 0.04456;0.00527	KEEP unchanged; 30 within 15%, 16 first-launch gap
+26 02:05	GDN stage gate d6476e8ccf61	INVALID unknown v_frexp_exp_i32_f64 at 59700	2.1666	REPORTED to mi50-sim; no estimate used
+26 02:16	First stripe ready-cell local path d6476e8ccf61	-0.323	-	PARK below threshold; try paired checks
+26 02:47	Split stripes paired checks d6476e8ccf61 warm 2480-token 30/16	-0.363/-0.344	-0.500/-0.250	KEEP 203b9552 26.07->25.57 ms, 17.54->17.29 ms; exact 18678 tokens, first baseline outlier
+26 02:40	Publish linear output per 8 rows 9 waves d6476e8ccf61	-0.360 optimistic	-	CPU screen, product +3.35 us before overlap, projection and payload checked in simulator only
+26 02:48	Last publisher 8–12 waves d6476e8ccf61 old 27.14 vs best 30.96 us	-0.346 optimistic	-	PARK alone; bundle with expert sender if hooks allowed
+26 03:02	Physical queue swap for packed exchange	-0.912 packed only	-	REVERT before cards: split baseline restored; x8 still needs full vector after last producer
+26 03:45	Linear early sends d6476e8ccf61 30/16, warm 2480-token pair	-0.389/-0.122 max	-0.190/+0.220	KEEP cd9f9bea opt-in 25+ rows only, exact 20830 tokens; 16 disabled after run, retest bundled
+26 04:05	AR_EARLY coordinator confirmation 118K	-	+0.13/+0.38	PARK stays off, no retry alone
+26 04:05	GTT_INPUTS shared host bytes plus replay check cache d6476e8ccf61 old/new local 2.92/3.83us 30	-0.450/-0.200	-0.500/-0.350	KEEP 0f150fb3 warm 2480-token pair 21.80->21.30 ms 14.82->14.47 ms exact 19676 tokens
+26 04:05	Small-M split consistency d6476e8ccf61 8 rows local 8.21->8.86us per site	+0.052 local	-	CPU nine sizes passed; bundle with long draft test, no speed claim
+26 04:12	Same split rounding all rows 82ad680e d6476e8ccf61 old/new ready-cell stripe 1/4/8	+0.203/-0.031/-0.350 estimated step delta; 30 unchanged	-	KEEP correctness, row bit exact CPU 1,4,8,9,16,30,8,1, rank and optional zero middle; 118K confirmation pending
+26 04:44	Split INT8 with exact top per 32, d6476e8ccf61 ready local 10.21->11.82us, wire 19.20->10.93us (30)	-0.533/-0.206	+0.180/+0.070	REVERT 118K warm 21.91->22.09 and 15.15->15.22, 74 cross-format differences; full -4.41us but linear +1.89 and expert +1.07us/site
+26 04:51	Rank-specialized wave scheduling d6476e8ccf61 old/owner/middle 10.23/10.10/9.12 us	-0.089 optimistic local	-	PARK under gate
+26 04:51	Wide stripes d6476e8ccf61 old/new 10.23/10.06 us	-0.014 local	-	PARK under gate
+26 05:11	GTT_VERIFY forced K1 at 118K d6476e8ccf61 M52 local 6.87->5.39 us	-0.6 to -1.1 at 30; -0.35 to -0.6 at 16	-0.710/-0.150	KEEP e0ec30b6 warm 30:42.34->41.63 and 16:24.63->24.48 ms per verification round, not per token. Exact 17363.
+26 05:20	MTP gather with shared IQ4 fanout d6476e8ccf61 old/new M30 5.01/4.26 us	-0.35 to -0.5	-	WITHDRAW before queue to avoid duplicating draft lane's MTP_IQ4; no card time
+26 05:45	BACK_BATCH d6476e8ccf61 local M30 2 rejects old 60x3.09+2x5.36 us (overlap) vs 14.68 us	-0.360 at 30	-0.390/-0.320	KEEP fb3f72c8 K1 warm 118K per round 41.75->41.36 and 24.58->24.26 ms, 17174 tokens exact
+26 06:23	PAR_RECORD verify rank queues (host only), no kernel change	-0.495 CPU M52	+0.030/-0.220	PARK work/record19-parked.patch. 118K warm 30 K1 40.52->40.55; 16 K1 23.94->23.72; exact 17126. With DRAFT_AHEAD=2 DERIVED residual at 16/20 -0.12/-0.006 ms.

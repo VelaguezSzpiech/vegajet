@@ -1,0 +1,14 @@
+set -eo pipefail
+source build/env
+python3 -B - <<'PY'
+from pathlib import Path
+with open('../build/hsaco_gates.inc','w') as f:
+ for line in Path('ops/kernels/hsaco_gates.txt').read_text().splitlines():
+  if not line.strip() or line.strip().startswith('#'):continue
+  name,kind,*v=line.split();print('    {"%s", KernelClass::%s, %su},'%(name,kind.title(),v[0] if v else '0'),file=f)
+PY
+g++ -std=c++20 -I. -Iinclude -I$B tools/hsaco_gate_main.cpp core/hsaco_gate.cpp core/grid_planner.cpp -pthread -o $B/vj_hsaco_gate
+g++ -std=c++20 -I. -Iinclude -I$B tools/vj_isa_scan_main.cpp core/hsaco_isa_scan.cpp -pthread -o $B/vj_isa_scan
+g++ -std=c++20 -I. -Iinclude $B/abi.cpp -o $B/abi
+$B/abi >$B/kernarg.map
+python3 -B tools/vj_strict_gate.py --max-vgpr 40 --max-lds 4096 --require-abi-set --kernarg-map "$B/kernarg.map" --gate-bin-dir "$B" --src ops/kernels/vj_hy41_draft_batch_bar0.hip --src ops/kernels/vj_hy41_draft_batch_site.hip $B/*.hsaco | tee $B/gate.log

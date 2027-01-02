@@ -1,0 +1,39 @@
+{
+  "name": "joint2",
+  "bank": "bench-j2",
+  "plan": "joint2.plan",
+  "base": "copy",
+  "specs": [
+    "strip",
+    "learn",
+    "gate",
+    "exact64"
+  ],
+  "width": 1,
+  "contexts": [
+    8192,
+    1047552
+  ],
+  "arms": {
+    "copy": [
+      0,
+      866
+    ],
+    "strip": [
+      163,
+      866
+    ],
+    "learn": [
+      163,
+      1890
+    ],
+    "gate": [
+      163,
+      3938
+    ],
+    "exact64": [
+      179,
+      3938
+    ]
+  }
+}

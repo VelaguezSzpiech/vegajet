@@ -1,0 +1,10 @@
+# Bottleneck-table deferred batch (d476e7), user-approved 2026-11-09: the arms the screen never
+# reached. 4K depth, 96 new tokens, 2 request pairs, one server load per arm, page cache warm,
+# container cgroup capped at 44 GB. Baselines: the control run 20261109T1351Z-d476e7-t3-ntfsd-4k.
+# Format: label | config.json | target-tokens | baseline-run-id-or- | drop-cache | purpose
+t3-ram-b      | results/btnlk-configs/t3-ram-4k.json         | 4096 | t3-ntfsd-4k | 0 | test 3: n-gram table pinned in RAM (--ple-io ram)
+t6-mmap       | results/btnlk-configs/t6-mmap-4k.json        | 4096 | t3-ntfsd-4k | 0 | test 6: n-gram table read through the page cache (--ple-io mmap)
+t6-norowcache | results/btnlk-configs/t6-norowcache-4k.json  | 4096 | t3-ntfsd-4k | 0 | test 6: row cache off (--ple-row-cache 0)
+t7-spec0      | results/btnlk-configs/t7-spec0-4k.json       | 4096 | t3-ntfsd-4k | 0 | test 7: MTP off (control for the draft-count sweep)
+t7-spec1      | results/btnlk-configs/t7-spec1-4k.json       | 4096 | t7-spec0    | 0 | test 7: MTP n=1
+t7-spec3      | results/btnlk-configs/t7-spec3-4k.json       | 4096 | t7-spec0    | 0 | test 7: MTP n=3

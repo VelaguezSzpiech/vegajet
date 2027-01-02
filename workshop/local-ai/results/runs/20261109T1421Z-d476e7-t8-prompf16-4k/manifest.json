@@ -1,0 +1,304 @@
+{
+  "id": "20261109T1421Z-d476e7-t8-prompf16-4k",
+  "session": "d476e7",
+  "purpose": "Test 8: does STRATA_HIP_PROMPT_F16=1 (only the env differs from t3-ntfsd-4k) lift prefill without moving decode?",
+  "kind": "benchmark",
+  "uses_gpu": true,
+  "hypothesis": null,
+  "baseline_run": "20261109T1351Z-d476e7-t3-ntfsd-4k",
+  "model": [
+    "$MNT/d/LocalAI/models/flash-next-coder/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00001-of-00002.gguf",
+    "$MNT/d/LocalAI/models/flash-next-coder/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00002-of-00002.gguf"
+  ],
+  "engine": [
+    "$HOME/src/strata-0.2.12/build-gfx906/strata"
+  ],
+  "image": [
+    "sha256:518cb8e6d34c833a4fac0062b9f451254ab550ffbf8bf429109c167710bda52c"
+  ],
+  "configs": [
+    "t8-prompf16-4k.json"
+  ],
+  "context_tokens": 4096,
+  "flags_note": "--spec 4 --max-context 32768 --kv int8 --kv-resident 32768",
+  "mode": "started",
+  "status": "done",
+  "started_utc": "2026-11-09T14:21:42Z",
+  "finished_utc": "2026-11-09T14:23:14Z",
+  "duration_s": 92.5,
+  "exit_code": 0,
+  "host": "workstation",
+  "command": "./scripts/btnlk_serve.sh start $HOME/local-ai/results/btnlk-configs/t8-prompf16-4k.json; .venv/bin/python scripts/fix0_depth_requests.py --model qwen38-coder-t8-prompf16-4k --target-tokens 4096 --prompt-file results/corpus-unique.txt (x2)",
+  "results": {
+    "decode_tps_r1_p1": 7.7,
+    "prefill_tps_r1_p1": 366.7,
+    "ctx_read_r1_p1": 4096.0,
+    "reused_r1_p1": 0.0,
+    "generated_r1_p1": 64.0,
+    "mtp_accept_r1_p1": 0.804,
+    "decode_tps_r2_p1": 18.1,
+    "prefill_tps_r2_p1": 59.9,
+    "ctx_read_r2_p1": 4189.0,
+    "reused_r2_p1": 4160.0,
+    "generated_r2_p1": 71.0,
+    "mtp_accept_r2_p1": 0.839,
+    "decode_tps_r1_p2": 54.7,
+    "prefill_tps_r1_p2": 19.0,
+    "ctx_read_r1_p2": 4096.0,
+    "reused_r1_p2": 4089.0,
+    "generated_r1_p2": 64.0,
+    "mtp_accept_r1_p2": 0.83,
+    "decode_tps_r2_p2": 55.7,
+    "prefill_tps_r2_p2": 19.4,
+    "ctx_read_r2_p2": 4189.0,
+    "reused_r2_p2": 4182.0,
+    "generated_r2_p2": 71.0,
+    "mtp_accept_r2_p2": 0.864,
+    "turn": "cold_first_then_warm",
+    "repeats": 2.0,
+    "step_ms_r1_p2": 79.0,
+    "step_ms_r2_p2": 80.0,
+    "baseline_step_ms_median": 76.5,
+    "baseline_prefill_tps": 328.3
+  },
+  "correctness": "same config args as the baseline arm byte for byte (verified: args identical, only STRATA_HIP_PROMPT_F16=1 and the cgroup cap differ); same prompt fixture, temperature 0; answers differ from the baseline arm, which this engine does across restarts (recorded in test 3)",
+  "verdict": "KEEP-CANDIDATE: prefill 366.7 t/s vs 328.3 = +11.7 %, decode per forward step 79.0-80.0 ms vs 76.4-76.6 ms = -3 %, i.e. unchanged within the 3 % same-config floor. The external +22-29 % prefill claim is not reproduced at this depth, but the direction and the 'decode unchanged' half hold. First turn of a fresh server ran at 7.7 t/s - the known G-MS-02 transient, not a property of the flag",
+  "notes": [],
+  "power_cap_w_at_start": [
+    100.0
+  ],
+  "sampler_pid": 130816,
+  "telemetry_summary": {
+    "samples": 87,
+    "t_s": {
+      "min": 1.0,
+      "median": 46.4,
+      "max": 91.5
+    },
+    "amd0_sclk_mhz": {
+      "min": 921.0,
+      "median": 923.0,
+      "max": 1720.0
+    },
+    "amd0_mclk_mhz": {
+      "min": 350.0,
+      "median": 350.0,
+      "max": 1000.0
+    },
+    "amd0_power_w": {
+      "min": 15.0,
+      "median": 15.0,
+      "max": 113.0
+    },
+    "amd0_cap_w": {
+      "min": 100.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_edge_c": {
+      "min": 38.0,
+      "median": 39.0,
+      "max": 43.0
+    },
+    "amd0_junction_c": {
+      "min": 39.0,
+      "median": 41.0,
+      "max": 54.0
+    },
+    "amd0_mem_c": {
+      "min": 40.0,
+      "median": 41.0,
+      "max": 46.0
+    },
+    "amd0_busy_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd0_vram_used_mib": {
+      "min": 472.03,
+      "median": 30353.75,
+      "max": 30712.77
+    },
+    "amd0_gfx_act_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd0_umc_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 24.0
+    },
+    "fan_it8686.fan1_rpm": {
+      "min": 554.0,
+      "median": 622.0,
+      "max": 746.0
+    },
+    "fan_it8686.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan4_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan5_rpm": {
+      "min": 837.0,
+      "median": 906.0,
+      "max": 1022.0
+    },
+    "fan_it8792.fan1_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan2_rpm": {
+      "min": 835.0,
+      "median": 1275.0,
+      "max": 1880.0
+    },
+    "fan_it8792.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "cpu_mhz_avg": {
+      "min": 3532.0,
+      "median": 3591.0,
+      "max": 3676.0
+    },
+    "cpu_mhz_max": {
+      "min": 3692.67,
+      "median": 3693.48,
+      "max": 3967.14
+    },
+    "cpu_busy_pct": {
+      "min": 6.5,
+      "median": 11.1,
+      "max": 37.7
+    },
+    "cpu_tdie_c": {
+      "min": 47.0,
+      "median": 49.5,
+      "max": 57.62
+    },
+    "ram_used_gib": {
+      "min": 15.31,
+      "median": 39.41,
+      "max": 41.14
+    },
+    "swap_used_gib": {
+      "min": 0.26,
+      "median": 0.26,
+      "max": 0.26
+    },
+    "nvme0n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 1086.4
+    },
+    "nvme0n1_write_mbs": {
+      "min": 0.1,
+      "median": 0.1,
+      "max": 62.6
+    },
+    "nvme1n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme1n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme2n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 2495.9
+    },
+    "nvme2n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nv_sm_mhz": {
+      "min": 495.0,
+      "median": 885.0,
+      "max": 1200.0
+    },
+    "nv_mem_mhz": {
+      "min": 810.0,
+      "median": 810.0,
+      "max": 5001.0
+    },
+    "nv_power_w": {
+      "min": 38.78,
+      "median": 39.74,
+      "max": 47.74
+    },
+    "nv_temp_c": {
+      "min": 45.0,
+      "median": 47.0,
+      "max": 50.0
+    },
+    "nv_util_pct": {
+      "min": 13.0,
+      "median": 33.0,
+      "max": 45.0
+    },
+    "nv_mem_used_mib": {
+      "min": 1406.0,
+      "median": 1408.0,
+      "max": 1414.0
+    }
+  }
+}

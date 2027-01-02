@@ -1,0 +1,5 @@
+set -eu
+export VJ_ALLOW_GPU=0 TMPDIR="$B/tmp"
+opts=(-DM5N_FAST_ARENA -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -std=c++20 -Wall -I. -Iops/kernels/m5n)
+bash "$B/verified-build" wide-policy g++ -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "${opts[@]}" tests/test_m5n_fast_policy.cpp core/suffix_trie.cpp -o "$B/suffix/widepolicy"
+"$B/suffix/widepolicy"

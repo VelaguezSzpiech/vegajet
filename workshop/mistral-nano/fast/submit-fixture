@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+B=/srv/dev-bulk/builds/m5n/fast
+cd "$B"
+name=$1
+[[ ! -e $name.log && ! -e $name.jsonl ]]
+sha256sum --quiet -c PROTECTED.sha256
+(cd read-q8; sha256sum --quiet -c SHA256SUMS)
+cmp pi-fixture/document.ids /srv/ai/work/nano-fast/q8/document.ids
+test $(df --output=avail -B1 / | tail -1) -gt 23500000000 || test -e /srv/ai/work/nano-fast/q8/8192.prefix
+test $(df --output=avail -B1 /srv/dev-bulk | tail -1) -gt 5452595200
+gpuq explain --cards 0,1,2 > "$name.queue" || test $? = 3
+exec gpuq run --cards 0,1,2 --power-cap 175 --max-sec 1800 --wait 1750 --stop-on-disconnect --purpose nano-fast-read --desc "Read one nonrepeating document for the isolated four-chat Nano engine, saving resumable checkpoints up to $2 tokens." -- bash "$B/fixture-job" "$name" "$2" > "$name.log" 2>&1

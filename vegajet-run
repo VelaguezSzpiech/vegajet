@@ -13,7 +13,9 @@ Layer 3 (pluggable tuned model packs):               qwen4, hy41, mistral-nano, 
   ./vegajet-run plan <gguf> [...]          auto-size TP=3 MI50 VRAM, context window & swarm slots from GGUF
   ./vegajet-run onboard <gguf> --name ID   inspect GGUF, map kernel family & emit Day-0 onboarding profile
   ./vegajet-run verify [...]               run parity (>=630/640), KL (<0.002), recall & tool-JSON smoke gate
-  ./vegajet-run router [...]               single-endpoint localhost proxy with auto model switching & profiles
+  ./vegajet-run router [--swarm] [...]     single-endpoint localhost proxy (add --swarm for 4-tier sticky wave router :8150)
+  ./vegajet-run swarm <fanout|relay|escalate> [...]   clean-room multi-worker primitives with worktree/sccache isolation
+  ./vegajet-run delegate [...]             unified local delegate across HY4.1 (:8100), Qwen4 (:8090), Nano (:8137), DS4.1 IQ1_M (:8110)
 
 Weights go to weights/<name> and builds to build/engines/<name> below $VEGAJET_HOME (default: this checkout)."""
 import argparse, glob, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
@@ -324,14 +326,20 @@ def doctor(a):
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] in ("plan", "onboard", "verify", "router"):
+    if len(sys.argv) > 1 and sys.argv[1] in ("plan", "onboard", "verify", "router", "swarm", "delegate"):
         sub = sys.argv[1]
         rest = sys.argv[2:]
         if sub in ("plan", "onboard"):
             os.execv(sys.executable, [sys.executable, "-B", str(REPO / "tools/vegajet_onboard.py"), sub, *rest])
         if sub == "verify":
             os.execv(sys.executable, [sys.executable, "-B", str(REPO / "tools/vegajet_verify.py"), *rest])
+        if sub == "swarm":
+            os.execv(sys.executable, [sys.executable, "-B", str(REPO / "tools/swarm/swarm_cli.py"), *rest])
+        if sub == "delegate":
+            os.execv(sys.executable, [sys.executable, "-B", str(REPO / "tools/swarm/swarm_delegate.py"), *rest])
         if sub == "router":
+            if "--swarm" in rest:
+                os.execv(sys.executable, [sys.executable, "-B", str(REPO / "tools/swarm/swarm_wave_router.py"), *[x for x in rest if x != "--swarm"]])
             defaults = []
             if "--config" not in rest:
                 defaults += ["--config", str(REPO / "engines/engines.json")]
@@ -358,7 +366,7 @@ def main():
             q.add_argument("--port", type=int)
             q.add_argument("--ctx", type=int, help="context: qwen4 up to 122880, mistral-nano up to 250880, hy41/deepseek up to 1048576")
             q.add_argument("--chats", type=int, default=4, help="concurrent chats (qwen4 up to 30, mistral-nano up to 10)")
-            q.add_argument("--effort", default="high", choices=("high", "xhigh", "low", "off"), help="qwen4: thinking")
+            q.add_argument("--effort", default="xhigh", choices=("xhigh", "high", "low", "off"), help="qwen4: thinking (default: xhigh = maximum)")
             q.add_argument("--profile", help="named profile from engines/vegajet_profiles.json (coding-single|swarm-10|swarm-30|long-1m|turbo-swarm)")
             q.add_argument("--park-gb", type=float, default=12.0, help="qwen4: max parked KV cache GiB (capped <= 12)")
             q.add_argument("--turbo", action="store_true", help="mistral-nano: enable row-scaled INT8 BAR0 exchange")

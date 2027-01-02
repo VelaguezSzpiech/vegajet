@@ -1,0 +1,4 @@
+12-25 13:06:03	1	MEASURE	clmega/work/traces/mega14-trace-p1200.tsv	six rows arm 0: 31.4 ms; Down rows IQ1_S 26 x 90.7 us = 2346; Down m6 IQ1_M 4 x 166 = 665; Down m6 IQ2_XS 4 x 160 = 637; time 73 us at 12 experts, 107 at 31 (36 rows)
+12-25 13:06:13	1	RANK	down_six_rows	3.65	1.8	Down of six rows, 26 IQ1_S + 4 IQ1_M + 4 IQ2_XS layers: 90.7, 166 and 160 us; three LDS reads per 8 weights and three units half busy
+12-25 13:06:13	1	LOOKUP	Read TRIALS of clunlock, dsmoe, xdown, clmega dr1/gu1, UPDATE 45: 81-entry sum tables refuted, shared x inside old layout refuted, quarters done (rows, 87 us). Not tried for six rows: one 16-byte read of ready half-precision weights (64 KB table) with results kept in registers until the weights are done
+12-25 14:04:02	1	DROP	Stopped by the reset of the user, not refuted: six-row Down simulated 84.7 -> 64.2 us, bit-equal, no card run

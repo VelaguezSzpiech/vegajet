@@ -1,0 +1,785 @@
+diff --git a/core/hy41_far_step.hpp b/core/hy41_far_step.hpp
+index c129aa7..d4b080c 100644
+--- a/core/hy41_far_step.hpp
++++ b/core/hy41_far_step.hpp
+@@ -7,6 +7,7 @@
+ #include "core/hy41_arms.hpp"
+ #include "core/hy41_beside.hpp"
+ #include "core/hy41_far.hpp"
++#include "core/hy41_indep_far.hpp"
+ #include "core/hy41_lin.hpp"
+ #include <string>
+ #include <cstdlib>
+@@ -143,6 +144,7 @@ template <class Have, class There> inline bool spans(const Launch& x, Have have,
+         }
+         return true;
+     }
++    if (std::strstr(x.kernel, "_indep")) return indep_spans(x, have, there);
+     if (x.gy != 1u || x.block != 256u) return false;
+     if (is("vj_hy41_far_direct")) {
+         attn::DirectScanKA a; if (x.bytes != sizeof a) return false; std::memcpy(&a, x.ka, sizeof a);
+@@ -191,7 +193,7 @@ template <class Have, class There> inline bool spans(const Launch& x, Have have,
+     }
+     return false;
+ }
+-inline bool is_far_kernel(const char* k) { return !std::strncmp(k, "vj_hy41_far_", 12) || !std::strcmp(k, "vj_hy41_stripe_query") || !std::strcmp(k, "vj_hy41_stripe_scan"); }
++inline bool is_far_kernel(const char* k) { return !std::strncmp(k, "vj_hy41_far_", 12) || !std::strcmp(k, "vj_hy41_stripe_query") || !std::strcmp(k, "vj_hy41_stripe_scan") || !std::strcmp(k, "vj_hy41_stripe_scan_indep"); }
+ inline bool is_far_list(const std::vector<Launch>& list) { for (const Launch& x : list) if (!std::strcmp(x.kernel, "vj_hy41_far_gather")) return true; return false; }
+ // Several rows: k packs or stores of one row -> one launch.
+ inline bool rows_pack(const std::vector<const std::vector<Launch>*>& l, size_t i, Launch& out) {
+diff --git a/core/hy41_indep_far.hpp b/core/hy41_indep_far.hpp
+new file mode 100644
+index 0000000..b6261fb
+--- /dev/null
++++ b/core/hy41_indep_far.hpp
+@@ -0,0 +1,215 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Independent, replicated KV slots. Only transient RowAlloc buffers and the
++// row-major peer boxes are strided; physical slots may be permuted freely.
++#pragma once
++#include "core/hy41_far.hpp"
++#ifndef __HIP__
++#include "core/hy41_step.hpp"
++#include <cmath>
++#include <cstring>
++#include <vector>
++#endif
++namespace vegajet::hy41::far {
++struct StoreIndepKA {
++    uint64_t k_norm, value, gate, ape, c_norm, sync;
++    uint64_t ik[4], rope[4], raw[4], keys[4], screen[4];
++    uint32_t pos[4], card, sync_step, rows, pad;
++};
++struct PackIndepKA {
++    uint64_t stage[4], packed[4];
++    uint32_t pos[4], format, rows;
++};
++struct ScanIndepKA {
++    uint64_t tmp, sync, list, tx[2], keys[4], screen[4];
++    uint32_t tmp_step, sync_step, list_step, tx_step, own[4], tag, card, rows;
++    float norm_max;
++};
++struct MergeIndepKA {
++    uint64_t list, rx[2], sel, status;
++    uint32_t list_step, rx_step, sel_step, own[4], tag, card, rows;
++};
++struct GatherIndepKA {
++    uint64_t home[4], packed[4], sel[4], region[4];
++    uint32_t format, pools, rows, pad;
++};
++static_assert(kRowsMax == 4 && kCards == 3 && sizeof(StoreIndepKA) == 240 && sizeof(PackIndepKA) == 88 &&
++              sizeof(ScanIndepKA) == 152 && sizeof(MergeIndepKA) == 80 && sizeof(GatherIndepKA) == 144);
++HY41_HD constexpr uint64_t indep_at(uint64_t base, uint32_t step, uint32_t m) { return base + uint64_t(step) * m; }
++#ifndef __HIP__
++namespace indep {
++constexpr uint64_t list_bytes = (attn::kPick * sizeof(Cell) + 255u) & ~255ull;
++constexpr uint64_t sync_bytes = attn::kISync * 4ull, sel_bytes = (kTopPools + 2u) * 4ull;
++inline bool stride(uint64_t base, uint32_t step, uint32_t rows, uint64_t bytes) {
++    return base && step >= bytes && !(step & 3u) && base <= UINT64_MAX - uint64_t(step) * (rows - 1) - bytes;
++}
++// Reject overlap of mutable cache prefixes, including reordered slots.
++template<class Size> inline bool disjoint(const uint64_t* addr, uint32_t m, Size size) {
++    for (uint32_t j = 0; j < m; ++j) {
++        const uint32_t lo = addr[m] < addr[j] ? m : j, hi = lo == m ? j : m;
++        if (addr[hi] - addr[lo] < size(lo)) return false;
++    }
++    return true;
++}
++inline bool exchange(uint32_t card, uint32_t tag, uint32_t own) {
++    return card < kCards && tag && tag <= 65535 && own >= kFirstPool && own < kMaxContext / kPool;
++}
++} // namespace indep
++
++// All extents are byte counts. Validate the row geometry here as well as at
++// packing time: the bounds guard sees the launch, not its scalar originals.
++template<class Have, class There> inline bool indep_spans(const Launch& x, Have have, There there) {
++    using namespace indep;
++    if (x.block != 256) return false;
++    const auto read = [&](auto& a, uint32_t groups) {
++        if (x.bytes != sizeof a) return false;
++        std::memcpy(&a, x.ka, sizeof a);
++        return a.rows >= 2 && a.rows <= kRowsMax && (groups == 1 ? x.gx == a.rows && x.gy == 1 : x.gx == groups && x.gy == a.rows);
++    };
++    const auto local = [&](uint64_t va, uint64_t n) { return va && !(va & 3) && va <= UINT64_MAX - n && have(va, n); };
++    const auto is = [&](const char* k) { return !std::strcmp(x.kernel, k); };
++    if (is("vj_hy41_far_store_indep")) {
++        StoreIndepKA a;
++        constexpr uint64_t vec = kIdxDim * 4u, sq = vec * kIdxDim;
++        if (!read(a, 1) || a.card >= kCards || !stride(a.sync, a.sync_step, a.rows, sync_bytes) ||
++            !local(a.k_norm, vec) || !local(a.value, sq) || !local(a.gate, sq) || !local(a.ape, kPool * vec) || !local(a.c_norm, vec)) return false;
++        for (uint32_t m = 0; m < a.rows; ++m) {
++            if (!is_far(a.pos[m]) || a.pos[m] >= kMaxContext) return false;
++            const auto tiles = [&](uint32_t j) { return key_row(a.pos[j] / kPool) + 1ull; };
++            if (!disjoint(a.raw, m, [](uint32_t) { return kRawRing * 512u; }) ||
++                !disjoint(a.keys, m, [&](uint32_t j) { return tiles(j) * vec; }) ||
++                !disjoint(a.screen, m, [&](uint32_t j) { return tiles(j) * kScreenBytes; }) ||
++                !local(a.ik[m], vec) || !local(a.rope[m], kRot * 4u) || !local(indep_at(a.sync, a.sync_step, m), sync_bytes) ||
++                !local(a.raw[m], kRawRing * 512u) || !local(a.keys[m], tiles(m) * vec) || !local(a.screen[m], tiles(m) * kScreenBytes)) return false;
++        }
++    } else if (is("vj_hy41_far_pack_indep")) {
++        PackIndepKA a;
++        if (!read(a, 2) || a.format > kFar5) return false;
++        for (uint32_t m = 0; m < a.rows; ++m) {
++            if (!is_far(a.pos[m]) || a.pos[m] >= kMaxContext ||
++                !disjoint(a.packed, m, [&](uint32_t j) { return packed_bytes(a.pos[j] + 1, a.format); })) return false;
++            const uint64_t offset = uint64_t(a.pos[m] / kPool - kFirstPool) * record(a.format);
++            if (!a.packed[m] || a.packed[m] > UINT64_MAX - offset || !local(a.stage[m], kStageBytes) ||
++                !local(a.packed[m] + offset, record(a.format))) return false;
++        }
++    } else if (is("vj_hy41_stripe_scan_indep")) {
++        ScanIndepKA a;
++        if (!read(a, attn::kIGroups) || !(a.norm_max > 0) || !std::isfinite(a.norm_max) || ((a.list | a.list_step) & 15u) ||
++            !stride(a.sync, a.sync_step, a.rows, sync_bytes) || !stride(a.list, a.list_step, a.rows, list_bytes) ||
++            !stride(a.tx[0], a.tx_step, a.rows, list_bytes) || !stride(a.tx[1], a.tx_step, a.rows, list_bytes)) return false;
++        for (uint32_t m = 0; m < a.rows; ++m) {
++            if (!exchange(a.card, a.tag, a.own[m])) return false;
++            const auto p = attn::scan_part(a.own[m], a.card);
++            const uint64_t tiles = p.n > p.n0 ? p.t1 + p.n - p.n0 : p.t0 + p.n0;
++            const uint64_t bytes = 4 * attn::scan_tmp(p.n);
++            if (!p.n || tiles > kCacheTiles || !stride(a.tmp, a.tmp_step, a.rows, bytes) ||
++                !local(a.keys[m], tiles * kIdxDim * 4u) || !local(a.screen[m], tiles * kScreenBytes) ||
++                !local(indep_at(a.tmp, a.tmp_step, m), bytes) || !local(indep_at(a.sync, a.sync_step, m), sync_bytes) ||
++                !local(indep_at(a.list, a.list_step, m), list_bytes)) return false;
++            for (uint32_t j = 0; j < 2; ++j) {
++                const uint64_t tx = indep_at(a.tx[j], a.tx_step, m);
++                if ((tx & 15u) || !there(j + (j >= a.card), tx, list_bytes)) return false;
++            }
++        }
++    } else if (is("vj_hy41_far_merge_indep")) {
++        MergeIndepKA a;
++        if (!read(a, 1) || ((a.list | a.list_step | a.rx[0] | a.rx[1] | a.rx_step) & 15u) ||
++            !stride(a.list, a.list_step, a.rows, list_bytes) || !stride(a.sel, a.sel_step, a.rows, sel_bytes) ||
++            !stride(a.rx[0], a.rx_step, a.rows, list_bytes) || !stride(a.rx[1], a.rx_step, a.rows, list_bytes) || !local(a.status, 4)) return false;
++        for (uint32_t m = 0; m < a.rows; ++m)
++            if (!exchange(a.card, a.tag, a.own[m]) || !local(indep_at(a.list, a.list_step, m), list_bytes) ||
++                !local(indep_at(a.rx[0], a.rx_step, m), list_bytes) || !local(indep_at(a.rx[1], a.rx_step, m), list_bytes) ||
++                !local(indep_at(a.sel, a.sel_step, m), sel_bytes)) return false;
++    } else if (is("vj_hy41_far_gather_indep")) {
++        GatherIndepKA a;
++        if (!read(a, kGatherGroups) || a.format > kFar5 || !a.pools || a.pools > pools(kMaxContext)) return false;
++        for (uint32_t m = 0; m < a.rows; ++m)
++            if (!disjoint(a.region, m, [](uint32_t) { return kRegionBytes; }) || !local(a.home[m], kFirstPool * kTileBytes) ||
++                !local(a.packed[m], uint64_t(a.pools) * record(a.format)) || !local(a.sel[m], kTopPools * 4u) || !local(a.region[m], kRegionBytes)) return false;
++    } else return false;
++    return true;
++}
++
++inline bool indep_merge(const std::vector<const std::vector<Launch>*>& lists, size_t i, Launch& out) {
++    const uint32_t rows = uint32_t(lists.size());
++    if (rows < 2 || rows > kRowsMax) return false;
++    const Launch& x = (*lists[0])[i];
++    const auto read = [&](uint32_t m, auto& a, uint32_t gx) {
++        const Launch& y = (*lists[m])[i];
++        if (y.bytes != sizeof a || y.block != 256 || y.gx != gx || y.gy != 1 || y.layer != x.layer || std::strcmp(y.kernel, x.kernel)) return false;
++        std::memcpy(&a, y.ka, sizeof a);
++        return true;
++    };
++    const auto emit = [&](auto& a, const char* name, uint32_t groups) {
++        static_assert(sizeof a <= sizeof out.ka);
++        a.rows = rows;
++        out = x; out.kernel = name; out.gx = groups == 1 ? rows : groups; out.gy = groups == 1 ? 1 : rows; out.bytes = sizeof a;
++        std::memcpy(out.ka, &a, sizeof a);
++        const auto valid = [](auto...) { return true; };
++        return indep_spans(out, valid, valid);
++    };
++    const auto step = [](uint32_t m, uint64_t va, uint64_t& base, uint32_t& delta) {
++        if (!m) base = va;
++        if (m == 1) delta = uint32_t(va - base);
++        return va == indep_at(base, delta, m);
++    };
++    if (!std::strcmp(x.kernel, "vj_hy41_far_store")) {
++        StoreIndepKA a{};
++        for (uint32_t m = 0; m < rows; ++m) {
++            StoreKA s;
++            if (!read(m, s, 1) || s.rows != 1 || s.nsync != attn::kISync || !step(m, s.reset[0], a.sync, a.sync_step)) return false;
++            if (!m) a.k_norm = s.k_norm, a.value = s.value, a.gate = s.gate, a.ape = s.ape, a.c_norm = s.c_norm, a.card = s.card;
++            if (s.k_norm != a.k_norm || s.value != a.value || s.gate != a.gate || s.ape != a.ape || s.c_norm != a.c_norm || s.card != a.card) return false;
++            a.ik[m] = s.ik[0]; a.rope[m] = s.pool_rope[0]; a.raw[m] = s.raw; a.keys[m] = s.keys; a.screen[m] = s.screen; a.pos[m] = s.pos;
++        }
++        return emit(a, "vj_hy41_far_store_indep", 1);
++    }
++    if (!std::strcmp(x.kernel, "vj_hy41_far_pack")) {
++        PackIndepKA a{};
++        for (uint32_t m = 0; m < rows; ++m) {
++            PackKA s;
++            if (!read(m, s, 2) || s.rows != 1 || s.row || (m && s.format != a.format)) return false;
++            a.stage[m] = s.stage; a.packed[m] = s.packed; a.pos[m] = s.pos; a.format = s.format;
++        }
++        return emit(a, "vj_hy41_far_pack_indep", 2);
++    }
++    if (!std::strcmp(x.kernel, "vj_hy41_stripe_scan")) {
++        ScanIndepKA a{};
++        for (uint32_t m = 0; m < rows; ++m) {
++            attn::IndexScanKA s;
++            if (!read(m, s, attn::kIGroups) || s.sel || s.sel_flag || s.epoch || !indep::exchange(s.card, s.tag, s.own)) return false;
++            const auto p = attn::scan_part(s.own, s.card);
++            if (!m) a.card = s.card, a.tag = s.tag, a.norm_max = s.norm_max;
++            if (p.n != s.n || p.t0 != s.t0 || p.n0 != s.n0 || p.t1 != s.t1 || s.card != a.card || s.tag != a.tag || s.norm_max != a.norm_max ||
++                !step(m, s.tmp, a.tmp, a.tmp_step) || !step(m, s.sync, a.sync, a.sync_step) || !step(m, s.list, a.list, a.list_step) ||
++                !step(m, s.tx[0], a.tx[0], a.tx_step)) return false;
++            if (!m) a.tx[1] = s.tx[1];
++            if (s.tx[1] != indep_at(a.tx[1], a.tx_step, m)) return false;
++            a.own[m] = s.own; a.keys[m] = s.keys; a.screen[m] = s.screen;
++        }
++        return emit(a, "vj_hy41_stripe_scan_indep", attn::kIGroups);
++    }
++    if (!std::strcmp(x.kernel, "vj_hy41_far_merge")) {
++        MergeIndepKA a{};
++        for (uint32_t m = 0; m < rows; ++m) {
++            attn::IndexMergeKA s;
++            if (!read(m, s, 1) || s.sel_flag || s.epoch) return false;
++            if (!m) a.card = s.card, a.tag = s.tag, a.status = s.status, a.rx[1] = s.rx[1];
++            if (a.card != s.card || a.tag != s.tag || a.status != s.status || !step(m, s.list, a.list, a.list_step) ||
++                !step(m, s.sel, a.sel, a.sel_step) || !step(m, s.rx[0], a.rx[0], a.rx_step) || s.rx[1] != indep_at(a.rx[1], a.rx_step, m)) return false;
++            a.own[m] = s.own;
++        }
++        return emit(a, "vj_hy41_far_merge_indep", 1);
++    }
++    if (!std::strcmp(x.kernel, "vj_hy41_far_gather")) {
++        GatherIndepKA a{};
++        for (uint32_t m = 0; m < rows; ++m) {
++            GatherKA s;
++            if (!read(m, s, kGatherGroups) || (m && (a.format != s.format || a.pools != s.pools))) return false;
++            a.home[m] = s.home; a.packed[m] = s.packed; a.sel[m] = s.sel; a.region[m] = s.region; a.format = s.format; a.pools = s.pools;
++        }
++        return emit(a, "vj_hy41_far_gather_indep", kGatherGroups);
++    }
++    return false;
++}
++#endif
++} // namespace vegajet::hy41::far
+diff --git a/core/hy41_rows_step.hpp b/core/hy41_rows_step.hpp
+index 82b8179..e423203 100644
+--- a/core/hy41_rows_step.hpp
++++ b/core/hy41_rows_step.hpp
+@@ -597,6 +597,8 @@ inline bool rows_merge(const std::vector<const std::vector<Launch>*>& lists, con
+     const size_t n = lists[0]->size();
+     if (barrier.size() != n) return fail("barriers");
+     out.reserve(n * k);
++    const char* far_env = o.independent && k > 1 ? std::getenv("VJ_HY41_INDEP_FAR") : nullptr;
++    const bool indep_far = far_env && !std::strcmp(far_env, "1");
+     for (const auto* l : lists) if (l->size() != n) return fail("lists of different length");
+     for (size_t i = 0; i < n; ++i) {
+         const Launch& a = (*lists[0])[i];
+@@ -622,6 +624,10 @@ inline bool rows_merge(const std::vector<const std::vector<Launch>*>& lists, con
+             out.push_back({x, barrier[i] != 0, uint8_t(k), 0, uint32_t(i)});
+             continue;
+         }
++        Launch many[3];
++        if (indep_far && far::indep_merge(lists, i, many[0])) {
++            out.push_back({many[0], true, uint8_t(k), 0, uint32_t(i)}); continue;
++        }
+         // The consecutive-position kernels assume one mutable KV. Preserve
+         // scalar semantics at these sites, retaining the shared projections,
+         // dense and MoE kernels as well as the multi-row far query.
+@@ -632,7 +638,6 @@ inline bool rows_merge(const std::vector<const std::vector<Launch>*>& lists, con
+                 out.push_back({(*lists[m])[i], true, 1, uint8_t(m), uint32_t(i)});
+             continue;
+         }
+-        Launch many[3];
+         if (o.dense && rows_dense(lists, i, many[0])) { if (o.touch) rows_touch(many[0]); out.push_back({many[0], barrier[i] != 0, uint8_t(k), 0, uint32_t(i)}); continue; }
+         if (o.split && k > 1u && rows_split(lists, i, many[0])) { if (o.walk && !std::strcmp(many[0].kernel, "vj_hy41_split_first2_rows") && !split_first_walk(many[0], o.walk)) return fail("router, down and shared gate/up in one pass"); out.push_back({many[0], barrier[i] != 0, uint8_t(k), 0, uint32_t(i)}); continue; }
+         static const bool private_kv = [] { const char* v = std::getenv("VJ_HY41_RMP"); return v && !std::strcmp(v,"1"); }();
+diff --git a/ops/kernels/vj_hy41_indep_far.hip b/ops/kernels/vj_hy41_indep_far.hip
+new file mode 100644
+index 0000000..2a9e560
+--- /dev/null
++++ b/ops/kernels/vj_hy41_indep_far.hip
+@@ -0,0 +1,497 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Independent far slots. Pack and gather use the vj_hy41_far.hip record math
++// and order unchanged; store specializes its single-token path.
++#include "ops/kernels/vj_hy41_attn_common.hiph"
++#include "core/hy41_indep_far.hpp"
++#include "ops/kernels/vj_hy41_far_screen.hiph"
++using namespace vegajet::hy41;
++using namespace vegajet::hy41::attn;
++namespace {
++typedef uint32_t w2 __attribute__((ext_vector_type(2), aligned(4)));
++DI _Float16 half_of(uint32_t u) { return __builtin_bit_cast(_Float16, uint16_t(u)); }
++DI uint32_t bits_of(float x) { return __builtin_bit_cast(uint16_t, _Float16(x)); }
++}  // namespace
++
++// Wave w takes the value groups w, w + 4, w + 8 of the nine; its lanes the 64 values of a group.
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_pack_indep(far::PackIndepKA) {
++    const Args<far::PackIndepKA> batch;
++    const uint32_t m = __builtin_amdgcn_workgroup_id_y();
++    const far::PackKA a{batch->stage[m], batch->packed[m], batch->pos[m], 1, batch->format, 0};
++    const uint32_t t = __builtin_amdgcn_workitem_id_x(), lane = t & 63u, w = __builtin_amdgcn_readfirstlane(t >> 6), g = __builtin_amdgcn_workgroup_id_x();
++    const uint32_t first = a.pos % kPool, lo = g ? 0u : first, end = first + a.rows - g * kPool, hi = end < kPool ? end : kPool, tile = ((a.pos - a.row) % kPool + a.row) / kPool + g;
++    if (g * kPool >= first + a.rows) return;
++    const uint64_t rec = a.packed + uint64_t(a.pos / kPool + g - far::kFirstPool) * far::record(a.format), from = a.stage + tile * far::kTileBytes;
++    uint32_t keep = 0;                                       // bytes of the rows that are not ours
++    UN for (uint32_t r = 0; r < kPool; r++) if (r < lo || r >= hi) keep |= 255u << (8u * r);
++    #pragma unroll 1
++    for (uint32_t c = w; c < far::kGroups; c += 4u) {
++        const uint32_t v = c * 64u + lane;
++        const w2 raw = ld<w2>(from + v * 8ull);
++        const bool six = a.format != far::kFar8 && c < 8u, five = six && a.format == far::kFar5;
++        const float top = five ? 15.f : six ? 31.f : 127.f;
++        uint32_t q = 0;
++        UN for (uint32_t r = 0; r < kPool; r++) {
++            const float x = float(half_of((r < 2u ? raw.x : raw.y) >> (16u * (r & 1u))));
++            const uint32_t s = bits_of(wave_max(__builtin_fabsf(x)) / top);
++            const float scale = float(half_of(s));
++            float y = s ? __builtin_rintf(x / scale) : 0.f;
++            y = fminf(top, fmaxf(-top, y));
++            q |= (uint32_t(int32_t(y) + (five ? 16 : six ? 32 : 0)) & 255u) << (8u * r);
++            if (lane == 0u && !(keep >> (8u * r) & 1u)) gp<uint16_t>(rec + far::body(a.format))[c * kPool + r] = uint16_t(s);
++        }
++        if (five) {                                          // the even lanes write the high bits of two values, so that no two lanes share a byte
++            const G<uint16_t> low = gp<uint16_t>(rec) + v;
++            uint32_t l = 0, h = 0, kl = 0, kh = 0;
++            UN for (uint32_t r = 0; r < kPool; r++) {
++                const uint32_t b = q >> (8u * r) & 31u;
++                if (keep >> (8u * r) & 1u) kl |= 15u << (4u * r), kh |= 17u << r; else l |= (b & 15u) << (4u * r), h |= (b >> 4) << r;
++            }
++            *low = uint16_t((*low & kl) | l);
++            h |= vjlane::xr<1>(h) << 4;
++            if (!(lane & 1u)) { const G<uint8_t> high = gp<uint8_t>(rec + kKvRank * 2ull) + (v >> 1); *high = uint8_t((*high & kh) | h); }
++        } else if (six) {
++            const G<uint16_t> low = gp<uint16_t>(rec) + v;
++            const G<uint8_t> high = gp<uint8_t>(rec + kKvRank * 2ull) + v;
++            uint32_t l = 0, h = 0, kl = 0, kh = 0;
++            UN for (uint32_t r = 0; r < kPool; r++) {
++                const uint32_t b = q >> (8u * r) & 63u;
++                if (keep >> (8u * r) & 1u) kl |= 15u << (4u * r), kh |= 3u << (2u * r); else l |= (b & 15u) << (4u * r), h |= (b >> 4) << (2u * r);
++            }
++            *low = uint16_t((*low & kl) | l), *high = uint8_t((*high & kh) | h);
++        } else {
++            const G<uint32_t> at = gp<uint32_t>(rec + (a.format == far::kFar8 ? v * 4ull : far::rotary_at(a.format) + (v - kKvRank) * 4ull));
++            *at = (*at & keep) | (q & ~keep);
++        }
++    }
++}
++
++// Each wave copies two of the 512 pools, 64 values a lane step.
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_gather_indep(far::GatherIndepKA) {
++    const Args<far::GatherIndepKA> batch;
++    const uint32_t m = __builtin_amdgcn_workgroup_id_y();
++    const far::GatherKA a{batch->home[m], batch->packed[m], batch->sel[m], batch->region[m], batch->format, batch->pools};
++    const uint32_t t = __builtin_amdgcn_workitem_id_x(), lane = t & 63u, w = __builtin_amdgcn_readfirstlane(t >> 6), g = __builtin_amdgcn_workgroup_id_x();
++    #pragma unroll 1
++    for (uint32_t i = g * 8u + w * 2u, e = 0; e < 2u; e++) {
++        const uint32_t pool = sc<uint32_t>(a.sel + (i + e) * 4ull);
++        const uint64_t to = a.region + (i + e) * far::kTileBytes;
++        if (pool < far::kFirstPool) {
++            const uint64_t from = a.home + pool * far::kTileBytes;
++            w2 x[far::kGroups];
++            UN for (uint32_t c = 0; c < far::kGroups; c++) x[c] = ld<w2>(from + (c * 64u + lane) * 8ull);
++            __builtin_amdgcn_sched_barrier(0);
++            UN for (uint32_t c = 0; c < far::kGroups; c++) gp<w2>(to)[c * 64u + lane] = x[c];
++            continue;
++        }
++        const uint64_t rec = a.packed + uint64_t(pool - far::kFirstPool) * far::record(a.format), scales = rec + far::body(a.format);
++        // Keep only a few groups' low/high planes live during conversion.
++        const auto unpack = [&](uint32_t c, uint32_t q) {
++            const w2 s = sc<w2>(scales + c * 8ull);
++            const auto val = [&](uint32_t r) { return bits_of(float(int32_t(int8_t(q >> (8u * r)))) * float(half_of((r < 2u ? s.x : s.y) >> (16u * (r & 1u))))); };
++            gp<w2>(to)[c * 64u + lane] = w2{val(0) | val(1) << 16, val(2) | val(3) << 16};
++        };
++        const bool five = a.format == far::kFar5;
++        #pragma unroll 2
++        for (uint32_t c = 0; c < 8; ++c) {
++            const uint32_t v = c * 64 + lane;
++            if (a.format == far::kFar8) { unpack(c, gp<const uint32_t>(rec)[v]); continue; }
++            const uint32_t l = gp<const uint16_t>(rec)[v];
++            const uint32_t h = gp<const uint8_t>(rec + kKvRank * 2ull)[five ? v / 2 : v];
++            uint32_t q = 0;
++            UN for (uint32_t r = 0; r < kPool; ++r) {
++                const uint32_t hi = five ? (h >> (r + 4 * (lane & 1))) & 1 : (h >> (2 * r)) & 3;
++                const uint32_t value = ((l >> (4 * r)) & 15) | (hi << 4);
++                q |= ((value - (five ? 16 : 32)) & 255) << (8 * r);
++            }
++            unpack(c, q);
++        }
++        unpack(8, gp<const uint32_t>(rec + far::rotary_at(a.format))[lane]);
++    }
++}
++
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_store_indep(far::StoreIndepKA) {
++    const Args<far::StoreIndepKA> a;
++    const uint32_t m = __builtin_amdgcn_workgroup_id_x(), t = __builtin_amdgcn_workitem_id_x();
++    const uint32_t w = t >> 6, c = t & 127, pos = a->pos[m];
++    const bool low = t < 128;
++    __shared__ float ik[128], pk[128], part[4][4];
++    __shared__ _Float16 own[256];
++    // Epoch zero for each new query, including rows which do not close a pool.
++    if (t < kISync) gp<uint32_t>(far::indep_at(a->sync, a->sync_step, m))[t] = 0;
++    const float x = low ? gp<const float>(a->ik[m])[t] : 0.f;
++    const float ss = wave_sum(x * x);
++    if (!(t & 63)) part[0][w] = ss;
++    __syncthreads();
++    if (low) ik[t] = x * (1.f / __builtin_sqrtf((part[0][0] + part[0][1]) * (1.f / kIdxDim) + kRmsEps)) * gp<const float>(a->k_norm)[t];
++    __syncthreads();
++    const uint64_t mat = (low ? a->value : a->gate) + c * (kIdxDim * 4ull);
++    float y = 0.f;
++    #pragma unroll 2
++    for (uint32_t i = 0; i < kIdxDim / 4; ++i) {
++        const f4 v = ld<f4>(mat + 16 * i);
++        UN for (int j = 0; j < 4; ++j) y = __builtin_fmaf(v[j], ik[4 * i + j], y);
++    }
++    const G<_Float16> ring = gp<_Float16>(a->raw[m]);
++    own[t] = ring[pos % kRawRing * 256 + t] = _Float16(y);
++    if (pos % kPool != kPool - 1 || !far::holds_key(pos, a->card)) return;
++    __syncthreads();
++    float p = 0.f;
++    if (low) {
++        float g[4], v[4];
++        UN for (uint32_t i = 0; i < kPool; ++i) {
++            const uint32_t at = (pos - 3 + i) % kRawRing * 256 + c;
++            v[i] = i == 3 ? float(own[c]) : float(ring[at]);
++            g[i] = (i == 3 ? float(own[128 + c]) : float(ring[at + 128])) + gp<const float>(a->ape)[i * 128 + c];
++        }
++        const float top = fmaxf(fmaxf(g[0], g[1]), fmaxf(g[2], g[3]));
++        float z = 0.f;
++        UN for (int i = 0; i < 4; ++i) { const float f = __builtin_expf(g[i] - top); z += f; p += f * v[i]; }
++        p /= z;
++    }
++    const float sum = wave_sum(p * p);
++    if (!(t & 63)) part[0][w] = sum;
++    __syncthreads();
++    if (low) pk[t] = p * (1.f / __builtin_sqrtf((part[0][0] + part[0][1]) * (1.f / kIdxDim) + kRmsEps)) * gp<const float>(a->c_norm)[t];
++    __syncthreads();
++    const uint64_t tile = key_row(pos / kPool);
++    float k = 0.f;
++    if (low) {
++        k = t < 64 ? pk[t] : rotated(pk[t], pk[t ^ 1], a->rope[m], t - 64);
++        gp<float>(a->keys[m])[tile * kIdxDim + t] = k;
++    }
++    far_screen(a->screen[m] + tile * kScreenBytes, k, t, w, part, pk);
++}
++
++namespace {
++// Inclusive DPP scan in each 16-lane row. Only the row totals cross LDS.
++DI uint32_t prefix(uint32_t x, uint32_t t, uint32_t& total) {
++    __shared__ uint32_t count[16];
++    uint32_t u = x;
++    u += __builtin_amdgcn_mov_dpp(u, 0x111, 15, 15, true);
++    u += __builtin_amdgcn_mov_dpp(u, 0x112, 15, 15, true);
++    u += __builtin_amdgcn_mov_dpp(u, 0x114, 15, 15, true);
++    u += __builtin_amdgcn_mov_dpp(u, 0x118, 15, 15, true);
++    if ((t & 15) == 15) count[t >> 4] = u;
++    __syncthreads();
++    uint32_t before = u - x, all = 0;
++    #pragma unroll 4
++    for (unsigned j = 0; j < 16; ++j) { if (j == (t >> 4)) before += all; all += count[j]; }
++    __syncthreads();
++    total = __builtin_amdgcn_readfirstlane(all);
++    return before;
++}
++DI uint32_t order_bits(float x) {
++    const uint32_t u = __builtin_bit_cast(uint32_t, x);
++    return u ^ (int32_t(u) < 0 ? 0xffffffffu : 0x80000000u);
++}
++// Same unsigned ordering as kth_best, in four byte digits rather than 11/11/10.
++// One lane per bin; the selected bin publishes the remaining rank and tie count.
++template<class Get> DI uint32_t rank511(Get get, uint32_t n, uint32_t t, uint32_t* hist, uint32_t& need, uint32_t& equal) {
++    uint32_t bits = 0, mask = 0;
++    need = kPick;
++    #pragma unroll 1
++    for (int shift = 24; shift >= 0; shift -= 8) {
++        hist[t] = 0;
++        __syncthreads();
++        #pragma unroll 1
++        for (uint32_t i = t; i < n; i += 256) {
++            const uint32_t v = get(i);
++            if ((v & mask) == bits) __atomic_fetch_add(hist + (255 - ((v >> shift) & 255)), 1u, __ATOMIC_RELAXED);
++        }
++        __syncthreads();
++        const uint32_t count = hist[t];
++        uint32_t all;
++        const uint32_t before = prefix(count, t, all);
++        if (before < need && before + count >= need) {
++            hist[0] = 255 - t; hist[1] = need - before; hist[2] = count;
++        }
++        __syncthreads();
++        bits |= __builtin_amdgcn_readfirstlane(hist[0]) << shift;
++        need = __builtin_amdgcn_readfirstlane(hist[1]); equal = __builtin_amdgcn_readfirstlane(hist[2]);
++        mask |= 255u << shift;
++        __syncthreads();
++    }
++    return bits;
++}
++} // namespace
++
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_merge_indep(far::MergeIndepKA) {
++    const Args<far::MergeIndepKA> a;
++    const uint32_t m = __builtin_amdgcn_workgroup_id_x(), t = __builtin_amdgcn_workitem_id_x();
++    constexpr uint32_t all = 512 * kCards;
++    __shared__ uint32_t scores[all], hist[256], late;
++    if (!t) late = 0;
++    __syncthreads();
++    const uint64_t start = __builtin_readcyclecounter();
++    uint32_t pool[6], ok;
++    uint64_t from[6]; u4 v[6];
++    UN for (uint32_t b = 0; b < 6; ++b) {
++        const uint32_t c = b / 2, j = (b & 1) * 256 + t;
++        const uint64_t base = c == a->card ? far::indep_at(a->list, a->list_step, m) : far::indep_at(a->rx[c - (c > a->card)], a->rx_step, m);
++        from[b] = base + (j < kPick ? j : 0) * 16ull;
++    }
++    for (;;) {
++        fetch_cells(v, from);
++        ok = 1;
++        UN for (uint32_t b = 0; b < 6; ++b) ok &= v[b].w == cell_check(v[b].x, v[b].y, v[b].z, a->tag);
++        if (ok) break;
++        if (__builtin_readcyclecounter() - start > 400000000ull) { __atomic_store_n(&late, 1u, __ATOMIC_RELAXED); break; }
++    }
++    UN for (uint32_t b = 0; b < 6; ++b) {
++        pool[b] = ok && (b & 1) * 256 + t < kPick ? v[b].y : kNoPool;
++        scores[256 * b + t] = pool[b] == kNoPool ? 0 : v[b].x;
++    }
++    __syncthreads();
++    uint32_t need, equal;
++    const uint32_t cut = rank511([&](uint32_t i) { return scores[i]; }, all, t, hist, need, equal);
++    // Recycle scores as tie keys. Global pool id breaks ties, but emission
++    // remains in sender order, just like merge_lists<true>.
++    uint32_t on = 0, tied = 0;
++    UN for (uint32_t b = 0; b < 6; ++b) {
++        const uint32_t i = 256 * b + t, score = scores[i];
++        if (pool[b] != kNoPool && score > cut) on |= 1u << b;
++        if (pool[b] != kNoPool && score == cut) tied |= 1u << b;
++        scores[i] = score == cut ? pool[b] : kNoPool;
++    }
++    __syncthreads();
++    if (equal == need) on |= tied;
++    else UN for (uint32_t b = 0; b < 6; ++b) if ((tied >> b) & 1) {
++        uint32_t lower = 0;
++        #pragma unroll 4
++        for (uint32_t j = 0; j < all; ++j) lower += scores[j] < pool[b];
++        if (lower < need) on |= 1u << b;
++    }
++    const G<uint32_t> sel = gp<uint32_t>(far::indep_at(a->sel, a->sel_step, m));
++    uint32_t put = 0;
++    // A slice has at most 256 picks. Three 9-bit fields can therefore
++    // share one prefix sum without carries across slice boundaries.
++    UN for (uint32_t b = 0; b < 6; b += 3) {
++        uint32_t mask = 0, total;
++        UN for (uint32_t j = 0; j < 3; ++j) mask |= ((on >> (b + j)) & 1) << (9 * j);
++        const uint32_t before = prefix(mask, t, total);
++        UN for (uint32_t j = 0; j < 3; ++j) {
++            if ((on >> (b + j)) & 1) sel[put + ((before >> (9 * j)) & 511)] = pool[b + j];
++            put += (total >> (9 * j)) & 511;
++        }
++    }
++    if (!t) {
++        sel[put++] = a->own[m]; sel[kTopPools] = put; sel[kTopPools + 1] = 1;
++        if (late || put != kTopPools) __atomic_store_n(gp<uint32_t>(a->status), late ? 101u : 102u, __ATOMIC_RELAXED);
++    }
++}
++
++namespace {
++// scan_part gives a card at most ceil(262144/3) candidates. scan_share
++// distributes their 256-tile batches across 60 groups (six batches max).
++constexpr uint32_t share = 1536, cap = 1024;
++static_assert((kMaxContext / kPool + kCards - 1) / kCards <= share * kIGroups && kMirroredPools % kCards == 0);
++union ScanSpace {
++    struct { float score[share]; uint16_t offset[share]; uint32_t hist[kBins / 2]; } local;
++    struct { uint32_t score[cap], tile[cap], hist[256], start[64], from[64]; } final;
++};
++// Counters never exceed 1536 within a group: packed additions cannot carry.
++DI void bin_add(uint32_t* hist, uint32_t i) {
++    __atomic_fetch_add(hist + i / 2, 1u << (16 * (i & 1)), __ATOMIC_RELAXED);
++}
++DI uint32_t bin(float s, float per) {
++    const float x = __builtin_floorf(s * per);
++    return x <= 0.f ? 0 : x >= float(kBins - 1) ? kBins - 1 : uint32_t(x);
++}
++DI bool flush_bins(uint32_t* hist, uint64_t addr, uint64_t sync, uint32_t phase, uint32_t t, uint32_t* flag) {
++    __syncthreads();
++    if (hist) UN for (int j = 0; j < 2; ++j) {
++        const uint32_t i = t + j * 256, pair = hist[i];
++        if (pair & 65535) __atomic_fetch_add(gp<uint32_t>(addr) + 2 * i, pair & 65535, __ATOMIC_RELAXED);
++        if (pair >> 16) __atomic_fetch_add(gp<uint32_t>(addr) + 2 * i + 1, pair >> 16, __ATOMIC_RELAXED);
++    }
++    __syncthreads();
++    if (!t) {
++        const G<uint32_t> count = gp<uint32_t>(sync) + phase * kSyncStep, status = gp<uint32_t>(sync) + kIStatus;
++        __atomic_thread_fence(__ATOMIC_RELEASE);
++        __atomic_fetch_add(count, 1u, __ATOMIC_RELAXED);
++        const uint64_t start = __builtin_readcyclecounter();
++        uint32_t bad;
++        for (;;) {
++            const uint32_t n = __atomic_load_n(count, __ATOMIC_RELAXED);
++            bad = __atomic_load_n(status, __ATOMIC_RELAXED);
++            if (bad || n >= kIGroups) break;
++            if (__builtin_readcyclecounter() - start > 400000000ull) { *status = bad = phase + 1; break; }
++        }
++        *flag = bad;
++    }
++    __syncthreads();
++    __atomic_thread_fence(__ATOMIC_ACQUIRE);
++    const bool ok = !__builtin_amdgcn_readfirstlane(*flag);
++    __syncthreads();
++    return ok;
++}
++DI uint32_t threshold(uint64_t addr, uint32_t t, uint32_t* flag) {
++    const u4 h = ld<u4>(addr + 16ull * (255 - t));
++    const uint32_t n = h.x + h.y + h.z + h.w;
++    uint32_t total;
++    const uint32_t p = prefix(n, t, total);
++    if (p < kPick && p + n >= kPick) {
++        const uint32_t need = kPick - p;
++        *flag = (255 - t) * 4 + (h.w >= need ? 3 : h.w + h.z >= need ? 2 : h.w + h.z + h.y >= need ? 1 : 0);
++    }
++    __syncthreads();
++    const uint32_t result = total < kPick ? 0 : __builtin_amdgcn_readfirstlane(*flag);
++    __syncthreads();
++    return result;
++}
++DI float exact_score(uint64_t key, uint64_t tmp) {
++    float dot[kIdxHeads] = {};
++    // Eight key values in flight beside the sixteen accumulators. Each head
++    // sees the same sequence of 128 FMAs as the serial stripe scan.
++    #pragma unroll 1
++    for (uint32_t d = 0; d < kIdxDim; d += 8) {
++        const f8 k = ld<f8>(key + 4 * d);
++        UN for (uint32_t h = 0; h < kIdxHeads; ++h) {
++            uint64_t qaddr = tmp + (kXQ + h * kIdxDim + d) * 4ull;
++            HIDE_S(qaddr);
++            const f8 q = sc<f8>(qaddr);
++            UN for (int j = 0; j < 8; ++j) dot[h] = __builtin_fmaf(k[j], q[j], dot[h]);
++            HIDE_V(dot[h]);
++            __builtin_amdgcn_sched_barrier(0);
++        }
++    }
++    const f16v wt = sc<f16v>(tmp + (kXP + kPW) * 4ull);
++    float p[4] = {};
++    UN for (int g = 0; g < 4; ++g) UN for (int h = 0; h < 4; ++h)
++        p[g] = __builtin_fmaf(fmaxf(dot[4 * g + h], 0.f), wt[4 * g + h], p[g]);
++    return (p[0] + p[1]) + (p[2] + p[3]);
++}
++DI void emit_cell(uint32_t m, uint32_t j, uint32_t score, uint32_t pool) {
++    const Args<far::ScanIndepKA> a;
++    const u4 cell = {score, pool, 0, cell_check(score, pool, 0, a->tag)};
++    gp<u4>(far::indep_at(a->list, a->list_step, m))[j] = cell;
++    const uint64_t off = uint64_t(m) * a->tx_step + j * 16ull;
++    send_cell(cell, a->tx[0] + off, a->tx[1] + off);
++}
++} // namespace
++
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_stripe_scan_indep(far::ScanIndepKA) {
++    const Args<far::ScanIndepKA> a;
++    const uint32_t m = __builtin_amdgcn_workgroup_id_y(), id = __builtin_amdgcn_workgroup_id_x();
++    const uint32_t t = __builtin_amdgcn_workitem_id_x(), w = __builtin_amdgcn_readfirstlane(t >> 6), lane = t & 63;
++    const ScanPart part = scan_part(a->own[m], a->card);
++    const Span mine = scan_share(part.n, id);
++    const auto tile = [&](uint32_t i) { return i < part.n0 ? part.t0 + i : part.t1 + i - part.n0; };
++    const uint64_t sync = far::indep_at(a->sync, a->sync_step, m), tmp = far::indep_at(a->tmp, a->tmp_step, m);
++    __shared__ ScanSpace lds;
++    __shared__ uint32_t flag;
++    auto& local = lds.local;
++    float A = 0, B = 0, S = 0;
++    UN for (int i = 0; i < 16; ++i) {
++        A += sc<float>(tmp + (kXCnt + i) * 4ull);
++        B += sc<float>(tmp + (kXCnt + 64 + i) * 4ull);
++        S += sc<float>(tmp + (kXCnt + 32 + i) * 4ull);
++    }
++    const auto uniform = [](float x) { return __builtin_bit_cast(float, __builtin_amdgcn_readfirstlane(__builtin_bit_cast(int, x))); };
++    float low = uniform((S - A) * .5f * a->norm_max);
++    A = uniform(A * 1.00001f); B = uniform(B * 1.00001f);
++    const float slack = uniform(1e-5f * A);
++    float per = uniform(float(kBins) / (A * a->norm_max + 1e-30f));
++    local.hist[t] = local.hist[t + 256] = 0;
++    __syncthreads();
++    #pragma unroll 1
++    for (uint32_t b = 0; b < mine.n; b += 256) {
++        uint32_t offset = b + t; HIDE_V(offset);
++        const uint32_t i = mine.first + offset;
++        const uint64_t rec = a->screen[m] + uint64_t(tile(i < part.n ? i : 0)) * kScreen;
++        u4 key[8];
++        UN for (int j = 0; j < 8; ++j) key[j] = ld<u4>(rec + 16 * j);
++        float s = 0;
++        #pragma unroll 1
++        for (uint32_t h = 0; h < kIdxHeads; ++h) {
++            int dot = 0;
++            uint64_t base = tmp + (kXQ8 + h * 32) * 4ull;
++            HIDE_S(base);
++            UN for (int j = 0; j < 8; ++j) {
++                const u4 q = sc<u4>(base + 16 * j);
++                UN for (int k = 0; k < 4; ++k) dot = __builtin_amdgcn_sdot4(key[j][k], q[k], dot, false);
++            }
++            s = __builtin_fmaf(float(dot > 0 ? dot : 0), sc<float>(tmp + (kXP + kPS + h) * 4ull), s);
++        }
++        const f4 info = ld<f4>(rec + 128);
++        s *= info[0];
++        const float err = info[1] * A + info[2] * B + slack * info[2];
++        if (b + t < mine.n) { local.score[b + t] = s + err; bin_add(local.hist, bin(s - err - low, per)); }
++    }
++    if (!flush_bins(local.hist, tmp + 4 * kXHist, sync, 2, t, &flag)) return;
++    uint32_t cut = threshold(tmp + 4 * kXHist, t, &flag), found = 0;
++    #pragma unroll 1
++    for (uint32_t b = 0; b < mine.n; b += 256) {
++        const bool on = b + t < mine.n && bin(local.score[b + t] - low, per) >= cut;
++        uint32_t n;
++        const uint32_t j = prefix(on, t, n);
++        if (on) local.offset[found + j] = uint16_t(b + t);
++        found += n;
++    }
++    if (!t) __atomic_fetch_add(gp<uint32_t>(tmp) + kXP + kPT, found, __ATOMIC_RELAXED);
++    low += float(cut) / per; per *= 8.f;
++    local.hist[t] = local.hist[t + 256] = 0;
++    __syncthreads();
++    #pragma unroll 1
++    for (uint32_t b = w * 64; b < found; b += 256) {
++        const uint32_t i = b + lane;
++        const uint32_t at = tile(mine.first + local.offset[i < found ? i : b]);
++        const float s = exact_score(a->keys[m] + uint64_t(at) * kIdxDim * 4, tmp);
++        if (i < found) { local.score[i] = s; bin_add(local.hist, bin(s - low, per)); }
++    }
++    if (!flush_bins(local.hist, tmp + 4 * kXQr, sync, 3, t, &flag)) return;
++    cut = threshold(tmp + 4 * kXQr, t, &flag);
++    const G<uint32_t> cand = gp<uint32_t>(tmp) + kXHead;
++    const G<float> exact = gp<float>(tmp) + kXHead + x_room(part.n);
++    uint32_t kept = 0;
++    #pragma unroll 1
++    for (uint32_t b = 0; b < found; b += 256) {
++        const bool on = b + t < found && bin(local.score[b + t] - low, per) >= cut;
++        uint32_t n;
++        const uint32_t j = mine.first + kept + prefix(on, t, n);
++        if (on) { cand[j] = tile(mine.first + local.offset[b + t]); exact[j] = local.score[b + t]; }
++        kept += n;
++    }
++    if (!t) gp<uint32_t>(tmp)[kXCnt + id] = kept;
++    // No histogram to flush at the last rendezvous.
++    if (!flush_bins(nullptr, 0, sync, 4, t, &flag) || id) return;
++    auto& f = lds.final;
++    uint32_t total;
++    const uint32_t start = prefix(t < kIGroups ? gp<uint32_t>(tmp)[kXCnt + t] : 0, t, total);
++    if (t < kIGroups) { f.start[t] = start; f.from[t] = scan_share(part.n, t).first; }
++    __syncthreads();
++    const auto where = [&](uint32_t i) {
++        uint32_t g = 0;
++        UN for (uint32_t s = 32; s; s >>= 1) if (g + s < kIGroups && f.start[g + s] <= i) g += s;
++        return f.from[g] + i - f.start[g];
++    };
++    // In the usual case the exact survivors fit in LDS. An arbitrarily large
++    // tie runs the identical radix selection directly over the global slices.
++    if (total <= cap) {
++        #pragma unroll 1
++        for (uint32_t i = t; i < total; i += 256) {
++            const uint32_t j = where(i); f.score[i] = order_bits(exact[j]); f.tile[i] = cand[j];
++        }
++        __syncthreads();
++    }
++    const auto score = [&](uint32_t i) { return total <= cap ? f.score[i] : order_bits(exact[where(i)]); };
++    uint32_t need = kPick, equal = kPick;
++    const uint32_t limit = total > kPick ? rank511(score, total, t, f.hist, need, equal) : 0;
++    uint32_t put = 0, ties = 0;
++    #pragma unroll 1
++    for (uint32_t b = 0; b < total; b += 256) {
++        const uint32_t i = b + t, u = i < total ? score(i) : 0;
++        uint32_t nt = 0, np;
++        const uint32_t before = equal == need ? 0 : prefix(i < total && u == limit, t, nt);
++        const bool on = i < total && (u > limit || (u == limit && ties + before < need));
++        const uint32_t j = put + prefix(on, t, np);
++        if (on) emit_cell(m, j, u, pool_at(total <= cap ? f.tile[i] : cand[where(i)], a->card));
++        put += np; ties += nt;
++    }
++    #pragma unroll 1
++    for (uint32_t i = t; i < kPick; i += 256) if (i >= put) emit_cell(m, i, 0, kNoPool);
++    if (!t) {
++        gp<uint32_t>(tmp)[kXP + kPN] = total;
++        if (put != (total < kPick ? total : kPick)) gp<uint32_t>(sync)[kIStatus] = 100;
++    }
++}

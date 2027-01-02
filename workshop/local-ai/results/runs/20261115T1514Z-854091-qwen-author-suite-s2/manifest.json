@@ -1,0 +1,362 @@
+{
+  "id": "20261115T1514Z-854091-qwen-author-suite-s2",
+  "session": "854091",
+  "purpose": "Frozen validation S2: author 20-prompt serving suite, layer+MTP2, baseline engine, 100W sustained, single pass",
+  "kind": "benchmark",
+  "uses_gpu": true,
+  "hypothesis": null,
+  "baseline_run": null,
+  "model": [
+    "$MNT/ai-active/LocalAI/models/castagna-qwen38-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+    "$MNT/ai-active/LocalAI/models/castagna-qwen38-27b/MTP/mtp-Qwen3.8-27B-Q4_0.gguf"
+  ],
+  "engine": [
+    "$HOME/src/castagna-veloce/build-gfx906/bin/llama-server"
+  ],
+  "image": [],
+  "configs": [
+    "VALIDATION-PROTOCOL.md",
+    "start-native.sh"
+  ],
+  "context_tokens": null,
+  "flags_note": "layer+MTP2;65536reserved;FP16KV;100W;author20 hash-verified payloads;greedy;cacheoff;thinkingoff;200max",
+  "mode": "wrapped",
+  "status": "failed",
+  "started_utc": "2026-11-15T15:14:05Z",
+  "finished_utc": "2026-11-15T15:15:53Z",
+  "duration_s": 108.5,
+  "exit_code": 1,
+  "host": "workstation",
+  "command": [
+    "env",
+    "QWEN_GPU_RELEASED=d40a54-012ff99b-cards-free",
+    "python3",
+    "$MNT/coding/projects/qwen-mi50/bench-controller/author_suite_native.py",
+    "$MNT/coding/projects/qwen-mi50/validation-runs/author-suite",
+    "--split",
+    "layer",
+    "--mtp",
+    "2",
+    "--release-token",
+    "d40a54-012ff99b-cards-free"
+  ],
+  "results": {},
+  "correctness": "not established",
+  "verdict": "FAILED at S2 first request: client 65s timeout exceeded; single pass ended, GPUs returned",
+  "notes": [
+    "Server healthy (12.1/12.1GB VRAM, layer split+MTP2, baseline engine). Request 0 accepted by slot at t=0.35s and still running at t=1.41 (66s) when the controller's 65s client timeout fired; server cancelled task and cleaned up. 0/20 responses saved, suite INCOMPLETE. Not retried per superseding instruction (failure ends the run). Unresolved cause candidates: 100W sustained cap (all prior validated numbers were at 150W), first-request graph capture, draft-load stall. Stage S1 was already deferred (patched build not compiled in time)."
+  ],
+  "power_cap_w_at_start": [
+    100.0,
+    100.0
+  ],
+  "pid": 1341771,
+  "telemetry_summary": {
+    "samples": 103,
+    "t_s": {
+      "min": 1.0,
+      "median": 54.9,
+      "max": 108.1
+    },
+    "amd0_sclk_mhz": {
+      "min": 922.0,
+      "median": 943.0,
+      "max": 1790.0
+    },
+    "amd0_mclk_mhz": {
+      "min": 1000.0,
+      "median": 1000.0,
+      "max": 1000.0
+    },
+    "amd0_power_w": {
+      "min": 23.0,
+      "median": 24.0,
+      "max": 155.0
+    },
+    "amd0_cap_w": {
+      "min": 100.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_edge_c": {
+      "min": 31.0,
+      "median": 32.0,
+      "max": 36.0
+    },
+    "amd0_junction_c": {
+      "min": 33.0,
+      "median": 34.0,
+      "max": 47.0
+    },
+    "amd0_mem_c": {
+      "min": 35.0,
+      "median": 36.0,
+      "max": 40.0
+    },
+    "amd0_busy_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd0_vram_used_mib": {
+      "min": 43.98,
+      "median": 12124.95,
+      "max": 12130.96
+    },
+    "amd0_gfx_act_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd0_umc_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 7.0
+    },
+    "amd1_sclk_mhz": {
+      "min": 923.0,
+      "median": 928.0,
+      "max": 1723.0
+    },
+    "amd1_mclk_mhz": {
+      "min": 1000.0,
+      "median": 1000.0,
+      "max": 1000.0
+    },
+    "amd1_power_w": {
+      "min": 19.0,
+      "median": 20.0,
+      "max": 129.0
+    },
+    "amd1_cap_w": {
+      "min": 100.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd1_edge_c": {
+      "min": 33.0,
+      "median": 34.0,
+      "max": 38.0
+    },
+    "amd1_junction_c": {
+      "min": 35.0,
+      "median": 36.0,
+      "max": 49.0
+    },
+    "amd1_mem_c": {
+      "min": 35.0,
+      "median": 37.0,
+      "max": 41.0
+    },
+    "amd1_busy_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd1_vram_used_mib": {
+      "min": 20.24,
+      "median": 12101.8,
+      "max": 12107.82
+    },
+    "amd1_gfx_act_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd1_umc_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 9.0
+    },
+    "fan_it8686.fan1_rpm": {
+      "min": 411.0,
+      "median": 453.0,
+      "max": 540.0
+    },
+    "fan_it8686.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan4_rpm": {
+      "min": 1470.0,
+      "median": 1477.0,
+      "max": 1480.0
+    },
+    "fan_it8686.fan5_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan1_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "cpu_mhz_avg": {
+      "min": 3412.0,
+      "median": 3570.0,
+      "max": 3678.0
+    },
+    "cpu_mhz_max": {
+      "min": 3692.51,
+      "median": 3709.8,
+      "max": 4041.79
+    },
+    "cpu_busy_pct": {
+      "min": 6.9,
+      "median": 11.0,
+      "max": 19.8
+    },
+    "cpu_tdie_c": {
+      "min": 38.12,
+      "median": 41.5,
+      "max": 43.88
+    },
+    "ram_used_gib": {
+      "min": 11.76,
+      "median": 22.48,
+      "max": 27.68
+    },
+    "swap_used_gib": {
+      "min": 6.86,
+      "median": 7.77,
+      "max": 7.8
+    },
+    "nvme0n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.1,
+      "max": 29.0
+    },
+    "nvme0n1_write_mbs": {
+      "min": 0.1,
+      "median": 1.8,
+      "max": 459.6
+    },
+    "nvme1n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.1
+    },
+    "nvme1n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.1
+    },
+    "nvme2n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 1511.3
+    },
+    "nvme2n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_read_mbs": {
+      "min": 86.9,
+      "median": 99.9,
+      "max": 102.7
+    },
+    "sdc_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdf_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 174.5
+    },
+    "sdf_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nv_sm_mhz": {
+      "min": 450.0,
+      "median": 885.0,
+      "max": 1260.0
+    },
+    "nv_mem_mhz": {
+      "min": 810.0,
+      "median": 810.0,
+      "max": 5001.0
+    },
+    "nv_power_w": {
+      "min": 31.65,
+      "median": 34.62,
+      "max": 43.67
+    },
+    "nv_temp_c": {
+      "min": 32.0,
+      "median": 33.0,
+      "max": 34.0
+    },
+    "nv_util_pct": {
+      "min": 10.0,
+      "median": 35.0,
+      "max": 49.0
+    },
+    "nv_mem_used_mib": {
+      "min": 2795.0,
+      "median": 2801.0,
+      "max": 2959.0
+    }
+  }
+}

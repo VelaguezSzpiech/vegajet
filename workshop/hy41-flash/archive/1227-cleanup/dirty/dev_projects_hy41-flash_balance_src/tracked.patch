@@ -1,0 +1,318 @@
+diff --git a/core/kfd_runtime.cpp b/core/kfd_runtime.cpp
+index dc2f2f59..7d394c20 100644
+--- a/core/kfd_runtime.cpp
++++ b/core/kfd_runtime.cpp
+@@ -780,6 +780,14 @@ bool Device::prepare_compute(double vram_arena_gib, size_t host_pinned_mb, std::
+     }
+     va_cursor_ = align_up(std::max<uint64_t>(common_base, 0x0000001000000000ULL), 0x200000ULL);
+     va_limit_  = common_limit;
++    // VJ_VA_SLIDE=1 (from hy41/synth dcc499d8 / ds41 b9811fad): another start address in every process, in steps of 512 GB (one page-directory entry). All programs
++    // start at the same address otherwise; fresh processes faulted on a queue page that was mapped (25 Dec 2026), and a translation left over
++    // from the process before is the suspected, unproven cause. The low 39 bits, and with them all cache sets, stay the same.
++    if (const char* v = std::getenv("VJ_VA_SLIDE"); v && !std::strcmp(v, "1")) {
++        const uint64_t step = 1ull << 39, k = uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) / 1000 % 127 + 1;
++        if (va_cursor_ + k * step + (1ull << 38) < va_limit_) va_cursor_ += k * step;
++        std::fprintf(stderr, "[vegajet::kfd] address slide: start 0x%llx\n", (unsigned long long)va_cursor_);
++    }
+ 
+     if (vram_arena_gib > 31.0) vram_arena_gib = 31.0;
+     const uint64_t arena_bytes = align_up(static_cast<uint64_t>(vram_arena_gib * 1024.0 * 1024.0 * 1024.0), 0x200000ULL);
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index 0f8aa7dc..b20c2fc9 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1446,3 +1446,29 @@ vj_hy41_gu_s64_18 stream
+ vj_hy41_gu_s64_21 stream
+ vj_hy41_gu_s64_23 stream
+ vj_hy41_gu_s64_22_18 stream
++vj_hy41_gu_s64_rows_22 stream
++vj_hy41_gu_s64_rows_16 stream
++vj_hy41_gu_s64_rows_18 stream
++vj_hy41_gu_s64_rows_21 stream
++vj_hy41_gu_s64_rows_23 stream
++vj_hy41_gu_s64_rows_22_18 stream
++vj_hy41_down_s64_23 stream
++vj_hy41_down_s64_21 stream
++vj_hy41_down_s64_18 stream
++vj_hy41_down_s64_m1_23 stream
++vj_hy41_down_s64_m1_21 stream
++vj_hy41_down_s64_m1_18 stream
++vj_hy41_down_s64_m2_23 stream
++vj_hy41_down_s64_m2_21 stream
++vj_hy41_down_s64_m2_18 stream
++vj_hy41_down_s64_m3_23 stream
++vj_hy41_down_s64_m3_21 stream
++vj_hy41_down_s64_m3_18 stream
++vj_hy41_down_s64_m4_23 stream
++vj_hy41_down_s64_m4_21 stream
++vj_hy41_down_s64_m4_18 stream
++vj_hy41_down_s64_m5_23 stream
++vj_hy41_down_s64_m5_21 stream
++vj_hy41_down_s64_m5_18 stream
++vj_hy41_down_unit_iq3xxs stream
++vj_hy41_gu_s64_23_rot stream
+diff --git a/ops/kernels/vj_hy41_gu_s64.hip b/ops/kernels/vj_hy41_gu_s64.hip
+index 34a27b14..c779b2bf 100644
+--- a/ops/kernels/vj_hy41_gu_s64.hip
++++ b/ops/kernels/vj_hy41_gu_s64.hip
+@@ -41,6 +41,9 @@
+ #ifndef VJ_HY_OVERLAP_U
+ #define VJ_HY_OVERLAP_U 1
+ #endif
++#ifndef VJ_HY_ROT256
++#define VJ_HY_ROT256 0
++#endif
+ #ifndef VJ_HY_NAME
+ #define VJ_HY_NAME vj_hy41_gu_s64_23
+ #endif
+@@ -250,7 +253,7 @@ __device__ __forceinline__ F16 load_f16(CPtrF p) {
+ #endif
+ 
+ template <uint32_t F>
+-__device__ __forceinline__ float decode_sb(BufRsrc r, CPtrF u_sb, uint32_t voff4, uint32_t voff2, Lds tab) {
++__device__ __forceinline__ float decode_sb(BufRsrc r, CPtrF u_sb, uint32_t voff4, uint32_t voff2, Lds tab, uint32_t rot4 = 0u) {
+     constexpr float kFmtMult = (F == 18u) ? 0.5f : (F == 16u || F == 22u) ? 0.25f : 1.0f;
+     float sb_acc = 0.f;
+     uint16_t dh = 0u;
+@@ -259,10 +262,34 @@ __device__ __forceinline__ float decode_sb(BufRsrc r, CPtrF u_sb, uint32_t voff4
+         struct Q4 { uint32_t c0, c1, c2, c3; };
+         auto fetch = [&](uint32_t gg, Q4& q) {
+             const uint32_t s0 = soff(512u + gg * 1024u);
+-            q.c0 = rbuf_b32(r, voff4 + 0u,   s0);
+-            q.c1 = rbuf_b32(r, voff4 + 256u, s0);
+-            q.c2 = rbuf_b32(r, voff4 + 512u, s0);
+-            q.c3 = rbuf_b32(r, voff4 + 768u, s0);
++            if constexpr (VJ_HY_ROT256 != 0) {
++                if (rot4 == 0u) {
++                    q.c0 = rbuf_b32(r, voff4 + 0u,   s0);
++                    q.c1 = rbuf_b32(r, voff4 + 256u, s0);
++                    q.c2 = rbuf_b32(r, voff4 + 512u, s0);
++                    q.c3 = rbuf_b32(r, voff4 + 768u, s0);
++                } else if (rot4 == 1u) {
++                    q.c1 = rbuf_b32(r, voff4 + 256u, s0);
++                    q.c0 = rbuf_b32(r, voff4 + 0u,   s0);
++                    q.c3 = rbuf_b32(r, voff4 + 768u, s0);
++                    q.c2 = rbuf_b32(r, voff4 + 512u, s0);
++                } else if (rot4 == 2u) {
++                    q.c2 = rbuf_b32(r, voff4 + 512u, s0);
++                    q.c3 = rbuf_b32(r, voff4 + 768u, s0);
++                    q.c0 = rbuf_b32(r, voff4 + 0u,   s0);
++                    q.c1 = rbuf_b32(r, voff4 + 256u, s0);
++                } else {
++                    q.c3 = rbuf_b32(r, voff4 + 768u, s0);
++                    q.c2 = rbuf_b32(r, voff4 + 512u, s0);
++                    q.c1 = rbuf_b32(r, voff4 + 256u, s0);
++                    q.c0 = rbuf_b32(r, voff4 + 0u,   s0);
++                }
++            } else {
++                q.c0 = rbuf_b32(r, voff4 + 0u,   s0);
++                q.c1 = rbuf_b32(r, voff4 + 256u, s0);
++                q.c2 = rbuf_b32(r, voff4 + 512u, s0);
++                q.c3 = rbuf_b32(r, voff4 + 768u, s0);
++            }
+         };
+         Q4 cur;
+         fetch(0u, cur);
+@@ -687,9 +714,10 @@ __device__ __forceinline__ void run_gu_s64(const GuLutArgs& k, uint32_t group, u
+ #pragma unroll
+             for (uint32_t sbi = 0; sbi < kSbsPerChunk; ++sbi) {
+                 const uint32_t sb = sb_start + sbi;
++                const uint32_t rot4 = wave_uniform((slot ^ sb ^ wave) & 3u);
+                 chunk_sum += decode_sb<kGFmt>(make_rsrc(w_tile + uint64_t(sb) * kSbBytes, kGTb),
+                                               reinterpret_cast<CPtrF>(k.u + uint64_t(sb) * 256u * 4u),
+-                                              voff4, voff2, tab);
++                                              voff4, voff2, tab, rot4);
+             }
+         } else {
+             if (wave == 0u) {
+diff --git a/tools/hy41_gu_lut_probe.cpp b/tools/hy41_gu_lut_probe.cpp
+index 182656ff..4902b9b2 100644
+--- a/tools/hy41_gu_lut_probe.cpp
++++ b/tools/hy41_gu_lut_probe.cpp
+@@ -3,6 +3,7 @@
+ // Supports --dry, --batch N, --only FMT, and runs unchanged under irongate/sim/forecast AND card.sh!
+ #include "core/ggml_iq_tables.hpp"
+ #include "core/hsaco_gate.hpp"
++#include "core/hy41_upload_guard.hpp"
+ #include "core/kfd_device.hpp"
+ #include "ops/kernels/vj_hy41_exp_abi.hpp"
+ #include "ops/kernels/vj_hy41_gu_lut_abi.hpp"
+@@ -32,6 +33,7 @@ bool g_r64s = false;
+ bool g_s64 = false;
+ bool g_p64 = false;
+ bool g_ctl22 = false;
++bool g_rot256 = false;
+ uint32_t g_batch = 10u;
+ uint32_t g_only = 0u;
+ uint32_t g_v4_epwg = 2u;
+@@ -173,6 +175,7 @@ int main(int argc, char** argv) {
+         else if (!std::strcmp(argv[i], "--s64")) g_s64 = true;
+         else if (!std::strcmp(argv[i], "--p64")) g_p64 = true;
+         else if (!std::strcmp(argv[i], "--ctl22")) g_ctl22 = true;
++        else if (!std::strcmp(argv[i], "--rot256")) g_rot256 = true;
+         else if (!std::strcmp(argv[i], "--grid") && i + 1 < argc) g_p64_grid = uint32_t(std::atoi(argv[++i]));
+         else if (!std::strcmp(argv[i], "--epwg") && i + 1 < argc) g_v4_epwg = uint32_t(std::atoi(argv[++i]));
+         else if (!std::strcmp(argv[i], "--chunks") && i + 1 < argc) g_r64s_chunks = uint32_t(std::atoi(argv[++i]));
+@@ -188,6 +191,7 @@ int main(int argc, char** argv) {
+         if (!alt) continue;
+         if (!g_no_ctl && c.ctl) mods.push_back(c.ctl);
+         mods.push_back(alt);
++        if (g_rot256 && g_s64 && c.fmt == 23u) mods.push_back("vj_hy41_gu_s64_23_rot");
+     }
+     if (g_dry) {
+         for (const char* m : mods) {
+@@ -202,16 +206,31 @@ int main(int argc, char** argv) {
+     require(g_dev.prepare_compute(1.0, 16, &err), err.c_str());
+     for (const char* m : mods) require(g_dev.load_hsaco(0, moddir + "/" + m + ".hsaco", &err), err.c_str());
+     auto& arena = g_dev.vram_arena(0);
+-    const uint64_t w_ctl_va = arena.alloc(140ull << 20, 4096);
+-    const uint64_t w_lut_va = arena.alloc(140ull << 20, 4096);
+-    const uint64_t ids_va = arena.alloc(65536, 4096);
+-    const uint64_t u_va = arena.alloc(65536, 4096);
+-    const uint64_t usplit_va = arena.alloc(65536, 4096);
+-    const uint64_t part_va = arena.alloc(4ull << 20, 4096);
+-    const uint64_t a_va = arena.alloc(65536, 4096);
+-    const uint64_t sync_va = arena.alloc(4096, 4096);
+-    const uint64_t stamps_va = arena.alloc(65536, 4096);
+-    require(w_ctl_va && w_lut_va && ids_va && u_va && part_va && a_va && sync_va && stamps_va, "alloc");
++    UploadGuard ug(1);
++    auto valloc = [&](uint64_t n, const char* name, bool weight = false) {
++        const uint64_t sz = (n + 4095ull) & ~4095ull;
++        const uint64_t a = arena.alloc(sz, 4096);
++        require(a != 0, name);
++        ug.add(0, a, sz, name, weight);
++        return a;
++    };
++    auto up = [&](uint64_t base, uint64_t off, const void* src, uint64_t n, const char* tag) {
++        require(ug.into(0, base, off, n), ug.error.c_str());
++        require(g_dev.upload_to_vram(0, base + off, src, n), tag);
++    };
++    auto dl = [&](void* dst, uint64_t va, uint64_t n, const char* tag) {
++        require(ug.span(0, va, n), ug.error.c_str());
++        require(g_dev.download_from_vram(0, dst, va, n), tag);
++    };
++    const uint64_t w_ctl_va = valloc(140ull << 20, "w_ctl", true);
++    const uint64_t w_lut_va = valloc(140ull << 20, "w_lut", true);
++    const uint64_t ids_va = valloc(65536, "ids");
++    const uint64_t u_va = valloc(65536, "u");
++    const uint64_t usplit_va = valloc(65536, "usplit");
++    const uint64_t part_va = valloc(4ull << 20, "part");
++    const uint64_t a_va = valloc(65536, "a");
++    const uint64_t sync_va = valloc(4096, "sync");
++    const uint64_t stamps_va = valloc(65536, "stamps");
+     require(g_dev.activate_compute_ranks(1, &err), err.c_str());
+ 
+     const uint32_t reps = std::getenv("REPS") ? uint32_t(std::atoi(std::getenv("REPS"))) : 41u;
+@@ -220,13 +239,13 @@ int main(int argc, char** argv) {
+         std::vector<double> ov;
+         for (int r = 0; r < 21; ++r) {
+             stamp(stamps_va, 0); stamp(stamps_va, 1); submit_wait();
+-            uint64_t st[2]{}; require(g_dev.download_from_vram(0, st, stamps_va, 16), "dl");
++            uint64_t st[2]{}; dl(st, stamps_va, 16, "dl");
+             if (r > 0) ov.push_back(double(st[1] - st[0]) / 25.0);
+         }
+         stamp_us = median_of(ov);
+     }
+     std::vector<uint32_t> zsync(256, 0u);
+-    require(g_dev.upload_to_vram(0, sync_va, zsync.data(), 256u * 4u), "zsync");
++    up(sync_va, 0, zsync.data(), 256u * 4u, "zsync");
+     uint32_t epoch = 0u;
+ 
+     for (const auto& c : kCases) {
+@@ -263,8 +282,8 @@ int main(int argc, char** argv) {
+                                    &raw_u[size_t(e) * 512u * 6u * ubb], gf, uf);
+             }
+             for (uint32_t slot = e; slot < pool_upload; slot += kUnique) {
+-                if (use_ctl) require(g_dev.upload_to_vram(0, w_ctl_va + uint64_t(slot) * stride, one_ctl.data(), stride), "up ctl");
+-                require(g_dev.upload_to_vram(0, w_lut_va + uint64_t(slot) * stride, one_lut.data(), stride), "up lut");
++                if (use_ctl) up(w_ctl_va, uint64_t(slot) * stride, one_ctl.data(), stride, "up ctl");
++                up(w_lut_va, uint64_t(slot) * stride, one_lut.data(), stride, "up lut");
+             }
+         }
+         std::vector<uint32_t> ids(g_batch * 16u);
+@@ -272,12 +291,12 @@ int main(int argc, char** argv) {
+             for (uint32_t s = 0; s < 16u; ++s) ids[it * 16u + s] = (it * 16u + (s * 7u) % 16u) % pool_upload;
+         std::vector<float> u_vec(1536u);
+         for (auto& v : u_vec) v = nd(rng);
+-        require(g_dev.upload_to_vram(0, ids_va, ids.data(), ids.size() * 4u), "up ids");
+-        require(g_dev.upload_to_vram(0, u_va, u_vec.data(), u_vec.size() * 4u), "up u");
++        up(ids_va, 0, ids.data(), ids.size() * 4u, "up ids");
++        up(u_va, 0, u_vec.data(), u_vec.size() * 4u, "up u");
+         if (g_r64s) {
+             USplitSbHost us[6]{};
+             build_u_split(u_vec.data(), gf, us);
+-            require(g_dev.upload_to_vram(0, usplit_va, us, sizeof us), "up usplit");
++            up(usplit_va, 0, us, sizeof us, "up usplit");
+         }
+ 
+         std::vector<double> ref_a(16u * 512u, 0.0);
+@@ -300,10 +319,18 @@ int main(int argc, char** argv) {
+ 
+         auto run_arm = [&](int arm, uint32_t it) {
+             const uint64_t id_p = ids_va + uint64_t(it) * 64u;
+-            if (arm == 0 || arm == 2) {
++            if (arm == 0 || (arm == 2 && !g_rot256)) {
+                 const uint32_t gps = (arm == 2 && c.fmt != 16u) ? 22u : c.ctl_gps;
+                 const GuArgs ga{w_ctl_va, id_p, u_va, a_va, stride, kClamp, 512u / gps, 512u % gps, gps, kExpAbi};
+                 enq(c.ctl, 16u * gps, 192u, &ga, sizeof ga);
++            } else if (arm == 2 && g_rot256) {
++                ++epoch;
++                const uint32_t chunks = g_r64s_chunks;
++                const uint32_t thr = g_r64s_thr;
++                const uint32_t tg = 16u / (thr / 64u);
++                const uint32_t grid = chunks * 16u * tg;
++                const GuLutArgs la{w_lut_va, id_p, u_va, part_va, a_va, sync_va, stride, kClamp, chunks, epoch, kGuLutAbi};
++                enq("vj_hy41_gu_s64_23_rot", grid, thr, &la, sizeof la);
+             } else if (g_p64) {
+                 ++epoch;
+                 const GuLutArgs la{w_lut_va, id_p, u_va, part_va, a_va, sync_va, stride, kClamp, 0u, epoch, kGuLutAbi};
+@@ -350,21 +377,25 @@ int main(int argc, char** argv) {
+             }
+         };
+ 
+-        std::vector<float> poison(16u * 512u, -7.f), got1(16u * 512u), got2(16u * 512u);
+-        const char* names[3] = {"ctl", g_p64 ? "p64" : g_s64 ? "s64" : g_r64s ? "r64s" : g_row64 ? "row64" : g_v6 ? "lut_v6" : g_v4 ? "lut_v4" : "lut_e8", "ctl22"};
++        std::vector<float> poison(16u * 512u, -7.f), got1(16u * 512u), got2(16u * 512u), got_s64;
++        const bool has_rot = g_rot256 && g_s64 && c.fmt == 23u;
++        const char* names[3] = {"ctl", g_p64 ? "p64" : g_s64 ? "s64" : g_r64s ? "r64s" : g_row64 ? "row64" : g_v6 ? "lut_v6" : g_v4 ? "lut_v4" : "lut_e8", has_rot ? "s64_rot" : "ctl22"};
+         const int arm0 = use_ctl ? 0 : 1;
+-        const int arm_end = (use_ctl && g_ctl22) ? 3 : 2;
++        const int arm_end = ((use_ctl && g_ctl22) || has_rot) ? 3 : 2;
+         for (int arm = arm0; arm < arm_end; ++arm) {
+-            require(g_dev.upload_to_vram(0, a_va, poison.data(), poison.size() * 4u), "p1");
++            up(a_va, 0, poison.data(), poison.size() * 4u, "p1");
+             run_arm(arm, 0); submit_wait();
+-            require(g_dev.download_from_vram(0, got1.data(), a_va, got1.size() * 4u), "d1");
++            dl(got1.data(), a_va, got1.size() * 4u, "d1");
+             bool eq = true;
+             if (reps > 1u) {
+-                require(g_dev.upload_to_vram(0, a_va, poison.data(), poison.size() * 4u), "p2");
++                up(a_va, 0, poison.data(), poison.size() * 4u, "p2");
+                 run_arm(arm, 0); submit_wait();
+-                require(g_dev.download_from_vram(0, got2.data(), a_va, got2.size() * 4u), "d2");
++                dl(got2.data(), a_va, got2.size() * 4u, "d2");
+                 eq = (std::memcmp(got1.data(), got2.data(), got1.size() * 4u) == 0);
+             }
++            if (arm == 1) got_s64 = got1;
++            if (arm == 2 && has_rot && !got_s64.empty())
++                eq = eq && (std::memcmp(got1.data(), got_s64.data(), got1.size() * 4u) == 0);
+             const double rl = rel_l2(got1, ref_a);
+             std::printf("CHECK fmt=%u %-8s relL2=%.3e bit_eq=%d %s\n", c.fmt, names[arm], rl, int(eq), (rl <= 1e-6 && eq) ? "PASS" : "FAIL");
+             require(rl <= 1e-6 && eq, "accuracy failed");
+@@ -380,13 +411,13 @@ int main(int argc, char** argv) {
+                 }
+                 submit_wait();
+                 uint64_t st[6]{};
+-                require(g_dev.download_from_vram(0, st, stamps_va, sizeof st), "dl st");
++                dl(st, stamps_va, sizeof st, "dl st");
+                 if (rep == 0) continue;
+                 for (int arm = arm0; arm < arm_end; ++arm) t[arm].push_back((double(st[2 * arm + 1] - st[2 * arm]) / 25.0 - stamp_us) / double(g_batch));
+             }
+             if (arm_end == 3) {
+-                std::printf("MEASURED fmt=%u (x%2u): ctl=%.2f | ctl22=%.2f | %s=%.2f us\n",
+-                            c.fmt, c.layers, median_of(t[0]), median_of(t[2]), names[1], median_of(t[1]));
++                std::printf("MEASURED fmt=%u (x%2u): ctl=%.2f | %s=%.2f | %s=%.2f us\n",
++                            c.fmt, c.layers, !use_ctl ? 0.0 : median_of(t[0]), names[1], median_of(t[1]), names[2], median_of(t[2]));
+             } else {
+                 std::printf("MEASURED fmt=%u (x%2u): ctl=%.2f | %s=%.2f us\n",
+                             c.fmt, c.layers, !use_ctl ? 0.0 : median_of(t[0]), names[1], median_of(t[1]));

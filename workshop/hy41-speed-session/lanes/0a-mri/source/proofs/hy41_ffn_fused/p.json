@@ -1,0 +1,3 @@
+{"id": "hy41_ffn_fused", "changes": [
+ {"op": "chain", "before_us": 0, "after_us": 0, "launches_saved": 246, "before": {"label": "DERIVED", "source": "core/hy41_step.hpp: 10 launches of the MoE half per layer"}, "after": {"label": "DERIVED", "source": "core/hy41_ffn.hpp: 4 launches, tests/test_hy41_ffn_emu.cpp"}}],
+ "refuted_if": "the four launches in chain take longer on the card than the ten plain ones, or any output differs by relL2 > 1e-6"}

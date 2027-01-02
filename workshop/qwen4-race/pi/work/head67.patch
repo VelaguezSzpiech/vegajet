@@ -1,0 +1,106 @@
+--- a/ops/kernels/q4/vj_q4_kquant.hip
++++ b/ops/kernels/q4/vj_q4_kquant.hip
+@@ -1127,7 +1127,7 @@
+             w0 = signed_q6(wp.x,wp.y,wh.x);
+             w1 = signed_q6(wp.z,wp.w,wh.y);
+         }
+-#pragma unroll (TM == 4u ? 4 : 1)
++#pragma unroll (TM <= 4u ? TM : 1)
+         for (uint32_t t = 0u; t < TM; ++t) {
+             const uint32_t tc = t < m_cur ? t : 0u;
+             const uint32_t base = tc * 128u + (TM > 1u ? lane : lane << 1);
+@@ -1141,7 +1141,15 @@
+                 Retain ? scale : s_xd[tc * 64u + lane], Retain ? sums : s_xs[tc * 64u + lane]);
+             Q4_SCHED_BARRIER();
+         }
+-        vjred::sum<TM>(acc, 64u, lane);
++        // Pad the reduction in registers, not the inner Q6 dot loop.
++        if constexpr (TM == 3 || TM == 5 || TM == 6) {
++            constexpr uint32_t N = TM == 3 ? 4 : 8;
++            float padded[N]{};
++#pragma unroll
++            for (uint32_t t = 0; t < TM; ++t) padded[t] = acc[t];
++            vjred::sum<N>(padded,64u,lane);
++            acc[0] = padded[0];
++        } else vjred::sum<TM>(acc, 64u, lane);
+         if (lane < m_cur) {
+             if (a.out_logits) VJ_GLOBAL_PTR(float, a.out_logits)[uint64_t(m_base + lane) * a.voc_local + r] = acc[0];
+             if (acc[0] > best1) { best2 = best1; best1 = acc[0]; idx1 = r + a.voc_offset; }
+@@ -1167,6 +1175,10 @@
+     }
+ }
+ 
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_head_two(const LmHeadQ6KKA a) { lm_head_q6k_impl<2,false,true>(a); }
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_head_three(const LmHeadQ6KKA a) { lm_head_q6k_impl<3,false,true>(a); }
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_head_five(const LmHeadQ6KKA a) { lm_head_q6k_impl<5,false,true>(a); }
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_head_six(const LmHeadQ6KKA a) { lm_head_q6k_impl<6,false,true>(a); }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_head_retain(const LmHeadQ6KKA a) { lm_head_q6k_impl<1u, true>(a); }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_lm_head_q6k(const LmHeadQ6KKA a) { lm_head_q6k_impl<1u>(a); }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_lm_head_m4_q6k(const LmHeadQ6KKA a) { lm_head_q6k_impl<4u>(a); }
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -1753,6 +1753,30 @@
+         }
+         assert(winner == got_id && !memcmp(&first,&got,4) && !memcmp(&next_score,&runner,4));
+     }
++    for (uint32_t m : {2u, 3u, 5u, 6u}) {
++        a.M = m;
++        // Sample both the first slice (ties) and the short final slice.
++        for (int group : {0, 63}) {
++            emu::g_only = group;
++            std::fill(scores.begin(), scores.end(), NAN);
++            std::fill(best.begin(), best.end(), NAN);
++            std::fill(second.begin(), second.end(), NAN);
++            std::fill(idx.begin(), idx.end(), ~0u);
++            emu::launch(64,1,1,1024,[&] {
++                if (m == 2) vj_q4_head_two(a);
++                else if (m == 3) vj_q4_head_three(a);
++                else if (m == 5) vj_q4_head_five(a);
++                else vj_q4_head_six(a);
++            });
++            emu::g_only = -1;
++            const unsigned chunk = (V+63)/64, first = group*chunk;
++            for (unsigned i = 0; i < m; ++i) {
++                const unsigned k = i*64+group;
++                assert(!memcmp(&scores[i*V+first],&ref[i*V+first],std::min(chunk,V-first)*sizeof(float)));
++                assert(!memcmp(&best[k],&rb[k],4) && !memcmp(&second[k],&rs[k],4) && idx[k] == ri[k]);
++            }
++        }
++    }
+     for (uint32_t m : {2u, 3u, 4u, 5u, 8u, 9u}) {
+         std::fill(scores.begin(), scores.end(), NAN);
+         std::fill(best.begin(), best.end(), NAN);
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -26,6 +26,7 @@
+ struct KernelSet {
+     vjhsa::Kernel hc_down_tile1, hc_down_tile8, down_full8, hc_down_ahead8, hc_down_tile4, gemv_m1_q8, gemv_m1_q8_4w, gemv_m4_q8_4w, gemv_m1_q4, gemv_m4_q8, gemv_m8_q8, gemv_m16_q8, out8_pair, out16_pair, out_tail, gemv_m4_q4;
+     vjhsa::Kernel out1_full, out1_tile, set1_tile, set1_eight, set8_pair, set16_pair, set_tail, gemv_set_m1_q8, gemv_set_m1_q4, gemv_set_m4_q8, gemv_set_m8_q8, gemv_set_m16_q8, gemv_set_m4_q4;
++    vjhsa::Kernel head_two, head_three, head_five, head_six;
+     vjhsa::Kernel down_three, down_five, down_six;
+     vjhsa::Kernel hc_check[5];
+     vjhsa::Kernel hc_lanes_batch, hc_full8, hc_down_quad4, draft_norm, norm_q8, hc_down_epi, hc_stripe1, hc_up_streams, hc_up_mix_q8, hc_up_mix_q4, hc_up_mix_m4_q8, hc_up_mix_m4_q4, hc_up_mix_m8_q8, hc_up_mix_m8_q4, hc_combine;
+@@ -203,6 +204,10 @@
+         draft_mix = L("vj_q4_kquant", "vj_q4_draft_mix");
+         hc_up_mix_q5k = L("vj_q4_kquant", "vj_q4_hc_up_mix_q5k");
+         lm_head_q6k = L("vj_q4_kquant", std::getenv("VJ_Q4_OLD_HEAD_LDS") ? "vj_q4_lm_head_q6k" : "vj_q4_head_retain");
++        head_two = L("vj_q4_kquant", "vj_q4_head_two");
++        head_three = L("vj_q4_kquant", "vj_q4_head_three");
++        head_five = L("vj_q4_kquant", "vj_q4_head_five");
++        head_six = L("vj_q4_kquant", "vj_q4_head_six");
+         lm_head_m4_q6k = L("vj_q4_kquant", "vj_q4_lm_head_m4_q6k");
+         lm_head_m8_q6k = L("vj_q4_kquant", std::getenv("VJ_Q4_OLD_HEAD_SIGNED8") ? "vj_q4_lm_head_m8_q6k" : "vj_q4_head_signed8");
+         moe_up_q4k_q8 = L("vj_q4_kquant", "vj_q4_moe_up_q4k_q8");
+@@ -1328,7 +1333,12 @@
+                 if (R.w.lm_head.fmt == kWFmtQ6K) {
+                     LmHeadQ6KKA lka{R.w.lm_head.wq, R.w.lm_head.wh, R.w.lm_head.wd, R.mix_xq, R.mix_xd, R.mix_xs,
+                                     R.part_v1, R.part_i1, R.part_v2, 0, M, R.w.shard.voc, R.w.shard.voc0, 0};
++                    static const bool short_head = !std::getenv("VJ_Q4_OLD_SHORT_HEAD");
+                     if (one_row(M, kMultiHead)) R.q.dispatch(R.k.lm_head_q6k, lka, true, 64, 1, 1, 1024);
++                    else if (short_head && (M == 2 || M == 3 || M == 5 || M == 6)) {
++                        const auto& head = M == 2 ? R.k.head_two : M == 3 ? R.k.head_three : M == 5 ? R.k.head_five : R.k.head_six;
++                        R.q.dispatch(head, lka, true, 64, 1, 1, 1024);
++                    }
+                     else if (M >= 5u) R.q.dispatch(R.k.lm_head_m8_q6k, lka, true, 64, (M + 7u) / 8u, 1, 1024);
+                     else R.q.dispatch(R.k.lm_head_m4_q6k, lka, true, 64, (M + 3u) / 4u, 1, 1024);
+                 } else {

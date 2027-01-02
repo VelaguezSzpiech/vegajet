@@ -1,0 +1,1 @@
+cd /srv/dev-bulk/builds/hy41/ffn/trips2; SIM_TL=/srv/dev-bulk/builds/hy41/ffn/trips2/to SIM_TLW=0 python3 -B /srv/dev/projects/hy41-flash/ffn/work/trips2/q.py vj_hy41_q8_row1_nb8 - o84.hsaco; python3 /srv/dev/projects/hy41-flash/ffn/work/trips2/ann.py o84.hsaco to.240 > o84.txt; python3 -B /srv/dev/projects/hy41-flash/ffn/work/trips2/q.py vj_hy41_q8_row1_nb8 - o62.hsaco o42.hsaco

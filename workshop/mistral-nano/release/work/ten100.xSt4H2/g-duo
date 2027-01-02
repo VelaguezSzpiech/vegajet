@@ -1,0 +1,5 @@
+[autotune] Compiled 1 variants in 2.04s -> 1 gate survivors
+
+=== TOP SURVIVORS ===
+# 1 v000 VGPR=32 LDS=12800 x4/w=0.00 us=None gbs=None sp=None par=None | {'M5N_GROUP': 8}
+[autotune] Best saved to /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/fdduo/best.hsaco
