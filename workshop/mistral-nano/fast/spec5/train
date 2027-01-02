@@ -1,0 +1,28 @@
+set -eu
+cd "$B/spec5"
+umask 077
+Q=/srv/dev/projects/torchspec-nano-offline
+D=/srv/dev-bulk/datasets/torchspec/nano-english
+[[ ! -e "$A/spec5/qat" && ! -e qat.log && ! -e training.json && ! -e qat.heat && ! -e qat.jsonl ]]
+test "$(df -B1 --output=avail /srv/dev-bulk|tail -1)" -gt $((6*1024**3))
+test "$(df -B1 --output=avail /srv/ai/work|tail -1)" -gt $((12*1024**3))
+python3 -IB - <<'PY'
+import json
+s=json.load(open('native-pre.json'))
+assert s['preflight']and s['mode']=='native_readout'and s['max_roundtrip']==0 and (s['train'],s['eval'])==(9657,6871)
+assert json.load(open('preflight.json'))['ok']
+PY
+sha256sum --quiet -c capture.inputs
+sha256sum "$Q/torchspec/vegajet/"{cli,trainer,nano_readout,qat}.py "$Q/torchspec/vegajet/configs/vegajet_fleet.yaml" "$D/track5-native/native.json" "$D/track1/manifest.jsonl" native native-pre.json ../unified/qat-env qat-guard.py "$P/tools/m5n/m5n_spec_dataset.py" >qat.inputs
+bash "$B/protect" "before Card 0 native readout QAT"
+gpuq explain --cards 0 >qat.queue || exit 75
+python3 -IB "$B/ras-check" >qat.pre || exit 75
+python3 -IB "$B/early-vrmem" || exit 75
+rc=0
+gpuq run --cards 0 --wait 30 --power-cap 175 --max-sec 1800 --stop-on-disconnect --purpose nano-spec-qat --desc "Bounded 18/9 English native Nano readout QAT. One offline Card 0 FP16 run and read-only Q8 inputs." -- $HOME/.local/bin/vj heat-guard --heat-file "$PWD/qat.heat" -- python3 -IB "$PWD/qat-guard.py" >qat.log 2>&1 || rc=$?
+gpuq status >qat.post.queue
+if grep -qiE 'TRIPPED|safety latch|HOLD:' qat.post.queue;then exit 75;fi
+python3 -IB "$B/ras-check" >qat.post || exit 75
+bash "$B/protect" "after Card 0 native readout QAT"
+if ((rc)); then tail -7 qat.log; tail -7 training.stderr || true;exit "$rc";fi
+tail -2 qat.log

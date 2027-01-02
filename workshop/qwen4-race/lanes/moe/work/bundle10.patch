@@ -1,0 +1,173 @@
+diff --git a/ops/kernels/q4/vj_q4_moe_l.hip b/ops/kernels/q4/vj_q4_moe_l.hip
+index d766641c..8fdcdd90 100644
+--- a/ops/kernels/q4/vj_q4_moe_l.hip
++++ b/ops/kernels/q4/vj_q4_moe_l.hip
+@@ -163,9 +163,12 @@ struct Stage8 { uint4 x[8][128]; float d[8][64]; int32_t s[8][64]; };
+ __device__ __forceinline__ Stage8& tile8() { __shared__ Stage8 tile; return tile; }
+ struct alignas(8) GatePair8 { float gate, val; };
+ __device__ __forceinline__ GatePair8* pairs8() { __shared__ GatePair8 tile[64]; return tile; }
+-template<unsigned F,bool Tiled=false,bool Stream=false> __device__ __forceinline__ void up8(const MoeGrpUpKA& a,Task8 task) {
++__device__ __forceinline__ GatePair8* pairs12() { __shared__ GatePair8 tile[128]; return tile; }
++template<unsigned F,bool Tiled=false,bool Stream=false,unsigned Width=8,bool Delay=false>
++__device__ __forceinline__ void up8(const MoeGrpUpKA& a,Task8 task) {
++    static_assert(Width==8 || (Width==12 && Tiled && Stream));
+     auto& [x,d,s]=tile8();
+-    unsigned lane=threadIdx.x&63,wave=Q4_UNIFORM(threadIdx.x>>6),r=blockIdx.x*8+wave;
++    unsigned lane=threadIdx.x&63,wave=Q4_UNIFORM(threadIdx.x>>6),r=blockIdx.x*Width+wave;
+     Plane8<F> p(a,task.e,a.ff*128);
+     uint4 x0{},x1{}; float dx=0.f; int sx=0;
+     if (wave<task.n) {
+@@ -199,11 +202,26 @@ template<unsigned F,bool Tiled=false,bool Stream=false> __device__ __forceinline
+         int sum=F==kWFmtQ8?0:s[t][lane];
+         float gate=Stream?streamSum64(g.dot(l,h,d[t][lane],sum)):sumLast8(g.dot(l,h,d[t][lane],sum));
+         float val=Stream?streamSum64(u.dot(l,h,d[t][lane],sum)):sumLast8(u.dot(l,h,d[t][lane],sum));
+-        if constexpr (Tiled) {
++        if constexpr (Delay) {
++            if (lane==63) VJ_GLOBAL_PTR(GatePair8,a.h_xq)[task.out(t)*a.ff+r]={gate,val};
++        } else if constexpr (Width==12) {
++            if (lane==63) pairs12()[t*16+wave]={gate,val};
++        } else if constexpr (Tiled) {
+             if (lane==63) pairs8()[t*8+wave]={gate,val};
+         } else if (lane==63) VJ_GLOBAL_PTR(float,a.h_xq)[task.out(t)*a.ff+r]=silu_dev(gate)*val;
+     }
+-    if constexpr (Tiled) {
++    if constexpr (Delay) {
++        // Each wave writes its own output. STRIDE8 barriers protect the
++        // activation tile before it is reused for the next task.
++        return;
++    } else if constexpr (Width==12) {
++        __syncthreads();
++        unsigned i=threadIdx.x;
++        if (i<task.n*16 && (i&15)<12) {
++            const auto v=pairs12()[i];
++            VJ_GLOBAL_PTR(float,a.h_xq)[task.out(i>>4)*a.ff+blockIdx.x*12+(i&15)]=silu_dev(v.gate)*v.val;
++        }
++    } else if constexpr (Tiled) {
+         // Apply SiLU once per block with contiguous 8-lane stores instead
+         // of once per row per token with only one active lane.
+         __syncthreads();
+@@ -390,9 +408,38 @@ template<unsigned F> __device__ __forceinline__ void sixDown8(MoeGrpDownKA a,Tas
+ }
+ STRIDE8(vj_q4_six_dn5,kWFmtQ5K,MoeGrpDownKA,sixDown8,256,pad0)
+ STRIDE8(vj_q4_six_dn6,kWFmtQ6K,MoeGrpDownKA,sixDown8,256,pad0)
++// The 192-column rank divides into 16 blocks of 12 waves. No wave in
++// the block is idle; ranks with 160 columns retain the 8-wave path.
++template<unsigned F> __device__ __forceinline__ void wideUp12(MoeGrpUpKA a,Task8 task,unsigned) {
++    up8<F,true,true,12>(a,task);
++}
++template<unsigned F> __device__ __forceinline__ void delayUp8(MoeGrpUpKA a,Task8 task,unsigned) {
++    up8<F,true,true,8,true>(a,task);
++}
++template<unsigned F> __device__ __forceinline__ void delayUp12(MoeGrpUpKA a,Task8 task,unsigned) {
++    up8<F,true,true,12,true>(a,task);
++}
++STRIDE8(vj_q4_wide12_up4,kWFmtQ4K,MoeGrpUpKA,wideUp12,768,single_pass)
++STRIDE8(vj_q4_wide12_up5,kWFmtQ5K,MoeGrpUpKA,wideUp12,768,single_pass)
++STRIDE8(vj_q4_delay8_up4,kWFmtQ4K,MoeGrpUpKA,delayUp8,512,single_pass)
++STRIDE8(vj_q4_delay8_up5,kWFmtQ5K,MoeGrpUpKA,delayUp8,512,single_pass)
++STRIDE8(vj_q4_delay12_up4,kWFmtQ4K,MoeGrpUpKA,delayUp12,768,single_pass)
++STRIDE8(vj_q4_delay12_up5,kWFmtQ5K,MoeGrpUpKA,delayUp12,768,single_pass)
+ #undef STRIDE8
+ #undef STRIDE_OCC
+ 
++// slot_out belongs to this window and is dead until the down dispatch.
++// A pair of FF rows fits in one kD slot, so quantization is out-of-place.
++extern "C" __global__ __launch_bounds__(256) void vj_q4_delay_quant(MoeGrpDownKA a) {
++    unsigned k=threadIdx.x;
++    auto pair=VJ_GLOBAL_PTR(const GatePair8,a.slot_out)+blockIdx.x*a.ff;
++    auto row=VJ_GLOBAL_PTR(float,a.h_xq)+blockIdx.x*a.ff;
++    GatePair8 v=k<a.ff?pair[k]:GatePair8{};
++    quant32_halfwave(silu_dev(v.gate)*v.val,reinterpret_cast<int8_t*>(row)+k,
++        (k&31)?nullptr:row+64+(k>>5),
++        (k&31)?nullptr:reinterpret_cast<int32_t*>(row)+72+(k>>5));
++}
++
+ // Lossy opt-in. Router logits are dead here: use that buffer for masked
+ // indices. Both planners ignore 256. Leave unpruned rows unchanged.
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_moe_tail(MoeTailKA a) {
+diff --git a/tools/q4/q4_moe.hpp b/tools/q4/q4_moe.hpp
+index e74b9c89..62500ef4 100644
+--- a/tools/q4/q4_moe.hpp
++++ b/tools/q4/q4_moe.hpp
+@@ -14,6 +14,8 @@ struct Moe8Kernels {
+     bool stream_loaded = false;
+     vjhsa::Kernel six_plan, six5, six6;
+     bool six_loaded = false;
++    vjhsa::Kernel wide4, wide5, delay4, delay5, delay_wide4, delay_wide5, delay_quant;
++    bool wide_loaded = false, delay_loaded = false;
+     bool loaded = false, tail_loaded = false, tile_loaded = false, stride_loaded = false;
+ 
+     template<class Load> void load(Load& L) {
+@@ -40,8 +42,24 @@ struct Moe8Kernels {
+                     stream5 = L("vj_q4_moe_l", "vj_q4_stream_up5");
+                     stream_down6 = L("vj_q4_moe_l", "vj_q4_stream_dn6");
+                     stream_loaded = true;
+-                    if (std::getenv("VJ_Q4_MOE_SIX")) {
++                    wide_loaded = std::getenv("VJ_Q4_MOE_WIDE") != nullptr;
++                    delay_loaded = std::getenv("VJ_Q4_MOE_DELAY") != nullptr;
++                    if (wide_loaded) {
++                        wide4 = L("vj_q4_moe_l", "vj_q4_wide12_up4");
++                        wide5 = L("vj_q4_moe_l", "vj_q4_wide12_up5");
++                    }
++                    if (delay_loaded) {
++                        delay4 = L("vj_q4_moe_l", "vj_q4_delay8_up4");
++                        delay5 = L("vj_q4_moe_l", "vj_q4_delay8_up5");
++                        delay_quant = L("vj_q4_moe_l", "vj_q4_delay_quant");
++                        if (wide_loaded) {
++                            delay_wide4 = L("vj_q4_moe_l", "vj_q4_delay12_up4");
++                            delay_wide5 = L("vj_q4_moe_l", "vj_q4_delay12_up5");
++                        }
++                    }
++                    if (wide_loaded || std::getenv("VJ_Q4_MOE_SIX"))
+                         six_plan = L("vj_q4_moe_l", "vj_q4_six_plan");
++                    if (std::getenv("VJ_Q4_MOE_SIX")) {
+                         six5 = L("vj_q4_moe_l", "vj_q4_six_dn5");
+                         six6 = L("vj_q4_moe_l", "vj_q4_six_dn6");
+                         six_loaded = true;
+@@ -77,6 +95,16 @@ struct Moe8Kernels {
+         return text && text[0] == '1' && !text[1];
+     }
+ 
++    bool wide() const {
++        const char* text = wide_loaded ? std::getenv("VJ_Q4_MOE_WIDE") : nullptr;
++        return text && text[0] == '1' && !text[1];
++    }
++
++    bool delay() const {
++        const char* text = delay_loaded ? std::getenv("VJ_Q4_MOE_DELAY") : nullptr;
++        return text && text[0] == '1' && !text[1];
++    }
++
+     bool six() const {
+         const char* text = six_loaded ? std::getenv("VJ_Q4_MOE_SIX") : nullptr;
+         return text && text[0] == '1' && !text[1];
+diff --git a/tools/q4/q4_runtime.hpp b/tools/q4/q4_runtime.hpp
+index 192a187b..11d70a1b 100644
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -1130,7 +1130,8 @@ public:
+             const unsigned stride = use8 && tiled ? eight.stride(window.count) : 0u;
+             const bool stream = stride && eight.stream();
+             const bool six = stream && eight.six();
+-            if (!joint) R.q.dispatch(six ? eight.six_plan : use8 ? eight.plan : R.k.moe_plan, pka, true, 1, 1, 1, 256);
++            const bool grouped = stream && eight.wide();
++            if (!joint) R.q.dispatch((six || grouped) ? eight.six_plan : use8 ? eight.plan : R.k.moe_plan, pka, true, 1, 1, 1, 256);
+             const uint32_t max_tasks = window.count * cfg.top_k + (window.count + 3u) / 4u;
+ 
+             const bool use_f32_grp = !(L.exp_gate_up.fmt == kWFmtQ4 && L.sh_gate_up.fmt == kWFmtQ4) &&
+@@ -1151,8 +1152,13 @@ public:
+                 const auto& up5 = stream ? eight.stream5 : stride ? eight.stride5 : eight.epi5;
+                 const auto& down5 = six ? eight.six5 : stride_down ? eight.stride_down5 : eight.packed5;
+                 const auto& down6 = six ? eight.six6 : stream ? eight.stream_down6 : eight.packed6;
+-                R.q.dispatch(L.exp_gate_up.fmt == kWFmtQ4K ? up4 : up5, uka, true, ff / 8u, stride ? stride : max_tasks, 1, 512);
+-                R.q.dispatch(eight.quant, dka, true, window.count * 9u, 1, 1, 256);
++                const bool wide = grouped && ff == 192u;
++                const bool delay = stream && eight.delay();
++                const auto& ku4 = delay ? (wide ? eight.delay_wide4 : eight.delay4) : (wide ? eight.wide4 : up4);
++                const auto& ku5 = delay ? (wide ? eight.delay_wide5 : eight.delay5) : (wide ? eight.wide5 : up5);
++                if (delay) uka.h_xq = dka.slot_out;  // 2 * ff <= kD, reused only after quantization
++                R.q.dispatch(L.exp_gate_up.fmt == kWFmtQ4K ? ku4 : ku5, uka, true, ff / (wide ? 12u : 8u), stride ? stride : max_tasks, 1, wide ? 768 : 512);
++                R.q.dispatch(delay ? eight.delay_quant : eight.quant, dka, true, window.count * 9u, 1, 1, 256);
+                 R.q.dispatch(L.exp_down.fmt == kWFmtQ5K ? down5 : down6, dka, true, six ? (kD+79u)/80u : kD / 64u, stride_down ? stride : max_tasks, 1, 256);
+             } else if (use8) {
+                 R.q.dispatch(L.exp_gate_up.fmt == kWFmtQ4K ? eight.up4 : eight.up5, uka, true, ff / 8u, max_tasks, 1, 512);

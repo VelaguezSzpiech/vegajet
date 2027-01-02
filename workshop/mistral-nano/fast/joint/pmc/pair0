@@ -1,0 +1,24 @@
+set -eu
+cd "$B/joint/pmc"
+compact="$B/joint/csafe"
+open="$B/joint/open4"
+verify_screen(){
+ local d=$1 mode=$2
+ if [[ $mode == compact ]];then
+    grep -q '2 of 2 functions' "$d/iron.log"
+    test "$(grep -c 'extracted stock + candidate product bitwise PASS' "$d"/cpu.log)" = 33
+    for m in 4 8 12;do
+       for shape in plain row;do grep -q 'bitwise PASS against raw GGUF CPU oracle' "$d/$m-$shape.log";done
+    done
+    (cd "$d";sha256sum --quiet -c pre-screen.sha256)
+ else
+    grep -q '3 of 3 functions' "$d/iron.log"
+    test "$(grep -c 'PASS(<=40' "$d/compile.log")" = 3
+    for m in 4 8 12;do grep -q 'CPU/stock/open+gate+router+guards exact' "$d/open$m.log";done
+    (cd "$d";sha256sum --quiet -c screen.sha256)
+ fi
+}
+verify_screen "$compact" compact
+bash submit-neon 0 "$1" compact 4 8 12
+verify_screen "$open" open
+bash submit-open 0 "$2" open 4 8 12

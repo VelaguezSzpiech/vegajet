@@ -1,0 +1,8 @@
+Internal ctest changing into directory: /srv/dev/projects/vegajet-qwen4exp/build-cpu
+Test project /srv/dev/projects/vegajet-qwen4exp/build-cpu
+    Start 234: router_recipes_cpu
+1/1 Test #234: router_recipes_cpu ...............   Passed    0.76 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =   0.76 sec

@@ -1,0 +1,8 @@
+set -eu
+cd "$B/path-a/bench"
+source "$B/unified/env"
+export TMPDIR="$B/path-a/tmp"
+t=/srv/dev/opt/therock-7.12
+bash "$B/verified-build" 'Path A sharded activation CPU and kernel probe' g++ -ffp-contract=off -fno-strict-aliasing -O3 -std=c++20 -D__HIP_PLATFORM_AMD__ -I"$P" -I"$t/include" low.cpp -L"$t/lib" -Wl,-rpath,"$t/lib" -lamdhip64 -lcrypto -o low
+for m in 1 4 8 10 12 20 30; do for j in 0 1 2;do ./low cpu "$m" "$j" onewave;done;done >low-cpu.log
+grep -c PASS low-cpu.log

@@ -1,0 +1,22 @@
+set -eu
+cd "$B/swarm4"
+test -f promotion.json
+grep -qx 'S4_COMPLETE 79 173' live.log
+test ! -f decision.signed
+sha256sum --quiet -c receipts.sha256
+python3 -IB summarize-stage.py >decision.log
+grep -q 'All recorded measurements agree' decision.log
+python3 -IB - <<'PY'
+import json
+from pathlib import Path
+assert not Path('flow/draining.json').exists()
+entry=json.load(open('flow/_state.json'))
+assert entry['best']['spec']=='base'
+assert Path('flow/ready.queue.jsonl').read_text().strip()==''
+print('Original base remains in place. No draining or ready entries.')
+PY
+c="$HOME/.agents/skills/hillclimb/scripts/climb.py"
+python3 -B "$c" status flow >stage-status.log
+python3 -B "$c" note flow 'Track 4 dropped for defaults. In one complete 173-turn resident run, the Max historical prompt 5 ended at 146 and cannot count for native_C10. See Scoreboard.md and promotion.json for valid 256 visible measurements. Q8 and Turbo each lost visible throughput at 8 and 10 sessions. Keep 3254e2a4. No second load.'
+sha256sum archive-evidence receipts.sha256 decision.log summarize-stage.py stage-status.log >decision.signed
+sha256sum --quiet -c decision.signed

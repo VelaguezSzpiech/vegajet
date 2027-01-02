@@ -11,7 +11,9 @@ Own VegaJet engine (`tools/m5n`, kernels `ops/kernels/m5n`), no llama.cpp. Updat
     ./vegajet-run serve mistral-nano --chats 10 --ctx 250880 --turbo
     python3 tools/m5n/nano.py chat                  # in a second terminal; or: nano.py ask "question"
 
-The normal build supports 1–4 or 8 short-context chats; ten independent chats use a separate packed build. The launcher selects the corresponding build directory and refuses unsupported counts, missing builds and oversized contexts before acquiring cards. Rebuild once to populate the new variant-specific directories.
+The source-built path and the workstation's installed `nano-fast` bank are not interchangeable. The public short build supports 1–4 chats at `32768 / chats` tokens, or eight at an explicitly requested context ≤8,192. Requests for 5–10 chats otherwise use the packed ten-lane build (max 250,880 per chat); the server admits **the requested number of requests**, even though ten physical lanes are allocated. Its `/v1/models` distinguishes those counts. The local Fast profile with longer 1–4-chat contexts remains available through the installed launcher and [swarm router](../SWARM.md), not by relabeling the public short build.
+
+For example, `./vegajet-run serve mistral-nano --chats 8 --ctx 250880 --dry-run` selects the packed build with admission capped at eight. Missing builds and oversized contexts fail before card admission. Standalone `nano.py` defaults to the same checkout weights directory; pass `--model` and `--tokenizer` or set `VEGAJET_NANO_MODEL` and `VEGAJET_NANO_TOKENIZER` for custom locations.
 
 Programs use `http://127.0.0.1:8137/v1` (OpenAI style, no key, this computer only, model name `mistral-5-nano`).
 The weights have their own licence (Mistral 5 Ecosystem Open-Weight License); read `LICENSE.md` beside them.

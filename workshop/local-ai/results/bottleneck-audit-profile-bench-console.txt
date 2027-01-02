@@ -1,0 +1,27 @@
+PROFILE_COMMAND ['sudo', '-n', 'docker', 'run', '--rm', '--name', '[quote removed]', '--network', 'none', '--user', '1000:1000', '--group-add', '992', '--group-add', '44', '--device=/dev/kfd', '--device=/dev/dri', '-v', '[quote removed]', '-v', '[quote removed]', '--device=/dev/nvidia0', '--device=/dev/nvidiactl', '--device=/dev/nvidia-uvm', '-v', '[quote removed]', '-v', '[quote removed]', '-v', '[quote removed]', '-e', '[quote removed]', '-v', '[quote removed]', '-v', '[quote removed]', '--entrypoint', '/usr/bin/rocprofv3', '[quote removed]', '--hip-runtime-trace', '--kernel-trace', '--memory-copy-trace', '--stats', '--output-format', 'csv', '-d', '/trace', '-o', 'audit', '--', '/bin-llama/llama-bench', '-m', '[quote removed]', '-dev', 'ROCm0/CUDA0', '-ngl', '99', '-ncmoe', '4', '-lm', 'mmap', '-lzm', 'on', '-fa', 'on', '-t', '16', '-b', '2048', '-ub', '512', '-sm', 'layer', '-ts', '42/6', '-r', '1', '-o', 'json', '-p', '0', '-n', '16', '-d', '512']
+FLASH_RESULT {"label": "audit-profile-exit", "command": ["sudo", "-n", "docker", "run", "--rm", "--name", "[quote removed]", "--network", "none", "--user", "1000:1000", "--group-add", "992", "--group-add", "44", "--device=/dev/kfd", "--device=/dev/dri", "-v", "[quote removed]", "-v", "[quote removed]", "[quote removed]", "[quote removed]", "[quote removed]", "-v", "[quote removed]", "-v", "[quote removed]", "-v", "[quote removed]", "-e", "[quote removed]", "--entrypoint", "[quote removed]", "[quote removed]", "-m", "[quote removed]", "-dev", "ROCm0/CUDA0", "-ngl", "99", "-ncmoe", "4", "-lm", "mmap", "-lzm", "on", "-fa", "on", "-t", "16", "-b", "2048", "-ub", "512", "-sm", "layer", "-ts", "42/6", "-r", "1", "-o", "json", "-p", "0", "-n", "16", "-d", "512"], "elapsed_s": 25.0, "outcome": "process failed", "returncode": 139, "samples": 25, "turns_completed": 0, "peaks": {"edge_c": 40.0, "junction_c": 51.0, "hbm_c": 41.0, "power_w": 92.0, "vram_mib": 29760.6015625}, "fan_modes": [1], "fan_rpm_range": [1391, 1397], "loaded_clock_ranges": {"sclk_mhz"[quote removed]"mclk_mhz"[quote removed]"evidence_prefix": "[quote removed]", "nvidia_peaks": {"nv_temp_c": 44.0, "nv_power_w": 60.16, "nv_vram_mib": 6403.0, "nv_core_mhz": 1770.0, "nv_mem_mhz": 6801.0, "nv_busy_pct": 46.0}}
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 7890 MiB):
+  Device 0: NVIDIA GeForce RTX 3070, compute capability 8.6, VMM: yes, VRAM: 7890 MiB
+load_backend: loaded CUDA backend from /bin-llama/libggml-cuda.so
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 32752 MiB):
+  Device 0: AMD Radeon Graphics, gfx906:sramecc+:xnack- (0x906), VMM: no, Wave Size: 64, VRAM: 32752 MiB
+load_backend: loaded ROCm backend from /bin-llama/libggml-hip.so
+load_backend: loaded CPU backend from /bin-llama/libggml-cpu-haswell.so
+ring_buffer: munmap failed: Invalid argument
+F20261108 16:15:32.524191 130894457924544 ring_buffer.cpp:106] mmap failed with errno 22 :: Invalid argument
+    @     0x770c49967e10  (unknown)
+    @     0x770c49968d47  (unknown)
+    @     0x770c496a996a  (unknown)
+    @     0x770c496a9a4e  (unknown)
+    @     0x770c4970fe63  (unknown)
+    @     0x770c49697cbf  (unknown)
+    @     0x770c49677bb8  (unknown)
+    @     0x770c48fb7cb7  (unknown)
+    @     0x770c49671adb  (unknown)
+    @     0x770c4967327a  (unknown)
+    @     0x770c48a2b1ca  (unknown)
+    @     0x770c48a2b28b  __libc_start_main
+    @     0x5f3d7c8ab2a5  _start
+W20261108 16:15:33.537749 130894457924544 tool.cpp:1902] rocprofv3_error_signal_handler caught signal 6...
+W20261108 16:15:33.537777 130894457924544 tool.cpp:1902] rocprofv3_error_signal_handler caught signal 11...
+

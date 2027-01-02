@@ -1,0 +1,9 @@
+{
+ "claim":"Bundle paired IQ3_XXS gate/up and down as whole units instead of raw field reads, retaining raw mixed layer 15",
+ "baseline_us":465.38,"forecast_us":233.0,
+ "inputs":[{"value":[56.03,42.47],"label":"MEASURED","source":"synth/work/cards/step4.log final arm, max rank by layer"},{"value":[27.71,16.94],"label":"MEASURED","source":"kexp/work/cards/pack_5.log"},{"value":[31,20],"label":"DERIVED","source":"probe plus ~3 us in-step tax (IQ4 step4 vs pack_5)"}],
+ "iron_rule":[["prove","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--proposal","p.json"]],
+ "refuted_if":"less than 200 us net on the whole step at either context or wrong equal-input partials",
+ "impact":{"rows":1,"parts":[{"op":"gate_up","format":"IQ3_XXS","layers":3,"delta_us":25.03,"block":"expert_gate/up"},{"op":"down","format":"IQ3_XXS","layers":7,"delta_us":22.47,"block":"expert_down"}],"step_us_saved":232.38},
+ "checks":{"correct":"guarded pair replay and pack_exp_unit byte comparison; kexp real7.log against double","addresses":"test_hy41_synth_flow with guarded shares and test_hy41_synth_join inverse offsets"},"cpu_check":{"log":"synth/work/units6.log"}
+}

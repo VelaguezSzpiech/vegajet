@@ -1,0 +1,6 @@
+bash "$B/verified-build" fine-probe \
+  "$ROCM/lib/llvm/bin/clang++" -O2 -std=c++17 -Wall -Wextra -mfma -D__HIP_PLATFORM_AMD__ \
+  -I"$HERE" -I"$ROCM/include" \
+  "$HERE/fine.cpp" \
+  -L"$ROCM/lib" -lamdhip64 -Wl,-rpath,"$ROCM/lib" \
+  -o "$HERE/fine"

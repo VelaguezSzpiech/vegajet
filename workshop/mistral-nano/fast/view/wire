@@ -1,0 +1,89 @@
+from pathlib import Path
+p=Path('tools/m5n/m5n_fast_offline.inc')
+s=p.read_text().replace('|| op=="truth" || op=="screen"', '|| op=="truth" || op=="reference" || op=="screen"')
+s=s.replace('|| (op=="truth" && m!=1)', '|| ((op=="truth" || op=="reference") && m!=1) || (op=="reference" && !exact)')
+s=s.replace('if(op=="truth"){\n            for','if(op=="truth" || op=="reference"){\n            for')
+s=s.replace('}else{\n        for(unsigned t=1;t<n;t+=m)', '}else if(op!="reference"){\n        for(unsigned t=1;t<n;t+=m)')
+assert s.count('"reference"')==5
+p.write_text(s)
+p=Path('tools/m5n/vj_m5n_engine.cpp')
+s=p.read_text()
+s=s.replace('    uint32_t lane_stride() const {','''#ifdef M5N_FAST_BENCH
+    bool shared_view=false;
+    void change_view(bool next) {
+        if(next==shared_view)return;
+        drop_recorded();
+        flush();
+        set_lane(0);
+        if(next && common.tokens.size()!=vm::arena::limit-1024)die("unbound shared view");
+        const int64_t delta = next ? int64_t(kCtxCap) : -int64_t(kCtxCap);
+        for(auto& s:r)for(auto& b:s.blocks)if(b.mixer!='G'){
+            b.kv+=delta*int64_t(mk::kKvRow);
+            b.ikey+=delta*int64_t(mk::kIkeyRow);
+        }
+        shared_view=next;
+        resident={};
+        resting.clear();
+    }
+#endif
+    uint32_t lane_stride() const {
+#ifdef M5N_FAST_BENCH
+        if(shared_view)return vm::arena::limit;
+#endif''')
+s=s.replace('        return vm::arena::fits(l,uint64_t(p)+1);','''#ifdef M5N_FAST_BENCH
+        if(shared_view)return l<4 && p>=vm::arena::limit-1024 && p<vm::arena::limit;
+#endif
+        return vm::arena::fits(l,uint64_t(p)+1);''')
+s=s.replace('            b.kv = static_cast<uint8_t*>(s.q.alloc(rows * mk::kKvRow));\n            b.ikey = static_cast<uint8_t*>(s.q.alloc(rows * mk::kIkeyRow));','''#ifdef M5N_FAST_BENCH
+            if (!mtp) {
+                b.kv=s.q.shared_arena(mk::kKvRow);
+                b.ikey=s.q.shared_arena(mk::kIkeyRow);
+            } else
+#endif
+            {
+                b.kv = static_cast<uint8_t*>(s.q.alloc(rows * mk::kKvRow));
+                b.ikey = static_cast<uint8_t*>(s.q.alloc(rows * mk::kIkeyRow));
+            }''')
+s=s.replace('        bool interleave()const{return kResident','''#ifdef M5N_FAST_BENCH
+        bool shared_prefix_view() const {return e.shared_view;}
+#endif
+        bool interleave()const{return kResident''')
+s=s.replace('            if (start) {\n                const uint64_t count=reqs', '''#ifdef M5N_FAST_BENCH
+            if (start && e.shared_view) {
+                const auto& q=reqs[i];
+                if(lane>=4 || q.ids.size()+uint64_t(q.max_new)>vm::arena::limit ||
+                   !cache || q.cache=="0" || e.common.tokens.size()!=vm::arena::limit-1024 ||
+                   e.resident[lane].match(q.ids)!=e.common.tokens.size())
+                    die("request outside shared prefix view");
+            } else
+#endif
+            if (start) {
+                const uint64_t count=reqs''')
+s=s.replace('if (!rows || uint64_t(base)+rows > ctx_rows || !valid_row(lane,base+rows-1))','if (!rows || uint64_t(base)+rows > ctx_rows || !valid_row(lane,base) || !valid_row(lane,base+rows-1))')
+p.write_text(s)
+p=Path('tools/m5n/m5n_lane_sched.hpp')
+s=p.read_text().replace('                #ifdef M5N_FAST_ARENA\n                if (!arena::available(at, reqs, i, queued)) continue;', '''#ifdef M5N_FAST_ARENA
+                bool shared=false;
+#ifdef M5N_FAST_BENCH
+                if constexpr(requires { be.shared_prefix_view(); }) shared=be.shared_prefix_view();
+#endif
+                if (!shared && !arena::available(at, reqs, i, queued)) continue;''')
+p.write_text(s)
+p=Path('tools/m5n/m5n_fast_bench.inc')
+s=p.read_text().replace('return stop>vm::arena::stride-1024 ?','return !e.shared_view && stop>vm::arena::stride-1024 ?')
+s=s.replace('        if(op=="load"){','''        if(op=="shared"){
+            if(stop!=vm::arena::limit-1024 || copies!=2)die("shared view requires 1M checkpoint");
+            e.change_view(true);
+            copies=4;
+            raw_key.clear();
+            std::fprintf(stderr,"SHARED %u copies=%u private=1024\\n",stop,copies);
+            continue;
+        }
+        if(op=="load"){
+            e.change_view(false);''')
+s=s.replace('if(!vm::arena::fits(physical(i),q.ids.size()+n))','if(!e.valid_row(physical(i),uint32_t(q.ids.size()+n-1)))')
+s=s.replace('if(!vm::arena::fits(physical(i),uint64_t(stop)+count*(n+1)))','if(!e.valid_row(physical(i),stop+count*(n+1)-1))')
+s=s.replace('        e.index_mode=exact?', '''        if(e.shared_view && op!="decode" && op!="recall" && op!="verify" && op!="tags")
+            die("unsupported operation for shared view");
+        e.index_mode=exact?''')
+p.write_text(s)

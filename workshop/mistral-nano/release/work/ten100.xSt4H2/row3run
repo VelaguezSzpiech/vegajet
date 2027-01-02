@@ -1,0 +1,3 @@
+set -eu
+gpuq explain --cards 0,1,2
+gpuq run --cards 0,1,2 --power-cap 175 --max-sec 60 --wait 30 --purpose nano-register --desc "Exchange exact FP16 through separate payload and release flags on two captured projections, 41 pairs over three ranks." -- python3 -IB row3sample.py "$1.jsonl" screen >"$1.log" 2>&1

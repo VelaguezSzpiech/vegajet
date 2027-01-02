@@ -1,0 +1,266 @@
+{
+  "model": "$AI_MODELS/flash-next-unsloth-ud-iq3xxs/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf",
+  "engine": "$MNT/coding/projects/mi50-clean/engines/llama-qwen4exp-mtp/bin/llama-cli",
+  "baseline_llama_bench": {
+    "pp512_tps": 185.49,
+    "pp2048_tps": 186.99,
+    "tg128_tps": 28.39
+  },
+  "roofline_2x_mi50": {
+    "active_gb_per_token": 5.18,
+    "combined_hbm2_gbs": 1720.0,
+    "theoretical_100pct_tps": 332.0,
+    "target_80pct_tps": 265.0
+  },
+  "goldens": [
+    {
+      "name": "math",
+      "prompt": "What is 84 * 3 / 2? Answer concisely.",
+      "output": ">        add a text file\n  /glob <pattern>     add text files using globbing pattern\n\n\n\n> What is 84 * 3 / 2? Answer concisely.\n\n[Start thinking]\n\nWe need answer concise. Compute 84*3/2 = 252/2=126. Final concise.\n[End thinking]\n\n126\n\n\nExiting...",
+      "sha256": "6ca1f8f65a4d9b8d15346ba16b58b1cb86bf898bd138a98521170f3243a4915a",
+      "duration_s": 23.425
+    },
+    {
+      "name": "tech",
+      "prompt": "Explain in two sentences why AMD gfx906 benefits from glc=1 slc=1 streaming loads during decode GEMV.",
+      "output": ">        add a text file\n  /glob <pattern>     add text files using globbing pattern\n\n\n\n> Explain in two sentences why AMD gfx906 benefits from glc=1 slc=1 streaming loads during decode GEMV.\n\n[Start thinking]\n\nWe need answer user: \"Explain in two sentences why AMD gfx906 benefits from glc=1 slc=1 streaming loads during decode GEMV.\" Need produce final two sentences. Need understand technical context. AMD gfx906 (Vega 20? MI50/MI6\n\n\nExiting...",
+      "sha256": "bfedbd8ac7621a6f9cbe82b592fac5f7c4ad01dd2d5baeccab274091bfa80e65",
+      "duration_s": 23.556
+    },
+    {
+      "name": "code",
+      "prompt": "Write a one-line Python function to compute the factorial of n.",
+      "output": ">        add a text file\n  /glob <pattern>     add text files using globbing pattern\n\n\n\n> Write a one-line Python function to compute the factorial of n.\n\n[Start thinking]\n\nWe need answer user: \"Write a one-line Python function to compute the factorial of n.\" Need provide concise. Need final. Could be lambda n: 1 if n==0 else n*factorial(n-1) but one-line function? Maybe def factorial(n): return __import__('math').factorial\n\n\nExiting...",
+      "sha256": "fea51496a299807d87a19588a7330a53d4ce6a691aecdcd5744c5fac7c0dcd28",
+      "duration_s": 23.314
+    }
+  ],
+  "token_goldens": [
+    {
+      "name": "math",
+      "prompt": "<|im_start|>user\nWhat is 84 * 3 / 2? Answer concisely.<|im_end|>\n<|im_start|>assistant\n<think>\n",
+      "prompt_tokens": [
+        248045,
+        846,
+        198,
+        3710,
+        369,
+        220,
+        23,
+        19,
+        348,
+        220,
+        18,
+        593,
+        220,
+        17,
+        30,
+        21134,
+        3413,
+        284,
+        943,
+        13,
+        248046,
+        198,
+        248045,
+        74455,
+        198,
+        248068,
+        198
+      ],
+      "output_tokens": [
+        760,
+        1156,
+        6587,
+        264,
+        4145,
+        33633,
+        21261,
+        25,
+        220,
+        23,
+        19,
+        348,
+        220,
+        18,
+        593,
+        220,
+        17,
+        13,
+        271,
+        23,
+        19,
+        348,
+        220,
+        18,
+        283,
+        220,
+        17,
+        20,
+        17,
+        198,
+        17,
+        20
+      ],
+      "output_text": "The user wants a simple arithmetic calculation: 84 * 3 / 2.\n\n84 * 3 = 252\n25",
+      "step0_top5_id_logprob": [
+        [
+          760,
+          -0.08802538365125656
+        ],
+        [
+          23,
+          -2.7599308490753174
+        ],
+        [
+          9764,
+          -4.659703731536865
+        ],
+        [
+          1596,
+          -5.460963726043701
+        ],
+        [
+          16,
+          -6.923309803009033
+        ]
+      ]
+    },
+    {
+      "name": "simple",
+      "prompt": "The capital of France is",
+      "prompt_tokens": [
+        760,
+        6511,
+        314,
+        9338,
+        369
+      ],
+      "output_tokens": [
+        11751,
+        13,
+        561,
+        6511,
+        314,
+        9564,
+        369,
+        19241,
+        13,
+        561,
+        6511,
+        314,
+        14898,
+        369,
+        21047,
+        13,
+        561,
+        6511,
+        314,
+        17163,
+        369,
+        23327,
+        13,
+        561,
+        6511,
+        314,
+        32208,
+        369,
+        77916,
+        13,
+        561,
+        6511
+      ],
+      "output_text": " Paris. The capital of Germany is Berlin. The capital of Italy is Rome. The capital of Spain is Madrid. The capital of Portugal is Lisbon. The capital",
+      "step0_top5_id_logprob": [
+        [
+          11751,
+          -0.5329424738883972
+        ],
+        [
+          271,
+          -2.637651205062866
+        ],
+        [
+          198,
+          -3.390497922897339
+        ],
+        [
+          264,
+          -3.52571177482605
+        ],
+        [
+          1076,
+          -4.0846943855285645
+        ]
+      ]
+    },
+    {
+      "name": "code",
+      "prompt": "def factorial(n):\n",
+      "prompt_tokens": [
+        727,
+        51184,
+        1393,
+        1590,
+        198
+      ],
+      "output_tokens": [
+        262,
+        413,
+        307,
+        606,
+        220,
+        15,
+        25,
+        198,
+        285,
+        460,
+        220,
+        16,
+        198,
+        262,
+        745,
+        25,
+        198,
+        285,
+        460,
+        307,
+        348,
+        51184,
+        1393,
+        12,
+        16,
+        8,
+        271,
+        727,
+        1822,
+        4406,
+        198,
+        262
+      ],
+      "output_text": "    if n == 0:\n        return 1\n    else:\n        return n * factorial(n-1)\n\ndef main():\n   ",
+      "step0_top5_id_logprob": [
+        [
+          262,
+          -0.049113087356090546
+        ],
+        [
+          720,
+          -4.258347511291504
+        ],
+        [
+          220,
+          -4.5762128829956055
+        ],
+        [
+          256,
+          -5.258301734924316
+        ],
+        [
+          1031,
+          -5.835178375244141
+        ]
+      ]
+    }
+  ]
+}

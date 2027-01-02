@@ -1,0 +1,232 @@
+diff -ruN base21/ops/kernels/q4/vj_q4_hc_ple.hip pref21src/ops/kernels/q4/vj_q4_hc_ple.hip
+--- base21/ops/kernels/q4/vj_q4_hc_ple.hip	2026-12-22 13:34:34.848802279 +0100
++++ pref21src/ops/kernels/q4/vj_q4_hc_ple.hip	2026-12-22 13:34:40.013897153 +0100
+@@ -648,10 +648,11 @@
+     const float* blk_in = VJ_GLOBAL_PTR(const float, a.hc.block_out) + uint64_t(m) * kD;
+     v[0] = blk_in[tid];
+     v[1] = blk_in[1024u + tid];
+-    if (!vegajet::m5n::ar_cells<2u>(a.ar, m, v)) return;
++    const bool ok = vegajet::m5n::ar_cells<2u>(a.ar, m, v);
+     s_blk[tid] = v[0];
+     s_blk[1024u + tid] = v[1];
+-    __syncthreads();
++    // Never leave other waves at a later barrier if only one cell timed out.
++    if (__syncthreads_or(!ok)) return;
+ 
+     // 4 groups of 256 threads = 1 group per HC stream s = 0..3!
+     const uint32_t s = tid >> 8;
+diff -ruN base21/ops/kernels/q4/vj_q4_moe_grp.hip pref21src/ops/kernels/q4/vj_q4_moe_grp.hip
+--- base21/ops/kernels/q4/vj_q4_moe_grp.hip	2026-12-22 13:33:47.000000000 +0100
++++ pref21src/ops/kernels/q4/vj_q4_moe_grp.hip	2026-12-22 13:34:48.907922019 +0100
+@@ -95,7 +95,7 @@
+ 
+     // Each thread tid = expert_id scans s_top[0..n_picks) and emits 1..8 chunks of up to 4 tokens!
+     if (tid < a.n_experts) {
+-        uint8_t cur_m[4], cur_s[4];
++        uint8_t cur_m[4]{}, cur_s[4]{};
+         uint32_t cnt = 0u;
+ #pragma unroll 1
+         for (uint32_t p = 0u; p < n_picks; ++p) {
+@@ -186,17 +186,17 @@
+             const uint32_t loc = (it << 2) + wave;
+             const uint32_t r_g = grp * 32u + loc;
+             const uint32_t r_u = a.ff + r_g;
+-            float g_acc[4], u_acc[4];
++            // Keep the four-way reduction tree, but don't dot padded copies of token 0.
++            float g_acc[4]{}, u_acc[4]{};
+             {
+                 uint4 w0, w1; uint32_t wh0, wh1, dm;
+                 load_w32<F>(swq, swh, swd, r_g, kD, lane, w0, w1, wh0, wh1, dm);
+                 Q4_SCHED_BARRIER();
+ #pragma unroll 1
+-                for (uint32_t t = 0u; t < 4u; ++t) {
+-                    const uint32_t tc = t < cnt ? t : 0u;
+-                    const uint4 x0 = s_xq[tc * 128u + (lane << 1)];
+-                    const uint4 x1 = s_xq[tc * 128u + ((lane << 1) | 1u)];
+-                    g_acc[t] = dot32_any<F>(w0, w1, wh0, wh1, dm, x0, x1, s_xd[tc * 64u + lane], s_xs[tc * 64u + lane]);
++                for (uint32_t t = 0u; t < cnt; ++t) {
++                    const uint4 x0 = s_xq[t * 128u + (lane << 1)];
++                    const uint4 x1 = s_xq[t * 128u + ((lane << 1) | 1u)];
++                    g_acc[t] = dot32_any<F>(w0, w1, wh0, wh1, dm, x0, x1, s_xd[t * 64u + lane], s_xs[t * 64u + lane]);
+                     Q4_SCHED_BARRIER();
+                 }
+             }
+@@ -205,11 +205,10 @@
+                 load_w32<F>(swq, swh, swd, r_u, kD, lane, w0, w1, wh0, wh1, dm);
+                 Q4_SCHED_BARRIER();
+ #pragma unroll 1
+-                for (uint32_t t = 0u; t < 4u; ++t) {
+-                    const uint32_t tc = t < cnt ? t : 0u;
+-                    const uint4 x0 = s_xq[tc * 128u + (lane << 1)];
+-                    const uint4 x1 = s_xq[tc * 128u + ((lane << 1) | 1u)];
+-                    u_acc[t] = dot32_any<F>(w0, w1, wh0, wh1, dm, x0, x1, s_xd[tc * 64u + lane], s_xs[tc * 64u + lane]);
++                for (uint32_t t = 0u; t < cnt; ++t) {
++                    const uint4 x0 = s_xq[t * 128u + (lane << 1)];
++                    const uint4 x1 = s_xq[t * 128u + ((lane << 1) | 1u)];
++                    u_acc[t] = dot32_any<F>(w0, w1, wh0, wh1, dm, x0, x1, s_xd[t * 64u + lane], s_xs[t * 64u + lane]);
+                     Q4_SCHED_BARRIER();
+                 }
+             }
+@@ -248,7 +247,7 @@
+ }
+ 
+ // 3. Grouped MoE + Shared Down GEMV: streams each unique expert's down weights ONCE across up to 4 tokens!
+-// Grid: (kD / 16, max_tasks) = (128, max_tasks), block: 256 threads (16 rows/WG, 16 lanes/row).
++// TP3 shards have only 5 or 6 blocks per row: 8 lanes/row, 32 rows/WG. Full width uses 16 lanes.
+ template <uint32_t ExpFmt, uint32_t ShFmt>
+ __device__ __forceinline__ void moe_dn_grp_impl(const MoeGrpDownKA& a) {
+     __shared__ uint4 s_hq[4u * 32u];   // 2048 B
+@@ -285,9 +284,9 @@
+     }
+     __syncthreads();
+ 
+-    const uint32_t local_r = tid >> 4;
+-    const uint32_t g = tid & 15u;
+-    const uint32_t row = (wg << 4) + local_r;
++    const bool narrow = a.ff <= 256u;
++    const uint32_t g = tid & (narrow ? 7u : 15u);
++    const uint32_t row = ((wg << 8) + tid) >> (narrow ? 3u : 4u);
+     if (row >= kD) return;
+ 
+     auto run_fmt = [&](auto fmt_tag, const void* wq_p, const void* wh_p, const void* wd_p) {
+@@ -296,7 +295,10 @@
+         const Srd swd = make_srd(wd_p, kD * row_d_bytes<F>(a.ff));
+         const Srd swh = row_h_bytes<F>(a.ff) ? make_srd(wh_p, kD * row_h_bytes<F>(a.ff)) : swd;
+         uint4 w0, w1; uint32_t wh0, wh1, dm;
+-        if (g < nb) load_w32<F>(swq, swh, swd, row, a.ff, g, w0, w1, wh0, wh1, dm);
++        // Rows vary within the wave. Flatten into the vector block offset
++        // to avoid a scalar-address waterfall for each of the eight rows.
++        const uint32_t block = row * nb + g;
++        if (g < nb) load_w32<F>(swq, swh, swd, 0u, a.ff, block, w0, w1, wh0, wh1, dm);
+         Q4_SCHED_BARRIER();
+ #pragma unroll 1
+         for (uint32_t t = 0u; t < cnt; ++t) {
+@@ -306,7 +308,7 @@
+                 const uint4 x1 = s_hq[t * 32u + ((g << 1) | 1u)];
+                 part = dot32_any<F>(w0, w1, wh0, wh1, dm, x0, x1, s_hd[t * 16u + g], s_hs[t * 16u + g]);
+             }
+-            const float val = sum16_dpp(part) * s_w[t];
++            const float val = (narrow ? vjred::sum8_dpp(part) : sum16_dpp(part)) * s_w[t];
+             if (g == 0u) {
+                 const uint64_t dst_off = (uint64_t(s_tk.m[t]) * 9u + s_tk.slot[t]) * kD + row;
+                 VJ_GLOBAL_PTR(float, a.slot_out)[dst_off] = val;
+diff -ruN base21/tests/test_q4_tp3.cpp pref21src/tests/test_q4_tp3.cpp
+--- base21/tests/test_q4_tp3.cpp	2026-12-22 13:34:34.848802279 +0100
++++ pref21src/tests/test_q4_tp3.cpp	2026-12-22 13:34:53.615545361 +0100
+@@ -5,6 +5,7 @@
+ #include "ops/kernels/q4/vj_q4_gemv.hip"
+ #include "ops/kernels/q4/vj_q4_hc_ple.hip"
+ #include "ops/kernels/q4/vj_q4_kquant.hip"
++#include "ops/kernels/q4/vj_q4_moe_grp.hip"
+ #include "ops/kernels/q4/vj_q4_tp3_fused.hip"
+ 
+ #include <sys/mman.h>
+@@ -47,6 +48,45 @@
+     return std::sqrt(d / (s + 1e-30));
+ }
+ 
++// Sliding top-8 sets give the planner tasks of every length 1..4.
++static bool check_grouped(uint32_t ff) {
++    constexpr uint32_t m = 4, ne = 11;
++    const uint32_t n = 9u * m * ff, size = kD * ff;
++    auto* ids = shared<uint32_t>(8 * m);
++    for (uint32_t i = 0; i < 8 * m; ++i) ids[i] = i / 8 + i % 8;
++    MoeTask tasks[36]{};
++    uint32_t count = 0;
++    MoePlanKA plan{addr(ids), addr(tasks), addr(&count), m, ne, 8, 0};
++    emu::launch(1, 1, 1, 256, [&] { vj_q4_moe_plan(plan); });
++    if (count != ne + 1) return false;
++    MoeUpKKA up{addr(bytes(ne * size)), addr(bytes(ne * size / 4)), addr(halves(ne * size / 8, .001f)),
++                addr(codes(2 * size)), 0, addr(halves(size / 16, .001f)),
++                addr(codes(m * kD)), addr(normal(m * 64, .01f)), addr(bytes(m * 256)), addr(ids),
++                addr(shared<int8_t>(n)), addr(shared<float>(n / 32)), addr(shared<int32_t>(n / 32)), m, ff, kWFmtQ5K, kWFmtQ8};
++    emu::launch(ff / 32, 9 * m, 1, 256, [&] { vj_q4_moe_up_q5k_q8(up); });
++    MoeGrpUpKA gu{up.exp_wq, up.exp_wh, up.exp_wd, up.sh_wq, up.sh_wh, up.sh_wd,
++                  up.xq, up.xd, up.xs, addr(tasks), addr(&count), addr(shared<int8_t>(n)),
++                  addr(shared<float>(n / 32)), addr(shared<int32_t>(n / 32)), ff, 0};
++    emu::launch(ff / 32, count, 1, 256, [&] { vj_q4_moe_up_grp_q5k_q8(gu); });
++    auto same = [](uint64_t a, uint64_t b, size_t len) { return !memcmp(reinterpret_cast<void*>(a), reinterpret_cast<void*>(b), len); };
++    if (!same(up.h_xq, gu.h_xq, n) || !same(up.h_xd, gu.h_xd, n / 8) || !same(up.h_xs, gu.h_xs, n / 8)) return false;
++    // Unit coefficients keep the separate kernel's FMAs exact relative to slot reduction.
++    float weights[8 * m];
++    std::fill_n(weights, 8 * m, 1.f);
++    auto *ref = shared<float>(m * kD), *out = shared<float>(m * kD);
++    MoeDownKKA dn{addr(bytes(ne * size / 2)), addr(bytes(ne * size / 4)), addr(halves(ne * size / 16, .001f)),
++                  addr(codes(size)), 0, addr(halves(size / 32, .001f)), up.h_xq, up.h_xd, up.h_xs,
++                  addr(ids), addr(weights), addr(weights), addr(ref), m, ff, kWFmtQ6K, kWFmtQ8};
++    emu::launch(kD / 16, m, 1, 256, [&] { vj_q4_moe_down_q6k_q8(dn); });
++    MoeGrpDownKA gd{dn.exp_wq, dn.exp_wh, dn.exp_wd, dn.sh_wq, dn.sh_wh, dn.sh_wd,
++                    gu.h_xq, gu.h_xd, gu.h_xs, dn.top_w, dn.sh_gate, addr(tasks), addr(&count),
++                    addr(shared<float>(9 * m * kD)), ff, 0};
++    emu::launch(kD / 32, count, 1, 256, [&] { vj_q4_moe_dn_grp_q6k_q8(gd); });
++    MoeReduceKA reduce{gd.slot_out, addr(out), m, 0};
++    emu::launch(kD / 256, m, 1, 256, [&] { vj_q4_moe_reduce(reduce); });
++    return !memcmp(ref, out, m * kD * sizeof(float));
++}
++
+ int main() {
+     constexpr uint32_t kStride = 32u * 1024u;
+     const uint32_t heads[3] = {12, 10, 10}, ffs[3] = {192, 160, 160};
+@@ -196,6 +236,7 @@
+                                            kind == 0 ? "attention product" : kind == 1 ? "experts Q5_K" : "experts Q6_K", cards, rows, r, e, codes_off, ok ? "" : "  FAIL");
+         }
+     }
++    for (uint32_t ff : {160u, 192u}) if (!check_grouped(ff)) { std::printf("grouped mismatch ff=%u\n", ff); ++bad; }
+     std::printf(bad ? "FAILED: %d\n" : "merged launches agree with the separate ones\n", bad);
+     return bad ? 1 : 0;
+ }
+diff -ruN base21/tools/q4/q4_runtime.hpp pref21src/tools/q4/q4_runtime.hpp
+--- base21/tools/q4/q4_runtime.hpp	2026-12-22 13:34:34.848802279 +0100
++++ pref21src/tools/q4/q4_runtime.hpp	2026-12-22 13:34:40.013897153 +0100
+@@ -208,7 +208,11 @@
+     float* ar_inbox = nullptr;
+     uint32_t* ar_flags = nullptr;
+     uint32_t* ar_status = nullptr;
+-    uint64_t* ar_cells = nullptr; // [3 peers, kMaxBatch * 1024] u64 self-validating BAR0 cells
++    // A faster peer can start tag n+1 while this card is still reading tag n.
++    // Keep distinct full-size banks even for a 32-row prefill chunk.
++    static constexpr size_t cell_stride = 2u * kMaxBatch * 1024u;
++    static constexpr size_t cell_bytes = vegajet::m5n::kArRanks * cell_stride * sizeof(uint64_t);
++    uint64_t* ar_cells = nullptr; // [peer, tag parity, row, cell]
+ 
+     // Persistent KV / SSM / Conv / PLE caches for max_seqs chats!
+     struct LinCache {
+@@ -297,8 +301,8 @@
+         if (use_ar) {
+             ar_inbox = static_cast<float*>(q.alloc_uncached(2u * vegajet::m5n::kArRanks * vegajet::m5n::kArCap * 4u));
+             ar_flags = static_cast<uint32_t*>(q.alloc_uncached(vegajet::m5n::kArRanks * vegajet::m5n::kArChunks * 16u * 4u));
+-            ar_cells = static_cast<uint64_t*>(q.alloc_uncached(vegajet::m5n::kArRanks * kMaxBatch * 1024u * 8u));
+-            std::memset(ar_cells, 0, vegajet::m5n::kArRanks * kMaxBatch * 1024u * 8u);
++            ar_cells = static_cast<uint64_t*>(q.alloc_uncached(cell_bytes));
++            std::memset(ar_cells, 0, cell_bytes);
+         }
+ 
+         // Persistent caches
+@@ -448,7 +452,7 @@
+         if (ranks <= 1u || ar_tag < 64000u) return;
+         drop_prepared();
+         for (uint32_t r = 0; r < ranks; ++r)
+-            std::memset(rs[r].ar_cells, 0, vegajet::m5n::kArRanks * kMaxBatch * 1024u * 8u);
++            std::memset(rs[r].ar_cells, 0, RankState::cell_bytes);
+         ar_tag = 1u;
+     }
+ 
+@@ -640,7 +644,8 @@
+     }
+     // Two banks in turn while they fit: a card that is one exchange ahead must not overwrite cells its peers have not read yet.
+     void set_cells(vegajet::m5n::AllreduceKA& ar, uint32_t r, uint32_t M, uint32_t tag) {
+-        const size_t stride = kMaxBatch * 1024u, bank = 2u * M <= kMaxBatch && (tag & 1u) ? stride / 2u : 0u;
++        constexpr size_t stride = RankState::cell_stride;
++        const size_t bank = (tag & 1u) * (stride / 2u);
+         ar.status = rs[r].ar_status;
+         ar.me = r;
+         ar.count = M * kD;
+@@ -690,7 +695,7 @@
+             const auto& kd = (L.exp_down.fmt == kWFmtQ6K) ? R.k.moe_dn_grp_q6k_q8
+                            : (L.exp_down.fmt == kWFmtQ5K) ? (L.sh_down.fmt == kWFmtQ5K ? R.k.moe_dn_grp_q5k_q5k : R.k.moe_dn_grp_q5k_q8)
+                            : (L.sh_down.fmt == kWFmtQ4 ? R.k.moe_dn_grp_q4_q4 : R.k.moe_dn_grp_q4_q8);
+-            R.q.dispatch(kd, dka, true, kD / 16u, max_tasks, 1, 256);
++            R.q.dispatch(kd, dka, true, kD / (ff <= 256u ? 32u : 16u), max_tasks, 1, 256);
+ 
+             MoeReduceKA rka{R.moe_slot_out, R.blk_out, M, 0};
+             R.q.dispatch(R.k.moe_reduce, rka, true, kD / 256u, M, 1, 256);

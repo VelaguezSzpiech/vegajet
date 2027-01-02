@@ -1,0 +1,3 @@
+# the arm of the released decode engine with drafts (N8 of decode3/work/verify/climb8-arms.sh with the letters of climb7-run.sh), written out; checked against its source by merged_checks.sh
+ARM=ffn+dense+slice+site4+early+screen+q8attn+engram+grids+q8s+units+iq2+beside+lin+split_r2+gu64+downsl+engram3@card@lines@site5@k4@many@attn@rsplit@exp@share@few@onelist@relay@pair@rmc@walk@once@rmq@ktrips@query@last@trips@in16@gate1@trips2@soon@spec8hsjkw@copy@ram@first8@keep@ring5@downrt
+DRAFT=(--draft /srv/ai/work/hy4.1-flash-dfly2.1/model-00132-of-00132.safetensors --draft-q8 /srv/ai/work/hy41-draft-q8/dfly2.1-q8_0.safetensors --spec-conf 0.80)

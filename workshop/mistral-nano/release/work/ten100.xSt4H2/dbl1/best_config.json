@@ -1,0 +1,19 @@
+{
+  "id": "v003",
+  "macros": {
+    "ROWS": 8,
+    "SPLIT_K": 8,
+    "PIPE": 0,
+    "LOCK": 0,
+    "RB": 8,
+    "COLS": 1,
+    "GENERIC": 0
+  },
+  "ok": true,
+  "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/dbl1/v003.hsaco",
+  "compile_ms": 1536.0,
+  "vgpr": 48,
+  "lds": 8192,
+  "text": 5532,
+  "x4_per_wait": 0.0
+}

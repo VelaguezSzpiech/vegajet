@@ -1,0 +1,534 @@
+diff --git a/ops/kernels/vj_hy41_dense_m12.hiph b/ops/kernels/vj_hy41_dense_m12.hiph
+index a5a614e..46843d6 100644
+--- a/ops/kernels/vj_hy41_dense_m12.hiph
++++ b/ops/kernels/vj_hy41_dense_m12.hiph
+@@ -8,7 +8,6 @@
+ #define DENSE12_ARGS(type) const type& args = ka
+ #else
+ #define DENSE12_ENTRY extern "C" __global__ __launch_bounds__(512, 2) __attribute__((amdgpu_num_vgpr(40)))
+-// Keep variable segment and cache indices in the kernarg address space.
+ #define DENSE12_ARGS(type) const auto& args = *reinterpret_cast<const type*>(__builtin_amdgcn_kernarg_segment_ptr())
+ #endif
+ 
+@@ -17,126 +16,154 @@ namespace dense12 {
+ using namespace vegajet::hy41;
+ using simd::gp;
+ 
+-// Wave 2*i and 2*i+1 own the same K token rows but adjacent logical
+-// partitions of the k4 dot. All four teams load disjoint 16-byte stripes.
++// Two teams of four waves. Each team streams the same weights for four
++// different tokens; the two waves reading a given record are neighbours.
++// A round covers eight logical k4 partitions, two per physical wave.
+ struct Wave {
+     uint32_t lane = threadIdx.x & 63u;
+-    uint32_t parity = q8s::uniform((threadIdx.x >> 6) & 1u);
+-    uint32_t team = q8s::uniform(threadIdx.x >> 7);
++    uint32_t team = q8s::uniform((threadIdx.x >> 6) & 1u);
++    uint32_t id = q8s::uniform(threadIdx.x >> 7);
+ };
+ struct Tile {
+-    uint4 q[2][4][64];
+-    uint32_t s[2][64];
+-    float side[12][64]; // odd wave -> even wave; subsequently q for K_b
++    float mail[2][4][3][2][64];
+ };
+-static_assert(sizeof(Tile) == 11776);
++static_assert(sizeof(Tile) == 12288);
+ 
+-template <uint32_t K> struct Inputs {
+-    q8s::C<float> x[K];
+-    __device__ __forceinline__ Inputs(uint64_t base, uint32_t stride, uint32_t rows, Wave w) {
+-        UN for (uint32_t r = 0; r < K; ++r) {
+-            const uint32_t m = w.team * K + r;
+-            x[r] = q8s::cp(base) + uint64_t(m < rows ? m : 0u) * stride;
++// Row 0 in registers is always this wave's own token. The other three
++// belong to its XOR peers. Alias absent inputs to row zero, never padding.
++struct Inputs {
++    q8s::C<float> x[4];
++    __device__ __forceinline__ Inputs(uint64_t base, uint32_t stride, uint32_t rows, uint32_t m) {
++        UN for (uint32_t r = 0; r < 4; ++r) {
++            const uint32_t row = m ^ r;
++            x[r] = q8s::cp(base) + uint64_t(row < rows ? row : 0u) * stride;
+         }
+     }
++    __device__ __forceinline__ Buf<4, 4> ask4(uint32_t col) const {
++        Buf<4, 4> b;
++        UN for (uint32_t r = 0; r < 4; ++r) b.r[r] = ask1<4>(x[r] + col);
++        return b;
++    }
+ };
+ 
+-// The first barrier protects the previous LDS reads; the load above it
+-// does not depend on them. A missing odd record at the q/rem boundary
+-// participates in both barriers but must issue no global load.
+-__device__ __forceinline__ void publish(Tile& lds, Wave w, uint4 q, uint32_t s) {
+-    __syncthreads();
+-    lds.q[w.parity][w.team][w.lane] = q;
+-    if (!w.team) lds.s[w.parity][w.lane] = s;
+-    __syncthreads();
+-}
+-__device__ __forceinline__ void stage(Tile& lds, Wave w, uint64_t addr, bool valid) {
+-    const uint4 q = valid ? q8s::load_q(addr, w.team) : uint4{};
+-    const uint32_t s = valid && !w.team ? q8s::load_s(addr) : 0u;
+-    publish(lds, w, q, s);
+-}
+-
+-template <uint32_t K>
+-__device__ __forceinline__ void dot16x(uint4 q, const Inputs<K>& in, uint32_t col, float (&d)[K]) {
++__device__ __forceinline__ void dot16(uint4 q, const Inputs& in, uint32_t col, Buf<4, 4>& x, float (&d)[4], bool more) {
+     const uint32_t words[4] = {q.x, q.y, q.z, q.w};
+-    UN for (uint32_t h = 0; h < 2; ++h) {
+-        Buf<K, 8> x;
+-        UN for (uint32_t r = 0; r < K; ++r) x.r[r] = ask1<8>(in.x[r] + col + 8u * h);
+-        UN for (uint32_t j = 0; j < 2; ++j) {
+-            float a[K][4];
+-            UN for (uint32_t r = 0; r < K; ++r)
+-                UN for (uint32_t i = 0; i < 4; ++i) a[r][i] = x.r[r][j * 4 + i];
+-            dot4k<true, K>(words[2 * h + j], a, d);
+-        }
++    UN for (uint32_t i = 0; i < 4; ++i) {
++        settle(x.r);
++        const auto use = x;
++        if (i != 3 || more) x = in.ask4(col + i * 4 + 4);
++        __builtin_amdgcn_sched_barrier(0);
++        float a[4][4];
++        UN for (uint32_t r = 0; r < 4; ++r)
++            UN for (uint32_t j = 0; j < 4; ++j) a[r][j] = use.r[r][j];
++        dot4k<true, 4>(words[i], a, d);
+         __builtin_amdgcn_sched_barrier(0);
+     }
+ }
+ 
+-// Do not sum a pair first: k4's final reduction is a left fold. The
+-// next publish (or the explicit barrier before writing normalized Q)
+-// separates the final read here from any reuse of side.
+-template <uint32_t K>
+-__device__ __forceinline__ void join(Tile& lds, Wave w, const float (&v)[K], float (&sum)[K], bool first) {
+-    if (w.parity) UN for (uint32_t r = 0; r < K; ++r) lds.side[w.team * K + r][w.lane] = v[r];
+-    __syncthreads();
+-    if (!w.parity) UN for (uint32_t r = 0; r < K; ++r) {
+-        const float even = first ? v[r] : sum[r] + v[r];
+-        sum[r] = even + lds.side[w.team * K + r][w.lane];
+-    }
++// k4 scalar double buffer and rolling 16-byte vector refills. Four
++// columns per buffer keep both buffers and the tail pointers in SGPRs.
++__device__ __forceinline__ void project(uint64_t addr, const Inputs& in, uint32_t first,
++                                       uint32_t n, float (&v)[4]) {
++    if (!n) return;
++    uint32_t col = first * 64;
++    addr += first * kQ8sRec;
++#ifndef HY41_EMU
++    asm volatile("" : "+s"(addr));
++#endif
++    auto x = in.ask4(col);
++    __builtin_amdgcn_sched_barrier(0);
++    auto rec = q8s::load_rec(addr);
++    const auto record = [&](bool more) {
++        const uint32_t s = rec.s;
++        UN for (uint32_t h = 0; h < 2; ++h) {
++            float d[4]{};
++            UN for (uint32_t p = h * 2; p < h * 2 + 2; ++p) {
++                dot16(rec.q[p], in, col + p * 16, x, d, p != 3 || more);
++                if (more) {
++                    // Issue the next scales before the payload, so using
++                    // them at column 32 doesn't drain the later refills.
++                    if (!p) rec.s = q8s::load_s(addr + kQ8sRec);
++                    rec.q[p] = q8s::load_q(addr + kQ8sRec, p);
++                }
++                __builtin_amdgcn_sched_barrier(0);
++            }
++            UN for (uint32_t r = 0; r < 4; ++r) v[r] = q8s::scaled(d[r], s, h, v[r]);
++        }
++    };
++    // Split off the last record so the streaming refills are unconditional.
++#pragma nounroll
++    for (; n > 1; --n, col += 64, addr += kQ8sRec) record(true);
++    record(false);
+ }
+ 
+-template <uint32_t K, uint32_t W>
+-__device__ __forceinline__ void project(Tile& lds, Wave w, uint64_t addr, const Inputs<K>& in,
+-                                       uint32_t q, uint32_t rem, float (&sum)[K]) {
+-#pragma nounroll
+-    for (uint32_t j = 0; j < W; j += 2) {
+-        const uint32_t first = q8s_first(j + w.parity, q, rem);
+-        const uint32_t n = q8s_count(j + w.parity, q, rem);
+-        float v[K]{};
++// Exchange six floats per lane. On alternate rounds transpose the mailbox:
++// the reader of a slot is its sole writer in the next round, so no second
++// barrier is needed to protect the reads. Keep the diagonal in registers.
++__device__ __forceinline__ void send(Tile& lds, Wave w, uint32_t turn, uint32_t i, const float (&v)[4]) {
++#ifndef HY41_EMU
++    // Keep mailbox offsets out of the scalar activation live range.
++    asm volatile("" : "+s"(w.id), "+s"(turn));
++#endif
++    UN for (uint32_t r = 1; r < 4; ++r)
++        lds.mail[w.team][w.id ^ (turn ? r : 0u)][r-1][i][w.lane] = v[r];
++}
++
++// All waves participate, even for an empty team in the last round. Keep
++// the two local parts in a shift register (dynamic indexing uses scratch).
++// Fold in partition order, never as pair sums: k4 rounds after each add.
++template <class Dot>
++__device__ __forceinline__ float reduce(Tile& lds, Wave& w, uint32_t turn, float sum, bool first, Dot dot) {
++    float local[2]{};
+ #pragma nounroll
+-        for (uint32_t i = 0; i < q8s_count(j, q, rem); ++i) {
+-            const uint32_t rec = first + i;
+-            stage(lds, w, addr + rec * kQ8sRec, i < n);
+-            if (i < n) {
+-                const uint32_t s = lds.s[w.parity][w.lane];
+-                UN for (uint32_t h = 0; h < 2; ++h) {
+-                    float d[K]{};
+-                    UN for (uint32_t p = 2 * h; p < 2 * h + 2; ++p)
+-                        dot16x<K>(lds.q[w.parity][p][w.lane], in, rec * 64 + p * 16, d);
+-                    UN for (uint32_t r = 0; r < K; ++r) v[r] = q8s::scaled(d[r], s, h, v[r]);
+-                }
+-            }
++    for (uint32_t i = 0; i < 2; ++i) {
++        float v[4]{};
++        dot(w.id * 2 + i, v);
++        local[0] = local[1];
++        local[1] = v[0];
++        send(lds, w, turn, i, v);
++    }
++    __syncthreads();
++    uint32_t id = w.id;
++#ifndef HY41_EMU
++    asm volatile("" : "+s"(id), "+s"(turn));
++#endif
++    UN for (uint32_t j = 0; j < 4; ++j) {
++        const uint32_t peer = id ^ j;
++        UN for (uint32_t i = 0; i < 2; ++i) {
++            const float v = peer ? lds.mail[w.team][turn ? id : j][peer-1][i][w.lane] : local[i];
++            sum = first && j == 0 && i == 0 ? v : sum + v;
+         }
+-        if (!q8s_count(j, q, rem)) __syncthreads(); // no publish for an empty pair
+-        join<K>(lds, w, v, sum, j == 0);
+     }
++    return sum;
+ }
+ 
+-template <uint32_t K, uint32_t W, class A>
+-__device__ __forceinline__ void rows(Tile& lds, const A& args) {
++template <uint32_t W, class A>
++__device__ __forceinline__ void q8s_rows(Tile& lds, const A& args) {
+     const auto& a = args.base;
++    if (!args.rows || args.rows > 12 || a.nseg > 4 || a.x_step != kMaxValueCols ||
++        !a.recs || a.recs > kMaxValueCols / 64 || a.q != a.recs / W || a.rem != a.recs % W) return;
+     const uint32_t g = blockIdx.x;
+     uint32_t seg = 0;
+     while (seg < a.nseg && g >= a.wg_end[seg]) ++seg;
+     if (seg >= a.nseg) return;
+     const uint32_t t = g - (seg ? a.wg_end[seg-1] : 0u);
++    const uint64_t addr = a.w[seg] + uint64_t(t) * a.recs * kQ8sRec;
+     Wave w;
+-    Inputs<K> in(a.x, a.x_step, args.rows, w);
+-    float sum[K]{};
+-    project<K, W>(lds, w, a.w[seg] + uint64_t(t) * a.recs * kQ8sRec, in, a.q, a.rem, sum);
+-    if (!w.parity) UN for (uint32_t r = 0; r < K; ++r) {
+-        const uint32_t m = w.team * K + r;
+-        if (m < args.rows) gp<float>(a.y[seg])[m * a.y_step[seg] + t * 64 + w.lane] = sum[r];
++    float sum = 0;
++#pragma nounroll
++    for (uint32_t round = 0; round < ((args.rows + 7) / 8) * (W / 8); ++round) {
++        const uint32_t half = round % (W / 8), turn = round & 1;
++        const uint32_t m = round / (W / 8) * 8 + w.team * 4 + w.id;
++        Inputs in(a.x, kMaxValueCols, args.rows, m);
++        sum = reduce(lds, w, turn, sum, !half, [&](uint32_t j, float (&v)[4]) {
++            j += half * 8;
++            if ((m & ~3u) < args.rows)
++                project(addr, in, q8s_first(j, a.q, a.rem), q8s_count(j, a.q, a.rem), v);
++        });
++        if (half == W / 8 - 1 && m < args.rows)
++            gp<float>(a.y[seg])[m * a.y_step[seg] + t * 64 + w.lane] = sum;
+     }
+ }
+-
+-template <uint32_t W, class A>
+-__device__ __forceinline__ void q8s_rows(Tile& lds, const A& args) {
+-    const auto& a = args.base;
+-    if (!args.rows || args.rows > 12 || a.nseg > 4 || a.x_step != kMaxValueCols ||
+-        !a.recs || a.recs > kMaxValueCols / 64 || a.q != a.recs / W || a.rem != a.recs % W) return;
+-    if (args.rows <= 8) rows<2, W>(lds, args);
+-    else rows<3, W>(lds, args);
+-}
+ } // namespace dense12
+ } // namespace
+diff --git a/ops/kernels/vj_hy41_rmq_m12.hip b/ops/kernels/vj_hy41_rmq_m12.hip
+index c135322..970de49 100644
+--- a/ops/kernels/vj_hy41_rmq_m12.hip
++++ b/ops/kernels/vj_hy41_rmq_m12.hip
+@@ -5,60 +5,78 @@
+ 
+ namespace {
+ namespace dense12 {
+-template <uint32_t K>
++// After the exchange a wave owns all 64 Q values of one token. Broadcast
++// directly from its lanes, reusing each scalar across two K_b tiles.
++// This also leaves the exchange mailboxes free for the M>8 tail.
++__device__ __forceinline__ void key(uint64_t addr, float q, simd::G<float> out) {
++    constexpr uint32_t step = 3 * kQ8sRec;
++#pragma nounroll
++    for (uint32_t tile = 0; tile < 8; tile += 2) {
++        uint32_t s[2];
++        float v[2]{};
++        UN for (uint32_t r = 0; r < 2; ++r) s[r] = q8s::load_s(addr + (tile + r) * step);
++        uint4 packet[2][2];
++        const auto load = [&](uint32_t p) {
++            UN for (uint32_t r = 0; r < 2; ++r)
++                packet[p & 1][r] = q8s::load_q(addr + (tile + r) * step, p);
++        };
++        load(0);
++        __builtin_amdgcn_sched_barrier(0);
++        UN for (uint32_t h = 0; h < 2; ++h) {
++            float d[2]{};
++            UN for (uint32_t p = h * 2; p < h * 2 + 2; ++p) {
++                if (p < 3) load(p + 1);
++                __builtin_amdgcn_sched_barrier(0);
++                UN for (uint32_t i = 0; i < 4; ++i) {
++                    const uint32_t c = p * 16 + i * 4;
++                    const float x[4] = {lane_of(q, c), lane_of(q, c+1), lane_of(q, c+2), lane_of(q, c+3)};
++                    UN for (uint32_t r = 0; r < 2; ++r) {
++                        const auto b = packet[p & 1][r];
++                        const uint32_t words[4] = {b.x, b.y, b.z, b.w};
++                        d[r] = q8s::dot4s(words[i], x[0], x[1], x[2], x[3], d[r]);
++                    }
++                }
++                __builtin_amdgcn_sched_barrier(0);
++            }
++            UN for (uint32_t r = 0; r < 2; ++r) v[r] = q8s::scaled(d[r], s[r], h, v[r]);
++        }
++        UN for (uint32_t r = 0; r < 2; ++r) out[(tile + r) * 64] = v[r];
++    }
++}
++
+ __device__ __forceinline__ void rmq(Tile& lds, const RmqM12KA& a, uint32_t h, uint32_t t) {
+     Wave w;
+-    const uint32_t first = w.team * K;
+-    const auto out = gp<float>(a.part) + h * kLinRow + t * kKvRank + w.lane;
+-    float q[K]{};
+-    Inputs<K> in(a.qd, a.qd_step * 16u, a.rows, w);
+-    project<K, 8>(lds, w, a.q_b + (h * 4 + t) * 16 * kQ8sRec, in, 2, 0, q);
+-    // Finish reading the last odd partition before reusing side as Q.
+-    __syncthreads();
+-    if (!w.parity) UN for (uint32_t r = 0; r < K; ++r) {
+-        const uint32_t m = first + r;
++    const uint64_t addr = a.q_b + (h * 4 + t) * 16 * kQ8sRec;
++#pragma nounroll
++    for (uint32_t round = 0; round < (a.rows + 7) / 8; ++round) {
++        const uint32_t m = round * 8 + w.team * 4 + w.id;
++        uint32_t stride = a.qd_step;
++#ifndef HY41_EMU
++        asm volatile("" : "+s"(stride));
++#endif
++        const float q = reduce(lds, w, round, 0.f, true, [&](uint32_t j, float (&v)[4]) {
++            if ((m & ~3u) < a.rows) {
++                uint32_t row = m, first = j * 2;
++#ifndef HY41_EMU
++                asm volatile("" : "+s"(row), "+s"(first));
++#endif
++                Inputs in(a.qd, stride * 16u, a.rows, row);
++                project(addr, in, first, 2, v);
++            }
++        });
+         if (m >= a.rows) continue;
+-        const float y = q[r] * lin_scale(a.qd + uint64_t(m) * a.qd_step * 64);
++#ifndef HY41_EMU
++        // Do not carry output address arithmetic through the Q dot.
++        asm volatile("" : "+s"(h), "+s"(t), "+v"(w.lane));
++#endif
++        const float y = q * lin_scale(a.qd + uint64_t(m) * stride * 64);
++        const auto out = gp<float>(a.part) + uint64_t(m) * a.part_step * 16 + h * kLinRow + t * kKvRank + w.lane;
+         if (t == 3) {
+             const auto cs = gp<const float>(a.rope) + uint64_t(m) * a.rope_step * 16 + (w.lane & ~1u);
+             const float other = flip<1>(y);
+-            out[uint64_t(m) * a.part_step * 16] = w.lane & 1 ? y * cs[0] + other * cs[1] : y * cs[0] - other * cs[1];
++            *out = w.lane & 1 ? y * cs[0] + other * cs[1] : y * cs[0] - other * cs[1];
+         } else {
+-            lds.side[m][w.lane] = y;
+-        }
+-    }
+-    if (t == 3) return;
+-
+-    // First publish's barrier also publishes Q. Adjacent waves now own
+-    // disjoint K_b output tiles, so there is no further partition sum.
+-#pragma nounroll
+-    for (uint32_t j = 0; j < 8; j += 2) {
+-        const uint32_t tile = j + w.parity;
+-        stage(lds, w, a.k_b + ((h * 8 + tile) * 3 + t) * kQ8sRec, true);
+-        const uint32_t s = lds.s[w.parity][w.lane];
+-        float v[K]{};
+-        UN for (uint32_t half = 0; half < 2; ++half) {
+-            float d[K]{};
+-            UN for (uint32_t p = 2 * half; p < 2 * half + 2; ++p) {
+-                const uint4 packet = lds.q[w.parity][p][w.lane];
+-                const uint32_t words[4] = {packet.x, packet.y, packet.z, packet.w};
+-                UN for (uint32_t i = 0; i < 4; ++i) {
+-                    float x[K][4];
+-                    UN for (uint32_t r = 0; r < K; ++r) {
+-                        const uint32_t m = first + r;
+-                        UN for (uint32_t c = 0; c < 4; ++c)
+-                            x[r][c] = lds.side[m < a.rows ? m : 0u][p * 16 + i * 4 + c];
+-                    }
+-                    __builtin_amdgcn_sched_barrier(0);
+-                    dot4k<false, K>(words[i], x, d);
+-                    __builtin_amdgcn_sched_barrier(0);
+-                }
+-            }
+-            UN for (uint32_t r = 0; r < K; ++r) v[r] = q8s::scaled(d[r], s, half, v[r]);
+-        }
+-        UN for (uint32_t r = 0; r < K; ++r) {
+-            const uint32_t m = first + r;
+-            if (m < a.rows) out[uint64_t(m) * a.part_step * 16 + tile * 64] = v[r];
++            key(a.k_b + (h * 24 + t) * kQ8sRec, y, out);
+         }
+     }
+ }
+@@ -71,11 +89,10 @@ DENSE12_ENTRY void vj_hy41_rmq_m12(RmqM12KA ka) {
+     const uint32_t g = blockIdx.x, nh = args.nh;
+     if (!args.rows || args.rows > 12 || !nh || nh > 32 || g >= rmq_m12_groups(args)) return;
+     if (g >= 4 * nh) {
+-        lin_row(rmq_m12_row(args, g - 4 * nh), lds.side[0]);
++        lin_row(rmq_m12_row(args, g - 4 * nh), lds.mail[0][0][0][0]);
+         return;
+     }
+     const uint32_t h = g < 3 * nh ? g / 3 : g - 3 * nh;
+     const uint32_t t = g < 3 * nh ? g % 3 : 3;
+-    if (args.rows <= 8) dense12::rmq<2>(lds, args, h, t);
+-    else dense12::rmq<3>(lds, args, h, t);
++    dense12::rmq(lds, args, h, t);
+ }
+diff --git a/ops/kernels/vj_hy41_rows_lane8_m12.hip b/ops/kernels/vj_hy41_rows_lane8_m12.hip
+index 7719afd..ec678f4 100644
+--- a/ops/kernels/vj_hy41_rows_lane8_m12.hip
++++ b/ops/kernels/vj_hy41_rows_lane8_m12.hip
+@@ -3,64 +3,38 @@
+ 
+ namespace {
+ namespace dense12 {
+-// One quarter of each 256-column block at a time: four 16-byte chains,
+-// two FP16 scales. The legacy layout has a separate scale tail per unit.
+-__device__ __forceinline__ void stage_lane(Tile& lds, Wave w, simd::G<const uint8_t> base, uint32_t col) {
+-    uint4 q;
+-    uint32_t s = 0;
+-    __builtin_memcpy(&q, base + col + w.team * 16, 16);
+-    if (!w.team) __builtin_memcpy(&s, base + 2048 + col / 16, 4);
+-    publish(lds, w, q, s);
+-}
+-template <uint32_t K>
+-__device__ __forceinline__ void lane_rows(Tile& lds, const RowsLaneM12KA& args, uint32_t si, uint32_t t) {
+-    const auto& a = args.base;
+-    Wave w;
+-    const auto base = gp<const uint8_t>(a.w[si] + uint64_t(t) * 64 * 2176) + w.lane * 2176;
+-    Inputs<K> in(a.x, 2048, args.rows, w);
+-    float sum[K]{};
+-#pragma nounroll
+-    for (uint32_t b = 0; b < 8; b += 2) {
+-        const uint32_t block = b + w.parity;
+-        float left[K]{}, lo[K]{};
+-#pragma nounroll
+-        for (uint32_t quarter = 0; quarter < 4; ++quarter) {
+-            const uint32_t col = block * 256 + quarter * 64;
+-            stage_lane(lds, w, base, col);
+-            const uint32_t s = lds.s[w.parity][w.lane];
+-            // Exactly fold<4>'s tree, including rounding the scaled chain
+-            // before the first add. Later chain is the left operand.
+-            float pair[K]{}, four[K]{};
+-            UN for (uint32_t p = 0; p < 4; ++p) {
+-                float d[K]{};
+-                dot16x<K>(lds.q[w.parity][p][w.lane], in, col + p * 16, d);
+-                UN for (uint32_t r = 0; r < K; ++r) {
+-                    const float x = simd::q8_scaled_dot(d[r], uint16_t(s >> (16 * (p >> 1))));
+-                    if (!(p & 1)) pair[r] = x;
+-                    else if (p == 1) four[r] = x + pair[r];
+-                    else four[r] = (x + pair[r]) + four[r];
+-                }
+-            }
+-            UN for (uint32_t r = 0; r < K; ++r) {
+-                left[r] = (quarter & 1) ? four[r] + left[r] : four[r];
+-                if (quarter == 1) lo[r] = left[r];
++// The legacy layout stores all 16-byte chains before the scale tail.
++// Keep three chains in flight; refill each as its registers become free.
++__device__ __forceinline__ void lane_block(simd::G<const uint8_t> base, const Inputs& in,
++                                          uint32_t b, float (&v)[4]) {
++#ifndef HY41_EMU
++    asm volatile("" : "+s"(b));
++#endif
++    const uint32_t col = b * 256;
++    auto x = in.ask4(col);
++    constexpr uint32_t depth = 3;
++    uint4 scales, q[depth];
++    __builtin_memcpy(&scales, base + 2048 + b * 16, 16);
++    const uint32_t s[4] = {scales.x, scales.y, scales.z, scales.w};
++    const auto get = [&](uint32_t l) { __builtin_memcpy(&q[l % depth], base + col + l * 16, 16); };
++    UN for (uint32_t l = 0; l < depth; ++l) get(l);
++    __builtin_amdgcn_sched_barrier(0);
++    float acc[4][4];
++    UN for (uint32_t l = 0; l < 16; ++l) {
++        float d[4]{};
++        dot16(q[l % depth], in, col + l * 16, x, d, l != 15);
++        if (l + depth < 16) get(l + depth);
++        const float sc = half_of(s[l >> 2], (l >> 1) & 1);
++        // k4 folds the scaled chains in a binary tree, later chain first.
++        UN for (uint32_t r = 0; r < 4; ++r) {
++            float y = d[r] * sc;
++            UN for (uint32_t i = 0; i < 4; ++i) {
++                if (!(l & (1u << i))) { acc[i][r] = y; break; }
++                y += acc[i][r];
+             }
++            if (l == 15) v[r] = y;
+         }
+-        UN for (uint32_t r = 0; r < K; ++r) left[r] += lo[r];
+-        join<K>(lds, w, left, sum, false); // lane8 starts its block sum at +0
+-    }
+-    if (w.parity) return;
+-    const bool glu = a.mode[si] == kQ8SwiGlu;
+-    UN for (uint32_t r = 0; r < K; ++r) {
+-        const uint32_t m = w.team * K + r;
+-        if (m >= args.rows) continue;
+-        float y = sum[r];
+-        if (glu) {
+-            const float up = __shfl_xor(y, 1, 64);
+-            if (w.lane & 1) continue;
+-            y = y / (1.f + simd::expf1(-y)) * up;
+-        }
+-        gp<float>(a.y[si])[m * a.y_step[si] + ((t * 64 + w.lane) >> glu)] = y;
++        __builtin_amdgcn_sched_barrier(0);
+     }
+ }
+ } // namespace dense12
+@@ -76,6 +50,31 @@ DENSE12_ENTRY void vj_hy41_rows_lane8_m12(RowsLaneM12KA ka) {
+     while (si < a.nseg && g >= a.wg_end[si]) ++si;
+     if (si >= a.nseg || a.fmt[si] != kFmtQ8) return;
+     const uint32_t t = g - (si ? a.wg_end[si-1] : 0u);
+-    if (args.rows <= 8) dense12::lane_rows<2>(lds, args, si, t);
+-    else dense12::lane_rows<3>(lds, args, si, t);
++    dense12::Wave w;
++    const uint64_t tile = a.w[si] + uint64_t(t) * 64 * 2176;
++#pragma nounroll
++    for (uint32_t round = 0; round < (args.rows + 7) / 8; ++round) {
++        const uint32_t m = round * 8 + w.team * 4 + w.id;
++        dense12::Inputs in(a.x, 2048, args.rows, m);
++        // Unlike q8s, lane8 starts its block sum at +0.
++        float y = dense12::reduce(lds, w, round, 0.f, false, [&](uint32_t b, float (&v)[4]) {
++            if ((m & ~3u) < args.rows) {
++#ifndef HY41_EMU
++                // Form the strided address here rather than carrying it
++                // and the per-chain offsets across the whole projection.
++                asm volatile("" : "+v"(w.lane));
++#endif
++                const auto base = gp<const uint8_t>(tile) + w.lane * 2176;
++                dense12::lane_block(base, in, b, v);
++            }
++        });
++        if (m >= args.rows) continue;
++        const bool glu = a.mode[si] == kQ8SwiGlu;
++        if (glu) {
++            const float up = __shfl_xor(y, 1, 64);
++            if (w.lane & 1) continue;
++            y = y / (1.f + simd::expf1(-y)) * up;
++        }
++        gp<float>(a.y[si])[m * a.y_step[si] + ((t * 64 + w.lane) >> glu)] = y;
++    }
+ }

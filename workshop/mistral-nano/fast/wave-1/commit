@@ -1,0 +1,29 @@
+[m5n/fast c257eb23] Promote bit-exact Q8 Fast verifier, 16K selector and calibrated short-copy policy
+ 46 files changed, 4158 insertions(+), 85 deletions(-)
+ create mode 100644 ops/kernels/m5n/vj_m5n_conv_parallel.hip
+ create mode 100644 ops/kernels/m5n/vj_m5n_latent_row.hip
+ create mode 100644 ops/kernels/m5n/vj_m5n_long_select.hip
+ create mode 100644 ops/kernels/m5n/vj_m5n_low_down.hip
+ create mode 100644 ops/kernels/m5n/vj_m5n_open_strip.hip
+ create mode 100644 ops/kernels/m5n/vj_m5n_parallel_select.hip
+ create mode 100644 ops/kernels/m5n/vj_m5n_quick_row.hip
+ create mode 100644 ops/kernels/m5n/vj_m5n_recur64.hip
+ create mode 100644 ops/kernels/m5n/vj_m5n_solo.hip
+ create mode 100644 tests/m5n_fast_k_calibrate.py
+ create mode 100644 tests/m5n_fast_k_replay.cpp
+ create mode 100644 tests/m5n_route12/check.hpp
+ create mode 100644 tests/m5n_route12/check_routes.py
+ create mode 100644 tests/m5n_route12/cpu.cpp
+ create mode 100644 tests/m5n_route12/offline.sh
+ create mode 100644 tests/m5n_route12/probe.hip
+ create mode 100644 tests/test_m5n_fast_policy.cpp
+ create mode 100644 tests/test_m5n_fast_suffix.cpp
+ create mode 100644 tests/test_m5n_fast_view.cpp
+ create mode 100644 tools/m5n/NANO_BUG_HUNT.md
+ create mode 100644 tools/m5n/fast_public.py
+ create mode 100644 tools/m5n/m5n_fast_burst.inc
+ create mode 100644 tools/m5n/m5n_fast_draft_time.inc
+ create mode 100644 tools/m5n/m5n_fast_layer_probe.inc
+ create mode 100644 tools/m5n/m5n_fast_planner.inc
+ create mode 100644 tools/m5n/m5n_fast_policy.hpp
+ create mode 100644 tools/m5n/m5n_suffix.hpp

@@ -1,0 +1,161 @@
+diff --git a/core/hy41_arms.hpp b/core/hy41_arms.hpp
+index 647a289c..a17e64a9 100644
+--- a/core/hy41_arms.hpp
++++ b/core/hy41_arms.hpp
+@@ -31,7 +31,7 @@
+ namespace vegajet::hy41 {
+ struct FusedWeights { Head6Side head6{}; std::map<uint64_t,uint64_t> site4; bool units = false, iq2 = false; uint64_t sh_gu[kLayers], up_down[kLayers], gu[kLayers], down[kLayers]; };      // gu, down: 0 = the format is used as in the file
+ struct FusedBuffers { uint64_t slots, lz, done, sync; uint32_t site_tag; AttnBuffers attn; uint64_t slice, prefold, ordered, gu64, down64, gux64, join64, downsl; };                  // all zero before the first step
+-struct Switches { bool engram2 = false, engram2_line = false, ffn = false, gu64 = false, down64 = false, gux64 = false, join64 = false, downsl = false, downsl384 = false, split_q = false, split_r = false, split_r2 = false, split_r3 = false, deal = false, dense = false, attn = false, gate = false, forward = false, local = false, units = false, screen = false, site4 = false, slice = false, heads = false, early = false, engram = false, q480 = false, grids = false, quartet = false, iq2 = false, prefold = false, q8exact = false, screen6 = false, stack = false, q8attn = false, q8s = false, beside = false, lin = false, stripecore = false; unsigned ordered = 0; };
++struct Switches { bool engram2 = false, engram2_line = false, ffn = false, gu64 = false, down64 = false, gux64 = false, join64 = false, downsl = false, downsl384 = false, role6 = false, split_q = false, split_r = false, split_r2 = false, split_r3 = false, deal = false, dense = false, attn = false, gate = false, forward = false, local = false, units = false, screen = false, site4 = false, slice = false, heads = false, early = false, engram = false, q480 = false, grids = false, quartet = false, iq2 = false, prefold = false, q8exact = false, screen6 = false, stack = false, q8attn = false, q8s = false, beside = false, lin = false, stripecore = false; unsigned ordered = 0; };
+ struct Placed { Launch x; bool barrier; uint32_t covers = 1; };      // covers: plain launches that it replaces, 0 = together with the one before
+ 
+ inline FusedBuffers alloc_fused(const Alloc& get, const Switches& on = {}, uint32_t layers = 0) {
+@@ -79,6 +79,7 @@ inline bool parse_switches(const std::string& name, Switches& s) {
+         else if (x == "down64") s.down64 = true;      // lane split: experts down in tiles of 64 rows, same bits (ops/kernels/vj_hy41_down_x64_abi.hpp). Another order of the down weights: the engine reloads them between arms
+         else if (x == "join64") s.join64 = true;      // with gu64 and down64: both in one launch, down groups wait for the activations of their expert (ops/kernels/vj_hy41_join_abi.hpp)
+         else if (x == "gux64") s.gux64 = true;        // the same for experts gate/up, all layers but 15
++        else if (x == "role6") s.role6 = true;
+         else if (x == "downsl") s.downsl = true;      // lane decode3: scalar-loaded pre-halved activations (gu_s64_sl -> down_sl, 768x128, same bits, ops/kernels/vj_hy41_down_sl_abi.hpp)
+         else if (x == "downsl384") s.downsl = s.downsl384 = true;  // same with 384x256 (16 atomics/tile, 2x less kTab L2)
+         else if (x == "early") s.early = true;
+@@ -113,6 +114,7 @@ inline bool parse_switches(const std::string& name, Switches& s) {
+         else return false;
+         at = end + 1;
+     }
++    if (s.role6 && !s.downsl) return false;
+     if (s.downsl && (!s.gu64 || !s.units || !s.iq2 || s.down64 || s.gux64 || s.join64)) return false;
+     if (s.split_r && (!s.ffn || !s.early || s.stack)) return false;
+     if ((s.down64 || s.gux64) && (!s.units || !s.iq2)) return false;
+@@ -343,7 +345,7 @@ inline std::vector<Placed> fused_arm(const Switches& on, const std::vector<Launc
+                 const uint64_t qa = s.downsl, dpart = s.downsl ? s.downsl + kDownSlQaBytes : 0, dsync = dpart ? dpart + kDownSlPartBytes : 0;
+                 const uint64_t d = f.down[l] ? f.down[l] : packed_expert(down_fmt(l)) ? L.e_down : 0;
+                 if (L.e_up || !d || !s.downsl || v.size() != 4 || std::strcmp(v[1].what, "expert gate/up") || std::strcmp(v[2].what, "expert down") ||
+-                    !make_gu_s64_sl_launch(l, gate, fb.ids, fb.u, fb.w, qa, g, v[1]) ||
++                    !make_gu_s64_sl_launch(l, gate, fb.ids, fb.u, fb.w, qa, g, v[1], on.role6) ||
+                     !make_down_sl_launch(l, d, fb.ids, qa, dpart, dsync, fb.lz, on.downsl384, v[2])) {
+                     *why = "downsl: weights or buffers missing in layer " + std::to_string(l); return {};
+                 }
+diff --git a/core/hy41_gu_s64_step.hpp b/core/hy41_gu_s64_step.hpp
+index a451286b..a4c0f6c0 100644
+--- a/core/hy41_gu_s64_step.hpp
++++ b/core/hy41_gu_s64_step.hpp
+@@ -89,10 +89,10 @@ inline bool verify_gu_s64_launch(const char* kernel, uint32_t gx, uint32_t gy, u
+ }
+ 
+ inline bool make_gu_s64_sl_launch(uint32_t l, uint64_t w_gu_s64, uint64_t ids, uint64_t u,
+-                                  uint64_t wt, uint64_t qa, GuS64Buffers& buf, Launch& out) {
++                                  uint64_t wt, uint64_t qa, GuS64Buffers& buf, Launch& out, bool role6 = false) {
+     if (l == 0u || l >= kLayers || !w_gu_s64 || !ids || !u || !wt || !qa || (qa % 64u) || !buf.part || !buf.sync) return false;
+     const uint32_t gf = gate_fmt(l), uf = up_fmt(l);
+-    const char* kn = gu_s64_sl_kernel(gf, uf);
++    const char* kn = gu_s64_sl_kernel(gf, uf, role6);
+     if (!kn) return false;
+     const uint32_t stride = gu_lut_expert_stride(gf, uf);
+     if (stride != uint32_t(expert_gate_stride(gf) + expert_gate_stride(uf))) return false;
+@@ -102,9 +102,9 @@ inline bool make_gu_s64_sl_launch(uint32_t l, uint64_t w_gu_s64, uint64_t ids, u
+     static_assert(sizeof(ka) <= sizeof(out.ka));
+     out = {};
+     out.kernel = kn;
+-    out.gx = kGuS64Grid;
++    out.gx = role6 ? kRole6Grid : kGuS64Grid;
+     out.gy = 1u;
+-    out.block = kGuS64Threads;
++    out.block = role6 ? kRole6Threads : kGuS64Threads;
+     out.bytes = sizeof(ka);
+     out.layer = uint16_t(l);
+     out.what = "expert gate/up";
+diff --git a/core/hy41_synth_guard.hpp b/core/hy41_synth_guard.hpp
+index 5328c5f5..bab9775c 100644
+--- a/core/hy41_synth_guard.hpp
++++ b/core/hy41_synth_guard.hpp
+@@ -409,8 +409,9 @@ public:
+             return;
+         }
+         if (k.starts_with("vj_hy41_gu_s64_sl_")) {
+-            const auto a=get<GuLutSlArgs>(ptr,bytes); const char* want=gu_s64_sl_kernel(e.gf,e.uf);
+-            need(e.slots && want && k==want && gx==kGuS64Grid && gy==1 && block==kGuS64Threads && a.abi==kGuLutSlAbi && a.experts_per_wg==kGuS64Chunks && a.epoch && a.clamp==kExpertClamp && !(a.qa%64u));
++            const bool role6 = k.starts_with("vj_hy41_gu_s64_sl_role6_");
++            const auto a=get<GuLutSlArgs>(ptr,bytes); const char* want=gu_s64_sl_kernel(e.gf,e.uf,role6);
++            need(e.slots && want && k==want && gx==(role6?kRole6Grid:kGuS64Grid) && gy==1 && block==(role6?kRole6Threads:kGuS64Threads) && a.abi==kGuLutSlAbi && a.experts_per_wg==kGuS64Chunks && a.epoch && a.clamp==kExpertClamp && !(a.qa%64u));
+             need(a.stride==gu_lut_expert_stride(e.gf,e.uf) && a.stride==expert_gate_stride(e.gf)+expert_gate_stride(e.uf));
+             mem(a.w,uint64_t(kExperts)*a.stride); mem(a.ids,kTopK*4); mem(a.u,kLatent*4); mem(a.wt,kTopK*4); mem(a.qa,kDownSlQaBytes); mem(a.part,kGuS64PartBytes); mem(a.sync,kGuS64SyncBytes);
+             const auto away=[&](uint64_t p,uint64_t n,uint64_t q,uint64_t m){need(p+n<=q || q+m<=p);};
+diff --git a/ops/kernels/vj_hy41_down_sl_abi.hpp b/ops/kernels/vj_hy41_down_sl_abi.hpp
+index 21370862..c94fcf5e 100644
+--- a/ops/kernels/vj_hy41_down_sl_abi.hpp
++++ b/ops/kernels/vj_hy41_down_sl_abi.hpp
+@@ -65,7 +65,17 @@ inline const char* down_sl_kernel(uint32_t fmt, bool g384 = false) {
+     return fmt == 23u ? "vj_hy41_down_sl_23" : fmt == 21u ? "vj_hy41_down_sl_21" : fmt == 18u ? "vj_hy41_down_sl_18" : nullptr;
+ }
+ 
+-inline const char* gu_s64_sl_kernel(uint32_t gf, uint32_t uf) {
++constexpr uint32_t kRole6Grid = 256u, kRole6Threads = 384u;
++inline const char* gu_s64_sl_kernel(uint32_t gf, uint32_t uf, bool role6 = false) {
++    if (role6) {
++        if (gf == 23u && uf == 23u) return "vj_hy41_gu_s64_sl_role6_23";
++        if (gf == 21u && uf == 21u) return "vj_hy41_gu_s64_sl_role6_21";
++        if (gf == 22u && uf == 22u) return "vj_hy41_gu_s64_sl_role6_22";
++        if (gf == 16u && uf == 16u) return "vj_hy41_gu_s64_sl_role6_16";
++        if (gf == 18u && uf == 18u) return "vj_hy41_gu_s64_sl_role6_18";
++        if (gf == 22u && uf == 18u) return "vj_hy41_gu_s64_sl_role6_22_18";
++        return nullptr;
++    }
+     if (gf == 23u && uf == 23u) return "vj_hy41_gu_s64_sl_23";
+     if (gf == 21u && uf == 21u) return "vj_hy41_gu_s64_sl_21";
+     if (gf == 22u && uf == 22u) return "vj_hy41_gu_s64_sl_22";
+@@ -108,9 +118,9 @@ inline bool down_sl_spans(const DownSlArgs& a, uint32_t fmt, uint32_t experts, u
+ }
+ 
+ template <class Need>
+-inline bool gu_s64_sl_spans(const GuLutSlArgs& a, uint32_t gf, uint32_t uf, uint32_t experts, uint32_t gx, uint32_t block, Need need) {
+-    return a.abi == kGuLutSlAbi && gu_s64_sl_kernel(gf, uf) && a.stride == gu_lut_expert_stride(gf, uf) &&
+-           gx == 768u && block == 128u && !(a.qa % 64u) &&
++inline bool gu_s64_sl_spans(const GuLutSlArgs& a, uint32_t gf, uint32_t uf, uint32_t experts, uint32_t gx, uint32_t block, Need need, bool role6 = false) {
++    return a.abi == kGuLutSlAbi && gu_s64_sl_kernel(gf, uf, role6) && a.stride == gu_lut_expert_stride(gf, uf) &&
++           gx == (role6 ? kRole6Grid : 768u) && block == (role6 ? kRole6Threads : 128u) && !(a.qa % 64u) &&
+            need(a.w, uint64_t(experts) * a.stride, "gu_s64_sl weights") &&
+            need(a.ids, 64ull, "gu_s64_sl ids") &&
+            need(a.u, 1536ull * 4u, "gu_s64_sl u") &&
+diff --git a/tests/test_hy41_down_sl.cpp b/tests/test_hy41_down_sl.cpp
+index 24f23858..b1b18585 100644
+--- a/tests/test_hy41_down_sl.cpp
++++ b/tests/test_hy41_down_sl.cpp
+@@ -30,6 +30,10 @@ int main() {
+ 
+     for (const char* n : {"ffn+units+iq2+gu64+down64+downsl", "ffn+units+iq2+gu64+join64+downsl", "ffn+units+iq2+gu64+gux64+downsl"}) { Switches t{}; check(!parse_switches(n, t), n); }
+ 
++    Switches roles{}, invalid{};
++    check(parse_switches("ffn+units+iq2+gu64+downsl+role6", roles) && roles.role6, "parse role6");
++    check(!parse_switches("ffn+units+iq2+gu64+role6", invalid), "role6 requires downsl");
++
+     // 2. All 41 MoE layers: launch builders + span checks (both G=768 and G=384)
+     auto ok_span = [](uint64_t p, uint64_t n, const char*) { return p != 0 && n != 0; };
+     for (uint32_t l = 1; l < kLayers; ++l) {
+@@ -42,6 +46,13 @@ int main() {
+         std::memcpy(&ga, lgu.ka, sizeof(ga));
+         check(gu_s64_sl_spans(ga, gf, uf, kExperts, lgu.gx, lgu.block, ok_span), "gu_s64_sl_spans");
+ 
++        Launch role{};
++        check(make_gu_s64_sl_launch(l, ga.w, ga.ids, ga.u, ga.wt, ga.qa, gb, role, true), "role6 launch");
++        check(!std::strcmp(role.kernel, gu_s64_sl_kernel(gf, uf, true)) && role.gx == 256 && role.block == 384, "role6 geometry");
++        check(gu_s64_sl_spans(ga, gf, uf, kExperts, role.gx, role.block, ok_span, true), "role6 spans");
++        check(!gu_s64_sl_spans(ga, gf, uf, kExperts, lgu.gx, lgu.block, ok_span, true), "no old grid for role6");
++        check(!gu_s64_sl_spans(ga, gf, uf, kExperts, role.gx, role.block, ok_span), "no role6 grid for base");
++
+         // Negative: misaligned qa
+         GuLutSlArgs bad_ga = ga;
+         bad_ga.qa += 4u;
+diff --git a/tools/hy41_engine.cpp b/tools/hy41_engine.cpp
+index c67fde6c..897a09f3 100644
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
+     const bool fused = arm != "plain";
+     {
+         std::stringstream s(arm); std::string n;
+-        const auto rest = [](Switches x) { x.units = x.iq2 = x.grids = x.q8attn = x.q8s = x.beside = x.lin = x.stripecore = x.split_q = x.split_r = x.split_r2 = x.split_r3 = x.deal = x.down64 = x.downsl = x.downsl384 = x.gux64 = x.join64 = false; return std::vector<bool>{x.gu64, x.ffn, x.dense, x.attn, x.gate, x.forward, x.local, x.screen, x.site4, x.slice, x.heads, x.early, x.engram, x.q480, x.quartet, x.prefold, x.q8exact, x.screen6, x.stack, x.ordered != 0}; };
++        const auto rest = [](Switches x) { x.units = x.iq2 = x.grids = x.q8attn = x.q8s = x.beside = x.lin = x.stripecore = x.split_q = x.split_r = x.split_r2 = x.split_r3 = x.deal = x.down64 = x.downsl = x.downsl384 = x.role6 = x.gux64 = x.join64 = false; return std::vector<bool>{x.gu64, x.ffn, x.dense, x.attn, x.gate, x.forward, x.local, x.screen, x.site4, x.slice, x.heads, x.early, x.engram, x.q480, x.quartet, x.prefold, x.q8exact, x.screen6, x.stack, x.ordered != 0}; };
+         while (std::getline(s, n, ',')) {
+             size_t i = 0;
+             while (i < arms.size() && arms[i].name != n) ++i;

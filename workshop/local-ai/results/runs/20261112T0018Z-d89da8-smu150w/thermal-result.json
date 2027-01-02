@@ -1,0 +1,57 @@
+{
+  "error": null,
+  "reasons": [
+    "test duration complete"
+  ],
+  "load_seconds": 366.02186337299986,
+  "samples": 361,
+  "requests": [
+    {
+      "request": 0,
+      "seconds": 73.17502364100005,
+      "ttft_s": 62.1522724240001,
+      "content_events": 492
+    },
+    {
+      "request": 1,
+      "seconds": 73.59104344699995,
+      "ttft_s": 62.85495633300002,
+      "content_events": 490
+    },
+    {
+      "request": 2,
+      "seconds": 73.77916467399996,
+      "ttft_s": 62.88792842700013,
+      "content_events": 486
+    },
+    {
+      "request": 3,
+      "seconds": 89.78910985499988,
+      "ttft_s": 67.26906773699989,
+      "content_events": 491
+    },
+    {
+      "request": 4,
+      "seconds": 50.44356348600013,
+      "ttft_s": null,
+      "content_events": 0
+    }
+  ],
+  "stop_returncode": 0,
+  "peak_temps": [
+    55.0,
+    73.0,
+    59.0,
+    62,
+    60,
+    42
+  ],
+  "rpm_range": [
+    1642,
+    3199
+  ],
+  "duty_range": [
+    45.88235294117647,
+    74.90196078431373
+  ]
+}

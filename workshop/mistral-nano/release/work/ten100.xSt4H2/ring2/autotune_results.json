@@ -1,0 +1,32 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "MULTI": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/ring2/v000.hsaco",
+      "compile_ms": 1788.6,
+      "vgpr": 7,
+      "lds": 0,
+      "text": 168,
+      "x4_per_wait": 0.0
+    }
+  ],
+  "survivors": [
+    {
+      "id": "v000",
+      "macros": {
+        "MULTI": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/ring2/v000.hsaco",
+      "compile_ms": 1788.6,
+      "vgpr": 7,
+      "lds": 0,
+      "text": 168,
+      "x4_per_wait": 0.0
+    }
+  ]
+}

@@ -1,0 +1,373 @@
+From 132ed85faa2500d0858d38061641b9e49fda0474 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 15:24:05 +0100
+Subject: [PATCH 06/23] Add isolated, opt-in RAM checkpoints for complete
+ 64-row prompt prefixes
+
+---
+ core/hy41_prefix.hpp          | 90 +++++++++++++++++++++++++++++++++++
+ core/hy41_serve.hpp           | 18 ++++++-
+ tests/test_hy41_prefix.cpp    | 63 ++++++++++++++++++++++++
+ tools/hy41_engine.cpp         |  3 +-
+ tools/hy41_engine_rows.inc    | 40 +++++++++++++++-
+ tools/hy41_live/hy41_serve.py | 19 ++++++--
+ 6 files changed, 225 insertions(+), 8 deletions(-)
+ create mode 100644 core/hy41_prefix.hpp
+ create mode 100644 tests/test_hy41_prefix.cpp
+
+diff --git a/core/hy41_prefix.hpp b/core/hy41_prefix.hpp
+new file mode 100644
+index 00000000..0808f153
+--- /dev/null
++++ b/core/hy41_prefix.hpp
+@@ -0,0 +1,90 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Process-private prompt checkpoints. A process has one immutable model, overlay,
++// tokenizer, template, context, prefill mode and cache layout. No file importer:
++// a restart is always a miss. Only complete 64-row batches are resumed.
++#pragma once
++#include "core/hy41_far.hpp"
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <string>
++#include <vector>
++
++namespace vegajet::hy41 {
++class PrefixRam {
++public:
++    static constexpr uint32_t limit = 32768, minimum = 512;
++    static constexpr uint64_t max_entry = 2ull << 30; // two entries + a private staging copy <= 6 GiB
++    struct Entry {
++        std::string session;
++        std::vector<uint32_t> tokens;
++        std::vector<uint8_t> bytes;
++        uint64_t stamp = 0, checksum = 0;
++        uint64_t hash() const {
++            uint64_t h = 1469598103934665603ull;
++            const auto fold = [&](uint64_t w) { h = (h ^ w) * 1099511628211ull; };
++            for (unsigned char c : session) fold(c);
++            for (auto v : tokens) fold(v);
++            // All device spans are multiples of eight, including packed records.
++            for (size_t i = 0; i + 8 <= bytes.size(); i += 8) {
++                uint64_t w; std::memcpy(&w, bytes.data() + i, 8); fold(w);
++            }
++            return h;
++        }
++    };
++    static uint32_t rows(size_t tokens) {
++        // Re-run the tail including at least one token to obtain fresh logits and draft inputs.
++        return tokens > minimum && tokens <= limit ? (uint32_t(tokens) - 1u) & ~63u : 0;
++    }
++    template<class Row, class Visit>
++    static void spans(const Row& r, uint32_t n, Visit visit) {
++        const auto& b = r.b;
++        for (uint32_t l = 0; l < kLayers; ++l) {
++            if (!is_sparse(l)) { visit(b.window[l], kWindowRing * kCacheRowBytes); continue; }
++            visit(b.raw[l], kRawRing * 512u);
++            visit(b.sparse[l], std::min(n, kTopPositions) * kCacheRowBytes);
++            visit(b.keys[l], uint64_t(n / kPool) * kIdxDim * kIndexKeyBytes);
++            if (b.screen[l]) visit(b.screen[l], uint64_t(n / kPool) * kScreenBytes);
++            if (far::is_far(n)) {
++                const uint64_t bytes = far::packed_bytes(n, r.far.format);
++                if (bytes) visit(r.far.packed[l], bytes);
++            }
++        }
++    }
++    // The device is not touched until the whole entry has passed integrity checks.
++    template<class Size> const Entry* find(const std::string& session, const std::vector<uint32_t>& ids, Size size, uint32_t live = 0) {
++        Entry* best = nullptr;
++        for (auto& e : slots) {
++            const size_t n = e.tokens.size();
++            if (n <= live || n >= ids.size() || n > limit || n % 64 || e.session != session ||
++                !std::equal(e.tokens.begin(), e.tokens.end(), ids.begin())) continue;
++            if (e.bytes.size() != size(n) || e.hash() != e.checksum) { e = {}; continue; }
++            if (!best || n > best->tokens.size()) best = &e;
++        }
++        if (best) best->stamp = ++clock;
++        return best;
++    }
++    template<class Read> bool save(const std::string& session, const std::vector<uint32_t>& ids, uint64_t bytes, Read read) {
++        const uint32_t n = rows(ids.size());
++        if (!n || session.empty() || session.size() > 64 || !bytes || bytes > max_entry || bytes % 8) return false;
++        Entry fresh;
++        try {
++            fresh.session = session;
++            fresh.tokens.assign(ids.begin(), ids.begin() + n);
++            fresh.bytes.resize(bytes);
++        } catch (const std::bad_alloc&) { return false; }
++        if (!read(fresh.bytes)) return false;
++        fresh.checksum = fresh.hash(); fresh.stamp = ++clock;
++        auto* slot = &slots[0];
++        for (auto& e : slots) {
++            if (e.session == session && e.tokens == fresh.tokens) { slot = &e; break; }
++            if (e.stamp < slot->stamp) slot = &e;
++        }
++        *slot = std::move(fresh);  // publish only after the last card; server is serial
++        return true;
++    }
++private:
++    std::array<Entry, 2> slots{};
++    uint64_t clock = 0;
++};
++} // namespace vegajet::hy41
+diff --git a/core/hy41_serve.hpp b/core/hy41_serve.hpp
+index 932cd231..c17c93f7 100644
+--- a/core/hy41_serve.hpp
++++ b/core/hy41_serve.hpp
+@@ -22,7 +22,12 @@ namespace vegajet::hy41 {
+ class Serve {
+ public:
+     static constexpr uint32_t kBack = 500u;
+-    struct Request { std::string id; uint32_t gen = 0; bool drafts = true; std::vector<uint32_t> tokens, stop; };
++    struct Request { std::string id; uint32_t gen = 0; bool drafts = true; std::vector<uint32_t> tokens, stop; std::string session; bool ram = false, fresh = false; };
++    std::string active_session;
++    void begin(const Request& r) {
++        if (r.fresh || r.session != active_session) { held.clear(); snap = 0; }
++        active_session = r.session;
++    }
+     enum class Keep { nothing, live, snap };
+     std::vector<uint32_t> held;                 // tokens whose rows the caches hold
+     uint32_t snap = 0;                          // rows at the time of the snapshot, of the same text as held; 0: none
+@@ -80,6 +85,17 @@ private:
+         r.gen = uint32_t(std::strtoul(p, &e, 10)); r.drafts = std::strtoul(e, &e, 10) != 0; do r.stop.push_back(uint32_t(std::strtoul(e + (*e == ','), &e, 10))); while (*e == ',');
+         const size_t n = std::strtoul(e, &e, 10); if (!n || n >= context || !r.gen) return false; r.tokens.reserve(n + std::min(r.gen, context));
+         for (size_t i = 0; i < n; ++i) { char* f; r.tokens.push_back(uint32_t(std::strtoul(e, &f, 10))); if (f == e || r.tokens.back() >= kVocab) return false; e = f; }
++        // Optional cache directive after the last token. The legacy wire form is unchanged.
++        if (*e) {
++            const std::string policy(e);
++            if (policy == " off") { r.fresh = true; r.session = "!"; }
++            else {
++                r.ram = policy.rfind(" ram:", 0) == 0;
++                if (!r.ram && policy.rfind(" live:", 0)) return false;
++                r.session = policy.substr(r.ram ? 5 : 6);
++                if (r.session.empty() || r.session.size() > 64 || r.session.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
++            }
++        }
+         r.gen = std::min<uint32_t>(r.gen, context - uint32_t(n)); return true;
+     }
+ };
+diff --git a/tests/test_hy41_prefix.cpp b/tests/test_hy41_prefix.cpp
+new file mode 100644
+index 00000000..c5b1bd5a
+--- /dev/null
++++ b/tests/test_hy41_prefix.cpp
+@@ -0,0 +1,63 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#include "core/hy41_prefix.hpp"
++#include "core/hy41_serve.hpp"
++#include <cassert>
++#include <cstdio>
++#include <numeric>
++#include <random>
++using namespace vegajet::hy41;
++
++struct FakeRow {
++    struct { uint64_t window[kLayers], raw[kLayers], sparse[kLayers], keys[kLayers], screen[kLayers]; } b{};
++    struct { uint32_t format; uint64_t packed[kLayers]; } far{};
++};
++
++int main() {
++    PrefixRam ram;
++    auto size = [](uint32_t) { return 64; };
++    auto fill = [](auto& v) { std::fill(v.begin(), v.end(), 13); return true; };
++    std::vector<uint32_t> ids(8192); std::iota(ids.begin(), ids.end(), 0);
++    assert(!ram.find("aa", ids, size));
++    assert(!ram.save("aa", ids, PrefixRam::max_entry + 8, fill));
++    assert(!ram.save("", ids, 64, fill));
++    assert(ram.save("aa", ids, 64, fill));
++    assert(!ram.find("bb", ids, size));
++    auto* a = ram.find("aa", ids, size);
++    assert(a && a->tokens.size() == 8128 && a->bytes.front() == 13);
++    assert(!ram.find("aa", ids, size, 8188)); // preserve a better live hit
++    assert(!ram.save("aa", ids, 64, [](auto&) { return false; }));
++    assert(ram.find("aa", ids, size) == a);
++    ids[8128] ^= 1; assert(ram.find("aa", ids, size)); // branch and short suffix
++    ids.resize(8129); assert(ram.find("aa", ids, size));
++    ids.resize(8128); assert(!ram.find("aa", ids, size)); // rewind must recompute last token
++    ids.push_back(1);
++    std::mt19937 gen(16);
++    for (unsigned i = 0; i < 2048; ++i) {
++        auto& changed = ids[gen() % 8128]; changed ^= 1;
++        assert(!ram.find("aa", ids, size)); changed ^= 1;
++    }
++    assert(ram.save("bb", ids, 64, fill)); assert(ram.find("aa", ids, size));
++    assert(ram.save("cc", ids, 64, fill)); assert(!ram.find("bb", ids, size));
++    const_cast<PrefixRam::Entry*>(a)->bytes.back() ^= 8;
++    assert(!ram.find("aa", ids, size)); // torn/corrupt
++    assert(!PrefixRam{}.find("cc", ids, size)); // restart
++    for (uint32_t format : {far::kFar5, far::kFar6, far::kFar8}) {
++        FakeRow row{}; row.far.format = format;
++        for (auto& x : row.b.screen) x = 1;
++        for (uint32_t t : {512, 513, 2047, 2048, 2049, 2113, 7702, 24576, 32768, 32769}) {
++            uint32_t n = PrefixRam::rows(t);
++            if (!n) { assert(t <= 512 || t > 32768); continue; }
++            assert(n < t && t - n <= 64 && !(n % 64));
++            uint64_t bytes = 0;
++            PrefixRam::spans(row, n, [&](uint64_t, uint64_t b) { assert(b && b % 8 == 0); bytes += b; });
++            const uint64_t expected = 30ull * 1024 * 1152 + 12ull * (64 * 512 + std::min(n, 2048u) * 1152
++                + n / 4 * (512 + 144) + far::packed_bytes(n, format));
++            assert(bytes == expected && bytes * kCards <= PrefixRam::max_entry);
++        }
++    }
++    Serve server; Serve::Request req; server.held = ids; server.snap = 500;
++    req.session = "ab"; server.begin(req); assert(server.held.empty() && server.snap == 0);
++    server.held = ids; server.begin(req); assert(server.held == ids);
++    req.fresh = true; server.begin(req); assert(server.held.empty());
++    puts("PASS prefix: append branch rewind short suffix restart isolation integrity eviction spans");
++}
+diff --git a/tools/hy41_engine.cpp b/tools/hy41_engine.cpp
+index c89b60c9..b480fc7c 100644
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -35,6 +35,7 @@
+ #include "core/hy41_stripe.hpp"
+ #include "core/hy41_step.hpp"
+ #include "core/hy41_serve.hpp"
++#include "core/hy41_prefix.hpp"
+ #include "core/kfd_device.hpp"
+ #include "core/quiesce.hpp"
+ #include "tools/hy41_golden.hpp"
+@@ -1005,7 +1006,7 @@ int main(int argc, char** argv) {
+     for (auto& m : draft_kernel) m.clear();  // A packed draft variant is local to this arm too.
+     if (serve.on() && (!A.k || !A.spec || order.size() != 1u)) die("--serve needs one arm with @k and drafts");
+     if (serve.on()) serve.say("READY " + std::to_string(context));
+-    Case live; Serve::Request ask;
++    Case live; Serve::Request ask; PrefixRam prefix_ram;
+     for (size_t case_at = 0; serve.on() ? serve.next(ask, context, [] { return vj_quiesce_requested() != 0; }) : case_at < cases.size(); ++case_at) {        // every case starts at position 0: a step reads only cache rows that its own case has written; --serve: or a text before it with the same beginning
+     if (serve.on()) live = Case{}, live.name = "ask-" + ask.id, live.tokens = ask.tokens, live.gen = ask.gen;
+     const Case& cs = serve.on() ? live : cases[case_at];
+diff --git a/tools/hy41_engine_rows.inc b/tools/hy41_engine_rows.inc
+index deba1e87..46f4d84c 100644
+--- a/tools/hy41_engine_rows.inc
++++ b/tools/hy41_engine_rows.inc
+@@ -374,8 +374,33 @@
+             for (uint32_t l = 0; l < layers; ++l) { const uint64_t va = is_sparse(l) ? row_set[c][0].b.raw[l] : row_set[c][0].b.window[l], n = is_sparse(l) ? r : w; if (!(save ? download(c, kept[c].data() + at, va, n) : upload(c, va, 0, kept[c].data() + at, n))) die("window rings of card " + std::to_string(c)); at += n; } }
+     };
+     const auto told = [&](uint32_t t) { halt = halt || std::find(ask.stop.begin(), ask.stop.end(), t) != ask.stop.end(); return " " + std::to_string(t); };
++    const auto prefix_spans = [&](uint32_t n, auto visit) {
++        uint64_t at = 0;
++        for (uint32_t c = 0; c < kCards; ++c) {
++            PrefixRam::spans(row_set[c][0], n, [&](uint64_t va, uint64_t bytes) {
++                visit(c, va, at, bytes); at += bytes;
++            });
++        }
++        return at;
++    };
++    const auto prefix_size = [&](uint32_t n) { return prefix_spans(n, [](auto...) {}); };
++    const bool ram = serve.on() && ask.ram && layers == kLayers && far_ctx && prompt_way == 26 && prompt_rows == 64;
++    std::string source = "miss";
+     if (serve.on()) {
+-        Serve::Keep how; pos = reused = Serve::reuse(cs.tokens, serve.held, serve.snap, how); if (how == Serve::Keep::snap) rings(false);
++        serve.begin(ask);
++        Serve::Keep how; pos = reused = Serve::reuse(cs.tokens, serve.held, serve.snap, how);
++        // Never pay the hash or upload cost for an equally good live/snapshot hit.
++        const auto* e = ram ? prefix_ram.find(ask.session, cs.tokens, prefix_size, pos) : nullptr;
++        if (e) {
++            pos = reused = uint32_t(e->tokens.size()); serve.snap = 0; source = "ram";
++            for (uint32_t c = 0; c < kCards; ++c) finish(c);
++            prefix_spans(pos, [&](uint32_t c, uint64_t va, uint64_t at, uint64_t bytes) {
++                if (!upload(c, va, 0, e->bytes.data() + at, bytes)) die("prefix upload");
++            });
++        } else if (pos) {
++            if (how == Serve::Keep::snap) rings(false);
++            source = how == Serve::Keep::snap ? "snapshot" : "live";
++        }
+         if (serve.snap > pos) serve.snap = 0; serve.held.assign(cs.tokens.begin(), cs.tokens.begin() + pos);
+     }
+ #ifdef HY41_WITH_PROMPT
+@@ -413,7 +438,18 @@
+     if (serve.on()) {
+         if (pos < cs.tokens.size()) { serve.held.assign(cs.tokens.begin(), cs.tokens.begin() + pos), serve.snap = 0; serve.say("END " + ask.id + " cancelled 0 0 0 0"); continue; }
+         const auto s0 = Clock::now(); rings(true); serve.snap = pos; std::printf("SERVE %s: %zu tokens, %u kept, rings kept in %.1f ms\n", ask.id.c_str(), cs.tokens.size(), reused, us(s0, Clock::now()) / 1e3);
+-        serve.say("START " + ask.id + " " + std::to_string(reused) + " " + std::to_string(uint32_t(us(ask0, Clock::now()) / 1e3))); serve.say("TOK " + ask.id + told(made.at(0)));
++        // Publish only fresh reads; never mix partial state from an earlier branch.
++        if (ram && !reused && PrefixRam::rows(pos)) {
++            const auto t0 = Clock::now(); const uint32_t n = PrefixRam::rows(pos);
++            const bool saved = prefix_ram.save(ask.session, cs.tokens, prefix_size(n), [&](auto& data) {
++                prefix_spans(n, [&](uint32_t c, uint64_t va, uint64_t at, uint64_t bytes) {
++                    if (!download(c, data.data() + at, va, bytes)) die("prefix download");
++                });
++                return true;
++            });
++            std::printf("PREFIX %s: saved %u rows in %.1f ms\n", ask.id.c_str(), saved ? n : 0, us(t0, Clock::now()) / 1e3);
++        }
++        serve.say("START " + ask.id + " " + std::to_string(reused) + " " + std::to_string(uint32_t(us(ask0, Clock::now()) / 1e3)) + " " + source); serve.say("TOK " + ask.id + told(made.at(0)));
+     }
+     const std::vector<uint32_t>& expected = first_made.count(cs.name) ? first_made[cs.name] : made;
+     uint32_t offered = 0, taken = 0, rounds = 0, spoiled = 0, by_k[kSiteRowsMax + 1u]{}, hist[kSiteRowsMax]{};
+diff --git a/tools/hy41_live/hy41_serve.py b/tools/hy41_live/hy41_serve.py
+index d8f9a1d3..9b0b76e7 100644
+--- a/tools/hy41_live/hy41_serve.py
++++ b/tools/hy41_live/hy41_serve.py
+@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+ from hy41_text import Chat, Parser, Tokenizer
+ H = os.path.dirname(os.path.realpath(__file__)); W = '/srv/ai/work'; X = W + '/hy4.1-flash-iq3_s-xylolabs/Hy4.1-flash-IQ3_S'; NAME = 'hy4.1-flash'
+ p = argparse.ArgumentParser(); p.add_argument('--port', type=int, default=8100); p.add_argument('--ctx', type=int, default=1048576); p.add_argument('--stock', action='store_true'); p.add_argument('--no-drafts', action='store_true')
++p.add_argument('--prefix-ram', action='store_true', help='allow per-session, process-local prompt checkpoints')
+ p.add_argument('--engine', default=H + '/hy41_flash'); p.add_argument('--mod', default=H); p.add_argument('--more', default=''); a = p.parse_args()
+ UP = time.time(); T = Tokenizer(); C = Chat(); END = T.special['<｜hy_end:opensource｜>']; STOPS = [END, T.special['<｜hy_start:opensource｜>']]
+ 
+@@ -45,7 +46,7 @@ class Engine:
+         self.gone.set()
+         for q in list(self.jobs.values()): q.put(['END', '', 'gone', '0', '0', '0', '0'])
+ 
+-    def ask(self, ids, new, drafts):
++    def ask(self, ids, new, drafts, policy=''):
+         """Lines of the engine for one request; the caller closes the generator to give up."""
+         self.waiting += 1
+         try: self.lock.acquire()
+@@ -53,7 +54,7 @@ class Engine:
+         i = uuid.uuid4().hex[:12]; q = self.jobs[i] = queue.Queue(); done = False
+         try:
+             if self.gone.is_set(): yield ['END', i, 'gone', '0', '0', '0', '0']; return
+-            self.to.write(f'GEN {i} {new} {int(drafts)} {",".join(map(str, STOPS))} {len(ids)} {" ".join(map(str, ids))}\n')
++            self.to.write(f'GEN {i} {new} {int(drafts)} {",".join(map(str, STOPS))} {len(ids)} {" ".join(map(str, ids))}{policy}\n')
+             while not done:
+                 try: w = q.get(timeout=2)
+                 except queue.Empty: w = ['WAIT']                # lets the caller see that its client is gone
+@@ -120,6 +121,15 @@ class Handler(BaseHTTPRequestHandler):
+         else:
+             text = q['prompt']; ids = text if isinstance(text, list) and all(isinstance(i, int) for i in text) else T.encode(text if isinstance(text, str) else Bad); think = False
+             if not ids: raise Bad('the prompt is empty')
++        cache = q.get('prefix_cache', 'live')
++        session = q.get('cache_session')
++        if cache not in ('off', 'live', 'ram') or (cache == 'ram' and not a.prefix_ram):
++            raise Bad('prefix_cache must be live, off, or ram with --prefix-ram')
++        if session is not None and (not isinstance(session, str) or not 1 <= len(session.encode()) <= 32):
++            raise Bad('cache_session must be a nonempty string of up to 32 bytes')
++        if cache == 'ram' and not session:
++            raise Bad('ram requires cache_session')
++        policy = ' off' if cache == 'off' else (' ' + cache + ':' + session.encode().hex() if session else '')
+         room = E.context - len(ids)
+         if room < 1: raise Bad(f'the text has {len(ids)} tokens, the context holds {E.context}')
+         new = min(room, int(q.get('max_completion_tokens') or q.get('max_tokens') or (32768 if chat else 256)))
+@@ -130,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
+             self.wfile.write(b'data: ' + json.dumps({'id': i, 'object': 'chat.completion.chunk' if chat else 'text_completion', 'created': made, 'model': NAME, 'choices': [{'index': 0, **c, 'finish_reason': end}], **more}, ensure_ascii=False).encode() + b'\n\n'); self.wfile.flush()
+         if stream: self.send_response(200); self.send_header('Content-Type', 'text/event-stream'); self.send_header('Cache-Control', 'no-cache'); self.send_header('Connection', 'close'); self.close_connection = True; self.end_headers()
+         if stream and chat: chunk({'role': 'assistant', 'content': ''})
+-        out = {'reasoning': '', 'content': ''}; end = 'stop'; info = {}; held = ''; g = E.ask(ids, new, not a.no_drafts and q.get('drafts', True)); first = None; beat = time.time(); made_ids = []
++        out = {'reasoning': '', 'content': ''}; end = 'stop'; info = {}; held = ''; g = E.ask(ids, new, not a.no_drafts and q.get('drafts', True), policy); first = None; beat = time.time(); made_ids = []
+         def put(kind, s):
+             nonlocal held
+             if kind == 'content' and stops:                    # hold back what may be the start of a stop text
+@@ -142,7 +152,7 @@ class Handler(BaseHTTPRequestHandler):
+             return held is not None
+         try:
+             for w in g:
+-                if w[0] == 'START': info.update(reused_tokens=int(w[2]), prompt_ms=int(w[3]))
++                if w[0] == 'START': info.update(reused_tokens=int(w[2]), prompt_ms=int(w[3]), prefix_source=w[4] if len(w) > 4 else ('live' if int(w[2]) else 'miss'))
+                 elif w[0] == 'TOK':
+                     first = first or time.time(); go = True
+                     for t in map(int, w[2:]):
+@@ -167,6 +177,7 @@ class Handler(BaseHTTPRequestHandler):
+         if held: out['content'] += held; stream and chunk({'content': held})
+         if P.calls: end = 'tool_calls'
+         n = usage['completion_tokens']; usage['total_tokens'] += n; usage['prompt_tokens_details'] = {'cached_tokens': info.get('reused_tokens', 0)}
++        if first is not None: info['first_token_ms'] = round((first - t0) * 1000, 2)
+         if info.get('decode_ms') and n > 1: info['tokens_per_second'] = round(1000 * (n - 1) / info['decode_ms'], 1)
+         if info.get('prompt_ms'): info['prompt_tokens_per_second'] = round(1000 * (len(ids) - info['reused_tokens']) / info['prompt_ms'], 1)
+         E.last = {'prompt_tokens': len(ids), 'completion_tokens': n, **info}; print(time.strftime('%H:%M:%S'), json.dumps(E.last), flush=True)
+-- 
+2.43.0
+

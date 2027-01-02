@@ -1,0 +1,6 @@
+set -eu
+source "$B/unified/env"
+export TMPDIR="$B/path-a/tmp"
+t="$B/path-a"
+bash "$B/verified-build" 'Path A adapter shape, scale and rollback' g++ -DM5N_CONCISE -Wall -Wextra -Werror -fsanitize=undefined,address -fno-omit-frame-pointer -O2 -std=c++20 -I"$P" tests/test_m5n_concise.cpp -lcrypto -o "$t/oracle"
+"$t/oracle" "$(cat "$t/dir")/adapter_weights.safetensors" "$@"

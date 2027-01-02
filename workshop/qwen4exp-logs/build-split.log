@@ -1,0 +1,3 @@
+[0/2] Re-checking globbed directories...
+[1/2] Building CXX object CMakeFiles/vj_qwen4exp_gpu.dir/models/qwen4exp/qwen4exp_gpu_main.cpp.o
+[2/2] Linking CXX executable vj_qwen4exp_gpu

@@ -1,0 +1,87 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "./probe",
+  "--baseline-only"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "collapse@24": {
+   "runs": 1,
+   "us": 3.066
+  },
+  "ep@24": {
+   "runs": 1,
+   "us": 3.03
+  },
+  "collapse [2]@24": {
+   "runs": 1,
+   "us": 3.066
+  },
+  "ep [2]@24": {
+   "runs": 1,
+   "us": 3.035
+  },
+  "collapse [3]@64": {
+   "runs": 1,
+   "us": 3.34
+  },
+  "ep [3]@64": {
+   "runs": 1,
+   "us": 3.197
+  },
+  "collapse [4]@48": {
+   "runs": 1,
+   "us": 3.202
+  },
+  "ep [4]@48": {
+   "runs": 1,
+   "us": 3.03
+  },
+  "collapse [5]@48": {
+   "runs": 1,
+   "us": 3.202
+  },
+  "ep [5]@48": {
+   "runs": 1,
+   "us": 3.035
+  },
+  "collapse [6]@128": {
+   "runs": 1,
+   "us": 3.944
+  },
+  "ep [6]@128": {
+   "runs": 1,
+   "us": 3.515
+  },
+  "collapse [7]@72": {
+   "runs": 1,
+   "us": 3.352
+  },
+  "ep [7]@72": {
+   "runs": 1,
+   "us": 3.173
+  },
+  "collapse [8]@72": {
+   "runs": 1,
+   "us": 3.448
+  },
+  "ep [8]@72": {
+   "runs": 1,
+   "us": 3.22
+  },
+  "collapse [9]@192": {
+   "runs": 1,
+   "us": 4.425
+  },
+  "ep [9]@192": {
+   "runs": 1,
+   "us": 3.827
+  }
+ }
+}

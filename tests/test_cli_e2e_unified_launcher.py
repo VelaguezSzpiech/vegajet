@@ -1,10 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """CPU-only regression tests for the unified launcher and actual Nano parser."""
 import contextlib
+import concurrent.futures
+import http.client
+import http.server
 import io
 import json
+import os
 from pathlib import Path
 import shlex
+import subprocess
+import tempfile
+import threading
 import sys
 import types
 import unittest
@@ -52,7 +59,13 @@ class UnifiedLauncher(unittest.TestCase):
         self.assertEqual(c[c.index("--max-seq")+1], "2048")
         self.rejects("qwen4", "--profile", "missing")
         self.rejects("qwen4", "--profile", "long-1m")
-        self.rejects("qwen4", "--ctx", "122881")
+        self.rejects("qwen4", "--ctx", "262145")
+        self.rejects("qwen4", "--ctx", "63")
+        self.rejects("qwen4", "--ctx", "122881", "--chats", "17")
+        self.rejects("mistral-nano", "--profile", "qwen4-118k")
+        self.rejects("hy41", "--chats", "2")
+        self.assertIn("xhigh", self.dry("qwen4"))
+        self.assertIn("off", self.dry("qwen4", "--profile", "qwen4-250k", "--effort", "off"))
         self.rejects("qwen4", "--chats", "0")
 
     def test_nano_real_parser(self):
@@ -60,6 +73,9 @@ class UnifiedLauncher(unittest.TestCase):
             nano = load_source(ROOT / "tools/m5n/nano.py")
         for chats, turbo, expected, context in ((4, False, "mistral-nano", 8192),
                                               (8, False, "mistral-nano", 8192),
+                                              (5, False, "mistral-nano-long", 250880),
+                                              (8, False, "mistral-nano-long", 250880),
+                                              (9, False, "mistral-nano-long", 250880),
                                               (10, False, "mistral-nano-long", 250880),
                                               (10, True, "mistral-nano-turbo", 250880)):
             args = ["mistral-nano", "--chats", str(chats), "--ctx", str(context)]
@@ -71,13 +87,134 @@ class UnifiedLauncher(unittest.TestCase):
             got = []
             with patch.object(sys, "argv", cmd[1:]), patch.dict(nano, serve=got.append):
                 nano["main"]()
-            self.assertEqual(got[0].lanes, chats)
+            self.assertEqual(got[0].lanes, 10 if expected != "mistral-nano" else chats)
+            self.assertEqual(got[0].max_concurrent_requests, chats)
             self.assertEqual(got[0].ctx, context)
-            self.assertEqual(got[0].independent, chats == 10)
+            self.assertEqual(got[0].independent, expected != "mistral-nano")
             self.assertEqual(got[0].profile, "turbo" if turbo else "q8")
-        self.rejects("mistral-nano", "--chats", "9")
+        self.rejects("mistral-nano", "--chats", "9", "--ctx", "250881")
         self.rejects("mistral-nano", "--chats", "4", "--ctx", "250880")
-        self.rejects("mistral-nano", "--chats", "8", "--turbo")
+        self.rejects("mistral-nano", "--chats", "4", "--turbo")
+
+    def test_native_model_metadata_selects_profiles_without_guessing(self):
+        sys.path.insert(0, str(ROOT / "tools/swarm"))
+        self.addCleanup(sys.path.pop, 0)
+        import swarm_wave_router as router
+        import swarm_delegate as delegate
+        for profile in ("qwen4-250k", "qwen4-118k"):
+            flags = router.BACKENDS["qwen4"]["subprofiles"][profile]
+            expected_ctx = int(flags[flags.index("--ctx") + 1])
+            models = {"data": [{"id": "qwen4-35b-a3b", "context_length": expected_ctx}]}
+            self.assertEqual(router.BACKENDS["qwen4"]["health_path"], "/v1/models")
+            self.assertTrue(router.subprofile_matches("qwen4", profile, models))
+            for bad in ({}, {"status": "ok"}, {"data": [{"id": "other", "context_length": expected_ctx}]},
+                        {"data": [{"id": "qwen4-35b-a3b", "context_length": expected_ctx - 1}]}):
+                self.assertFalse(router.subprofile_matches("qwen4", profile, bad))
+            with patch.dict(os.environ, {"SWARM_PROFILE":profile, "QWEN4_PORT":"8090"}), \
+                 patch.object(delegate, "probe", return_value=(True, models)) as probe, \
+                 patch.object(delegate.subprocess, "call", return_value=0):
+                self.assertEqual(delegate.main(["--model", "qwen4", "--status"]), 0)
+                probe.assert_called_once_with(8090, "/v1/models")
+        base = dict(profile="q8", lanes=10, independent=True, context_length=250880)
+        self.assertTrue(router.subprofile_matches("nano", "nano-swarm", {"data":[base]}))
+        for bad in (dict(lanes=8), dict(independent=False), dict(context_length=8192)):
+            self.assertFalse(router.subprofile_matches("nano", "nano-swarm", {"data":[{**base, **bad}]}))
+
+    def test_router_rejects_mismatched_cold_start(self):
+        import swarm_wave_router as router
+        manager = router.WaveManager(auto_switch=True)
+        wrong = {"data":[{"id":"qwen4-35b-a3b", "context_length":122880}]}
+        fake_proc = types.SimpleNamespace(poll=lambda: None)
+        with patch.object(router, "probe_backend", side_effect=[(False, {}), (False, {}), (True, wrong)]), \
+             patch.object(manager, "detect_live", return_value=(None, {})), \
+             patch.object(router.subprocess, "Popen", return_value=fake_proc), \
+             patch.object(manager, "stop_owned") as stop:
+            with self.assertRaisesRegex(RuntimeError, "different sub-profile"):
+                manager.ensure_ready("qwen4", subprofile="qwen4-250k")
+            stop.assert_called_once_with()
+            self.assertIs(manager.owned_proc, fake_proc)
+            self.assertFalse(manager.switches)
+
+    def test_packed_nano_admission_over_http(self):
+        with patch.dict(sys.modules, {"m5n_tok": types.SimpleNamespace(Tekken=None)}):
+            nano = load_source(ROOT / "tools/m5n/nano.py")
+        ready, serving, release, halted = (threading.Event() for _ in range(4))
+        ports = []
+        def run(*args):
+            serving.set()
+            assert release.wait(5)
+            return dict(id=1, ids=[2], prefill_ms=0, decode_ms=0, drafted=0, accepted=0)
+        def wait(timeout=None):
+            return 0 if halted.wait(timeout) else None
+        proc = types.SimpleNamespace(wait=wait, poll=lambda: 0 if halted.is_set() else None,
+                                     stdin=types.SimpleNamespace(close=halted.set), terminate=halted.set)
+        engine = types.SimpleNamespace(archive=None, room=250880, run=run, lock=threading.Lock(),
+                                       wait={}, alive=True, p=proc)
+        arg = types.SimpleNamespace(tokenizer="fixture", model="fixture", swarm=True, independent=True,
+                                    port=0, profile="q8", lanes=10, max_concurrent_requests=1, metrics=False)
+        old_bind = http.server.ThreadingHTTPServer.server_activate
+        def bind(server):
+            old_bind(server)
+            ports.append(server.server_address[1])
+            ready.set()
+        def request(method="POST"):
+            with contextlib.closing(http.client.HTTPConnection("127.0.0.1", ports[0], timeout=4)) as conn:
+                path = "/v1/models" if method == "GET" else "/v1/chat/completions"
+                conn.request(method, path, body=None if method == "GET" else json.dumps(dict(messages=[])))
+                resp = conn.getresponse()
+                return resp.status, json.loads(resp.read())
+        def server():
+            try:
+                nano["serve"](arg)
+            except SystemExit as exc:
+                if "code 0" not in str(exc):
+                    raise
+        def tok(*_):
+            return types.SimpleNamespace(eos=2, encode=lambda text: [])
+        with patch.dict(nano, Tekken=tok, Engine=lambda a: engine, encode=lambda *a:[1],
+                        message=lambda *a:{"content":"ok"}), patch("signal.signal"), \
+             patch.object(http.server.ThreadingHTTPServer, "server_activate", bind), \
+             contextlib.redirect_stdout(io.StringIO()), concurrent.futures.ThreadPoolExecutor(2) as pool:
+            future = pool.submit(server)
+            try:
+                self.assertTrue(ready.wait(3))
+                status, info = request("GET")
+                self.assertEqual(status, 200)
+                model = info["data"][0]
+                self.assertEqual((model["lanes"], model["max_concurrent_requests"]), (10, 1))
+                first = pool.submit(request)
+                self.assertTrue(serving.wait(3))
+                self.assertEqual(request()[0], 503)
+                release.set()
+                self.assertEqual(first.result(timeout=3)[0], 200)
+            finally:
+                release.set()
+                halted.set()
+            future.result(timeout=4)
+
+    def test_actual_launcher_process_and_native_routes(self):
+        # Sparse fixture files satisfy the wrapper's size-only download preflight;
+        # no model data, native server, GPU, queue or service is opened.
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            env = dict(os.environ, VEGAJET_HOME=td, PYTHONDONTWRITEBYTECODE="1")
+            def cli(*args):
+                return subprocess.run([str(ROOT/"vegajet-run"), *args], env=env, text=True,
+                                      capture_output=True, timeout=15, check=True).stdout
+            weights = home/"weights/qwen4"
+            weights.mkdir(parents=True)
+            for f in self.launch["ENGINES"]["qwen4"]["files"]:
+                with (weights/Path(f["path"]).name).open("wb") as w:
+                    w.truncate(f["size"])
+            build = home/"build/engines/qwen4"
+            build.mkdir(parents=True)
+            (build/"BUILT").touch()
+            for name, ctx, chats in (("qwen4-250k", "262144", "16"), ("qwen4-118k", "122880", "30")):
+                args = shlex.split(cli("serve", "qwen4", "--profile", name, "--dry-run"))
+                for flag, value in (("--max-seq", ctx), ("--chats", chats), ("--effort", "xhigh"), ("--park-gb", "8.0")):
+                    self.assertEqual(args[args.index(flag)+1], value)
+            for args in (("router", "--swarm", "--help"), ("delegate", "--help"), ("swarm", "fanout", "--help")):
+                self.assertIn("usage:", cli(*args))
 
     def test_missing_packed_build(self):
         stderr = io.StringIO()

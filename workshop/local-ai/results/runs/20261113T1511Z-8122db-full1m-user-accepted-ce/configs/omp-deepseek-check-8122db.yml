@@ -1,0 +1,7 @@
+retry:
+  fallbackChains:
+    default: []
+    smol: []
+    slow: []
+modelRoles:
+  default: Local/deepseek-v4.1-flash-coder

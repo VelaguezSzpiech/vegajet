@@ -1,0 +1,18 @@
+{
+  "engine": "qwen4",
+  "name": "Qwen4-35B-A3B",
+  "repo_dir": "/srv/dev/projects/qwen4-race",
+  "fast_lab_dir": "/srv/dev-bulk/vj-ds41-swarm/fast_lab",
+  "cards": "0,1,2",
+  "switch_prefix": "QWEN4_",
+  "base_spec": "QWEN4_BASE=1",
+  "direction": "higher",
+  "reps": 3,
+  "min_gain": 0.5,
+  "timeout_sec": 900,
+  "regimes": {
+    "single": {"concurrency": 1, "corpus": "/srv/dev-bulk/replays/real_single.jsonl"},
+    "swarm": {"concurrency": 30, "corpus": "/srv/dev-bulk/replays/real_swarm.jsonl"}
+  },
+  "sim_forecast": "/srv/dev/projects/irongate/sim/forecast"
+}

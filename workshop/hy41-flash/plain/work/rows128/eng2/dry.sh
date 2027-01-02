@@ -1,0 +1,3 @@
+#!/bin/bash
+W=$(cd "$(dirname "$0")" && pwd); R=/srv/dev/projects/hy41-flash; O=/srv/dev-bulk/builds/hy41/plain/engine_rows2; mkdir -p $O/dump-dry; . $W/ends.sh; . $W/engine_args.sh; cd $W
+{ for n in A B; do echo "== dry $n"; v=ENDS_$n; ENDS=${!v} engine_args 64 ends $O/dump-dry; $R/light.sh timeout 58 $O/hy41_prefill_engine --dry "${A[@]}" 2>&1; echo "rc=$?"; done; echo "== dry refused: 127 with rows128"; ENDS=127 engine_args 64 ends $O/dump-dry; $R/light.sh timeout 58 $O/hy41_prefill_engine --dry "${A[@]}" 2>&1; echo "rc=$?"; } > dry.log; grep -E "^(==|rc=|DRY PASS|FATAL|ROWS128 buffers)" dry.log | cut -c1-420

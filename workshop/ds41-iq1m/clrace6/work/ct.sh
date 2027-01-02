@@ -1,0 +1,7 @@
+#!/bin/bash
+# ct-ds.sh TESTS...: CPU tests of the worktree wt-ds (OPTS = masks)
+cd /srv/dev/projects/ds41-iq1m/clrace6/src; export TMPDIR=$PWD/../work/tmp; T=../work/t; mkdir -p $T; O=../work/obj; G=/srv/dev/projects/strata-ref/engine/third_party/strata-ggml/ggml
+OB=$(ls $O/*.o | grep -v 'iq_prefill_decode\|kfd_runtime\|kfd_backend')
+for t in "$@"; do
+ nice -n19 g++ -std=c++17 -O2 -fopenmp -DVEGAJET_CPU_ONLY -I. -Itests/iq_dense_host -Iinclude -Itools -I../work/gbuild/generated -I$G/src -I$G/include -no-pie tests/test_$t.cpp $OB ../../clmega/work/t/ggml.o -Wl,--gc-sections -lpthread -ldl -lm -o $T/$t 2>$T/$t.err || { echo "BUILD FAIL $t"; grep -m2 'error\|undefined' $T/$t.err | cut -c1-200; continue; }
+ for o in ${OPTS:-none 0xdf597ffe 0x5f5b5ffe}; do VJ_FLOW_OPT=$o timeout 250 $T/$t >$T/$t.log 2>&1; r=$?; echo -n "$t $o rc=$r; "; [ $r = 0 ] || tail -1 $T/$t.log | cut -c1-200; done; echo; done

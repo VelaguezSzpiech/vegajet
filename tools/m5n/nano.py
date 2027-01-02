@@ -13,8 +13,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from m5n_tok import Tekken
 
-MODEL = "/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4"
-TOKENIZER = "/srv/dev-bulk/builds/m5n/engine/work/tekken.json"
+# Direct invocations default to the public checkout layout, like vegajet-run.
+WEIGHTS = pathlib.Path(os.environ.get("VEGAJET_HOME") or HERE.parents[1]) / "weights" / "mistral-nano"
+MODEL = os.environ.get("VEGAJET_NANO_MODEL") or str(WEIGHTS)
+TOKENIZER = os.environ.get("VEGAJET_NANO_TOKENIZER") or str(WEIGHTS / "tekken.json")
 
 
 def text_of(content):
@@ -246,7 +248,9 @@ def serve(a):
                     return prefix + array.array("I",original(text[cut:]))
             return array.array("I", original(text))
         tok.encode = lambda text: list(cached(text)) if len(text) <= (1048576 if engine.room > 8192 else 32768) else original(text)
-    slots = threading.BoundedSemaphore(48)
+    # Standalone invocations keep their historical waiting room. The unified
+    # launcher requests a strict (possibly smaller) active admission ceiling.
+    slots = threading.BoundedSemaphore(a.max_concurrent_requests or 48)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -279,7 +283,8 @@ def serve(a):
                 # The older eight-chat service advertises the same model and context.
                 # Let clients verify the running profile before sending any text.
                 model = {"id": "mistral-5-nano", "object": "model", "context_length": engine.room,
-                         "lanes": a.lanes, "independent": a.independent, "profile": a.profile}
+                         "lanes": a.lanes, "independent": a.independent, "profile": a.profile,
+                         "max_concurrent_requests": a.max_concurrent_requests or a.lanes}
                 return self.send(200, {"object": "list", "data": [model]})
             self.send(404, {"error": {"message": "unknown path"}})
 
@@ -408,6 +413,7 @@ def main():
     v = sub.add_parser("serve")
     v.add_argument("--profile", choices=("q8", "turbo"), help="production launcher label for /v1/models")
     v.add_argument("--lanes", type=int, default=4, choices=range(1, 9))
+    v.add_argument("--max-concurrent-requests", type=int, help="admit at most this many requests; excess returns 503")
     v.add_argument("--ctx", type=int, help="cap each chat at this many tokens (must fit the engine)")
     v.add_argument("--independent", action="store_true", help="ten private GPU contexts on the packed build")
     v.add_argument("--archive", help="NVMe shared prefix for the ten-lane build")
@@ -436,6 +442,8 @@ def main():
             a.lanes = 10 if a.archive or a.independent else 8
         elif a.lanes > 4:
             p.error("use the swarm launcher for eight lanes")
+        if a.max_concurrent_requests is not None and not 1 <= a.max_concurrent_requests <= a.lanes:
+            p.error("--max-concurrent-requests must fit the number of physical lanes")
         return serve(a)
     if a.what == "ask":
         return show(post(a.port, [{"role": "user", "content": a.text}]))

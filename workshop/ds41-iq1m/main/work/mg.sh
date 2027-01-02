@@ -1,0 +1,1 @@
+cd /srv/dev/projects/ds41-iq1m/main/src; git -c user.name="VegaJet Coordinator" -c user.email="vegajet@local" merge --no-ff -q $1 -m "$2" -m "$3" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>" 2>&1 | grep -v Auto-merging; U=$(git diff --name-only --diff-filter=U); echo "$1 conflicts: ${U:-none}"

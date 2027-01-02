@@ -1,0 +1,10 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Attach Pi to the running local DeepSeek V4.1 Flash IQ1_M server (127.0.0.1:8110).
+set -euo pipefail
+pi_cli="$HOME/.local/bin/pi"
+if [[ "${1:-}" == "--check" ]]; then
+  exec "$pi_cli" --offline --list-models ds41-iq1m
+fi
+"${VEGAJET_BIN:-$HOME/.local/bin}/ds41-delegate" --status >/dev/null
+exec "$pi_cli" --offline --provider vegajet-ds41-iq1m --model ds41-iq1m "$@"

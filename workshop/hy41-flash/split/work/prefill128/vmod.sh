@@ -1,0 +1,9 @@
+#!/bin/bash
+# vmod.sh   module vj_hy41_prefill_vals of the worktree with the engine's recipe, all gates, and its code against the module measured in rows64a
+R=/srv/dev/projects/hy41-flash; S=$R/split/work/prefill128; W=/srv/dev-bulk/builds/hy41/split9; O=$W/p128/dense; N=$O/vj_hy41_prefill_vals.hsaco; T=/opt/rocm-6.4.1/llvm/bin; A=/srv/dev-bulk/builds/hy41/prefill/engine_v15/mod/vj_hy41_prefill_attn.hsaco; export TMPDIR=$O PYTHONDONTWRITEBYTECODE=1
+sed "s/D='vj_hy41_prefill_dense'/D='vj_hy41_prefill_vals'/" $S/dmod.py > $O/vmod.py; echo "source hash gemm, vals: $($R/light.sh timeout 100 python3 $O/vmod.py $N | tr '\n' ' ')"; echo "module $(sha256sum $N)"; echo "dense module of engine_v15 $(sha256sum < /srv/dev-bulk/builds/hy41/prefill/engine_v15/mod/vj_hy41_prefill_dense.hsaco)"
+$T/llvm-readelf --notes $N | grep -E '\.name: +vj|vgpr_count|gpr_spill|private_segment_fixed' | tr -s ' ' | tr '\n' ' ' | sed 's/\.name/\n.name/g'; echo
+python3 $W/pw/tools/vj_strict_gate.py --max-vgpr 84 $N | cut -c1-140; for t in hazard barrier; do python3 $W/wk/tools/hy41_${t}_check.py $N | tail -1; done
+for k in wparts sparse; do $T/llvm-objdump -d --no-show-raw-insn --no-leading-addr --disassemble-symbols=vj_hy41_pre_vals_$k $N | sed 's/ *\/\/.*//' | grep -P '^\t' > $O/new-$k.isa; $T/llvm-objdump -d --no-show-raw-insn --no-leading-addr --disassemble-symbols=vj_hy41_pre_vals_$k $W/p64/mod/vals.hsaco | sed 's/ *\/\/.*//' | grep -P '^\t' > $O/old-$k.isa
+  echo "$k: $(wc -l < $O/new-$k.isa) instructions, measured module $(sha256sum < $W/p64/mod/vals.hsaco | cut -c1-16) has $(wc -l < $O/old-$k.isa), different lines $(diff $O/old-$k.isa $O/new-$k.isa | grep -c '^[<>]')"
+  python3 $W/pw/tools/hy41_fp_check.py $N:vj_hy41_pre_vals_$k $A:vj_hy41_pre_values_v2 | tail -2; $T/llvm-objdump -d --disassemble-symbols=vj_hy41_pre_vals_$k $N > $O/v-$k.isa; python3 $S/dppcheck.py $O/v-$k.isa; done

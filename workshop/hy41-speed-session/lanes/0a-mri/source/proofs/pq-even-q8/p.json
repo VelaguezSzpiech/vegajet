@@ -1,0 +1,111 @@
+{
+ "id": "pq-even-q8",
+ "changes": [
+  {
+   "op": "q_a",
+   "format": "Q8_0",
+   "before_us": 96.61538461538461,
+   "after_us": 86.92307692307692,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor / 0.70 + 3; pq/work/sim_tail_effect.log: same kernel, 960 groups 217.6 us (floor 151.9, 0.70 of the FP32 peak), 1056 groups 379.1 us"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "attn_gate",
+   "format": "Q8_0",
+   "before_us": 531.3846153846154,
+   "after_us": 478.0769230769231,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor / 0.70 + 3; pq/work/sim_tail_effect.log: same kernel, 960 groups 217.6 us (floor 151.9, 0.70 of the FP32 peak), 1056 groups 379.1 us"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "kv_a",
+   "format": "Q8_0",
+   "before_us": 241.5,
+   "after_us": 55.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor 34 / 0.70, in the same launch"
+   },
+   "launches_saved": 1
+  },
+  {
+   "op": "q_b",
+   "format": "Q8_0",
+   "before_us": 232.2,
+   "after_us": 162.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor 111 / 0.70 + 3"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "router",
+   "format": "F32",
+   "before_us": 352.0,
+   "after_us": 48.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor 30 / 0.70 + 3, in the same launch"
+   },
+   "launches_saved": 1
+  },
+  {
+   "op": "routed_down",
+   "format": "Q8_0",
+   "before_us": 165.0,
+   "after_us": 130.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor 91 / 0.70"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "routed_up",
+   "format": "Q8_0",
+   "before_us": 224.5,
+   "after_us": 133.0,
+   "before": {
+    "label": "MEASURED",
+    "source": "prefill/work/cards/v7-128-c0.log"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "floor 91 / 0.70 + 3"
+   },
+   "launches_saved": 0
+  }
+ ],
+ "refuted_if": "on card 0 at 64 rows the dense products of one window layer plus one FFN layer save less than 250 us, or relL2 > 1e-6 against double"
+}

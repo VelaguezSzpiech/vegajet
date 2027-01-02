@@ -1,0 +1,10 @@
+set -eu
+cd "$B/path-b/score"
+export VJ_ALLOW_GPU=0 TMPDIR="$PWD/tmp"
+python3 -IB mkprobe.py
+bash build.sh >build.log 2>&1 || { tail -7 build.log;exit 1; }
+cp tmp/flush_l2.co flush/
+(cd ../gate;python3 -IB "$R/work/irgate.py" "$B/path-b/score/flush") >flush.log
+grep '1 of 1' flush.log
+./bscore_probe all both cpu - - --part both >cpufull.log 2>&1 || { tail -4 cpufull.log;exit 1; }
+tail -2 cpufull.log

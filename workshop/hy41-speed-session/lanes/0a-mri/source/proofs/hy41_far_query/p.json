@@ -1,0 +1,7 @@
+{
+ "id":"hy41_far_query", "context":8192,
+ "changes":[{"op":"idx_proj","before_us":103.9735,"after_us":78.9735,
+ "before":{"label":"MEASURED","source":"Entire affected stamp pair, not isolated dense: mri/1227/passes_all.csv 8K raw card0 index_w + index_query (935.281+312.401)/12 us; book once against idx_proj"},
+ "after":{"label":"DERIVED","source":"Same pair less floor((2046.08+662.322-917.818-313.581)/36-(538.975-477.897)/90-14.39)=25 us: 8K drafts card0 per-row slope minus non-index QK slope as proxy for sparse QK growth, minus full M1 fused simulator time (spb/work/query-sim.log). Assumes marginal work exposed in raw too; no extra launch credit."},"launches_saved":0}],
+ "refuted_if":"Under 300 us per 8K raw step or any changed scan inputs or output tokens"
+}

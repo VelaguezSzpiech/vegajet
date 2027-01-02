@@ -1,0 +1,16 @@
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -959,7 +959,12 @@
+                     (L.exp_gate_up.fmt == kWFmtQ4K || L.exp_gate_up.fmt == kWFmtQ5K);
+                 const auto& kp = L.exp_gate_up.fmt == kWFmtQ4K ? R.k.prefill_up_q4k : R.k.prefill_up_q5k;
+                 static const bool up16 = std::getenv("VJ_Q4_UP16");  // off: 3974 -> 4404 us per 32 rows
+-                if (prefill && up16 && ff % 16u == 0)
++                // Four-row checks have enough tasks to share each activation
++                // across eight gate/up pairs without a second weight pass.
++                static const bool check8 = !std::getenv("VJ_Q4_OLD_UP_CHECK8");
++                if (check8 && check && M == 4 && ff % 8u == 0)
++                    R.q.dispatch(kp, uka, true, ff / 8u, max_tasks, 1, 512);
++                else if (prefill && up16 && ff % 16u == 0)
+                     R.q.dispatch(L.exp_gate_up.fmt == kWFmtQ4K ? R.k.up16_q4k : R.k.up16_q5k, uka, true, ff / 16u, max_tasks, 1, 1024);
+                 else
+                     R.q.dispatch(prefill ? kp : check ? kc : ku, uka, true, ff / (uka.single_pass ? 4u : 8u), max_tasks, 1, prefill ? 512 : 256);

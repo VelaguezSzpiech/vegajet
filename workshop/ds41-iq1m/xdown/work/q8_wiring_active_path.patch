@@ -1,0 +1,133 @@
+diff --git a/core/ds41_iq1m_m6_step.hpp b/core/ds41_iq1m_m6_step.hpp
+index 4ea2c4b1..555625d2 100644
+--- a/core/ds41_iq1m_m6_step.hpp
++++ b/core/ds41_iq1m_m6_step.hpp
+@@ -1134,18 +1134,40 @@ struct M6FfnStep {
+         if (!gu_sym || !dn_sym || !max_inter || (max_inter % 256u) || max_inter > 1024u)
+             return false;
+ 
+-        IqGuM6F32Args gu{};
+-        gu.tasks_ptr = buf.tasks_va;
+-        gu.x_f32 = buf.x_f32;
+-        gu.ea_out = buf.ea_f32;
+-        gu.hidden = kHidden;
+-        gu.n_tasks = phase.n_tasks;
+-        gu.x_stride_elems = kHidden;
+-        gu.ea_stride_elems = 1024u;
+-        gu.clamp = clamp_exp;
+-        gu.abi = kM6AbiMagic;
+-        if (!launch(gu_sym, ((max_inter + 7u) / 8u) * 256u, phase.n_tasks, gu))
+-            return false;
++        const char* q8e = std::getenv("VJ_IQ1S_Q8_DOT4");
++        const bool q8_gu = q8e && (!std::strcmp(q8e, "1") || !std::strcmp(q8e, "all") || !std::strcmp(q8e, "gu"));
++        const bool q8_dn = q8e && (!std::strcmp(q8e, "1") || !std::strcmp(q8e, "all") || !std::strcmp(q8e, "down"));
++        if (q8_gu && phase.gu_type == 19u) {
++            IqGuM6F32Args gu{};
++            gu.tasks_ptr = buf.tasks_va;
++            gu.x_f32 = buf.x_f32;
++            gu.ea_out = buf.ea_f32;
++            gu.hidden = kHidden;
++            gu.n_tasks = phase.n_tasks;
++            gu.x_stride_elems = kHidden;
++            const uint32_t room = 180u, wpt = (room >= phase.n_tasks) ? (room / phase.n_tasks) : 1u;
++            uint32_t rpg = (max_inter + wpt - 1u) / wpt;
++            if (rpg < 4u) rpg = 4u;
++            if (rpg > 96u) rpg = 96u;
++            gu.ea_stride_elems = 1024u | (rpg << 16);
++            gu.clamp = clamp_exp;
++            gu.abi = kM6AbiMagic;
++            if (!launch("vj_ds41_iq1m_gu_m6_q8_iq1s", ((max_inter + rpg - 1u) / rpg) * 320u, phase.n_tasks, gu, 320u))
++                return false;
++        } else {
++            IqGuM6F32Args gu{};
++            gu.tasks_ptr = buf.tasks_va;
++            gu.x_f32 = buf.x_f32;
++            gu.ea_out = buf.ea_f32;
++            gu.hidden = kHidden;
++            gu.n_tasks = phase.n_tasks;
++            gu.x_stride_elems = kHidden;
++            gu.ea_stride_elems = 1024u;
++            gu.clamp = clamp_exp;
++            gu.abi = kM6AbiMagic;
++            if (!launch(gu_sym, ((max_inter + 7u) / 8u) * 256u, phase.n_tasks, gu))
++                return false;
++        }
+ 
+         IqDownM6F32Args dn{};
+         dn.tasks_ptr = buf.tasks_va;
+@@ -1159,6 +1181,11 @@ struct M6FfnStep {
+         dn.y_stride_elems = buf.y_stride_elems;
+         dn.abi = kM6AbiMagic;
+         dn.pad0 = 0u;
++        if (q8_dn && phase.down_type == 19u) {
++            constexpr uint32_t kQ8G = 120u;
++            dn.pad0 = kQ8G;
++            return launch("vj_ds41_iq1m_down_m6_q8_iq1s", kQ8G * 768u, 1u, dn, 768u);
++        }
+         return launch(dn_sym, ((kHidden + 7u) / 8u) * 256u, 1u, dn);
+     }
+ 
+diff --git a/core/ds41_iq1m_prefill_m6.hpp b/core/ds41_iq1m_prefill_m6.hpp
+index f7e604b5..bd7041df 100644
+--- a/core/ds41_iq1m_prefill_m6.hpp
++++ b/core/ds41_iq1m_prefill_m6.hpp
+@@ -351,9 +351,9 @@ struct PrefillKfd::M6Verify {
+             cfg.ratio = ratio;
+             cfg.split_planes = split_planes;
+ 
+-            auto launch = [&](const char* name, uint32_t gx, uint32_t gy, const auto& args) {
++            auto launch = [&](const char* name, uint32_t gx, uint32_t gy, const auto& args, uint32_t block = 256u) {
+                 auto* k = b.kernel(r, name);
+-                return k && b.dev_.enqueue_kernel(r, *k, gx, gy, 1, 256, 1, 1, &args, sizeof(args), true);
++                return k && b.dev_.enqueue_kernel(r, *k, gx, gy, 1, block, 1, 1, &args, sizeof(args), true);
+             };
+             if (!m6::M6AttnStep::enqueue(cfg, launch)) return false;
+ 
+@@ -494,9 +494,9 @@ struct PrefillKfd::M6Verify {
+                     !b.enqueue_memcpy_async(r, sc.ed_f32 + kFfnEdHotOff, stage + kFfnHostHotOff, kDescBytes))
+                     return false;
+ 
+-                auto launch = [&](const char* name, uint32_t gx, uint32_t gy, const auto& args) {
++                auto launch = [&](const char* name, uint32_t gx, uint32_t gy, const auto& args, uint32_t block = 256u) {
+                     auto* k = b.kernel(r, name);
+-                    return k && b.dev_.enqueue_kernel(r, *k, gx, gy, 1, 256, 1, 1, &args, sizeof(args), true);
++                    return k && b.dev_.enqueue_kernel(r, *k, gx, gy, 1, block, 1, 1, &args, sizeof(args), true);
+                 };
+                 const auto buf = make_bufs(r, kFfnEdHotOff);
+                 if (!m6::M6FfnStep::enqueue_hot_mode(buf, hot, n, lp.swiglu_clamp_shexp,
+@@ -534,9 +534,9 @@ struct PrefillKfd::M6Verify {
+                 if (!b.enqueue_memcpy_async(r, sc.ed_f32 + kFfnEdColdOff,
+                                             stage + kFfnHostColdOff, kDescBytes))
+                     return false;
+-                auto launch = [&](const char* name, uint32_t gx, uint32_t gy, const auto& args) {
++                auto launch = [&](const char* name, uint32_t gx, uint32_t gy, const auto& args, uint32_t block = 256u) {
+                     auto* k = b.kernel(r, name);
+-                    return k && b.dev_.enqueue_kernel(r, *k, gx, gy, 1, 256, 1, 1, &args, sizeof(args), true);
++                    return k && b.dev_.enqueue_kernel(r, *k, gx, gy, 1, block, 1, 1, &args, sizeof(args), true);
+                 };
+                 const auto buf = make_bufs(r, kFfnEdColdOff);
+                 if (!m6::M6FfnStep::enqueue_cold_mode(buf, cold, n, lp.swiglu_clamp_exp, r, mode, launch) ||
+@@ -703,9 +703,9 @@ struct PrefillKfd::M6Verify {
+                     if (!b.enqueue_memcpy_async(r, b.scratch_[r].ed_f32 + kFfnEdHotOff,
+                                                 b.host_stage_.va + hoff, kDescBytes))
+                         return false;
+-                    auto launch = [&](const char* name, uint32_t gx, uint32_t gy, const auto& args) {
++                    auto launch = [&](const char* name, uint32_t gx, uint32_t gy, const auto& args, uint32_t block = 256u) {
+                         auto* k = b.kernel(r, name);
+-                        return k && b.dev_.enqueue_kernel(r, *k, gx, gy, 1, 256, 1, 1, &args, sizeof(args), true);
++                        return k && b.dev_.enqueue_kernel(r, *k, gx, gy, 1, block, 1, 1, &args, sizeof(args), true);
+                     };
+                     const auto buf = make_bufs(r, kFfnEdHotOff);
+                     if (!m6::M6FfnStep::enqueue_routed_mode(buf, hot, n, lp.swiglu_clamp_exp,
+@@ -730,9 +730,9 @@ struct PrefillKfd::M6Verify {
+                 if (!b.enqueue_memcpy_async(r, b.scratch_[r].ed_f32 + kFfnEdColdOff,
+                                             b.host_stage_.va + hoff, kDescBytes))
+                     return false;
+-                auto launch = [&](const char* name, uint32_t gx, uint32_t gy, const auto& args) {
++                auto launch = [&](const char* name, uint32_t gx, uint32_t gy, const auto& args, uint32_t block = 256u) {
+                     auto* k = b.kernel(r, name);
+-                    return k && b.dev_.enqueue_kernel(r, *k, gx, gy, 1, 256, 1, 1, &args, sizeof(args), true);
++                    return k && b.dev_.enqueue_kernel(r, *k, gx, gy, 1, block, 1, 1, &args, sizeof(args), true);
+                 };
+                 const auto buf = make_bufs(r, kFfnEdColdOff);
+                 if (!m6::M6FfnStep::enqueue_cold_mode(buf, cold, n, lp.swiglu_clamp_exp, r, mode, launch))

@@ -1,0 +1,1 @@
+cd /srv/dev-bulk/builds/hy41/draft2/w5 && g++ -std=c++20 -O2 -w -I. -I../eng15/cmake/generated -Iinclude tools/hsaco_gate_main.cpp ../eng15/obj/{hsaco_gate,grid_planner}.o -lpthread -o ../eng15/hsaco_gate

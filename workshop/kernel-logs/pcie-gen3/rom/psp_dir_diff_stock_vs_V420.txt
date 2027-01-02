@@ -1,0 +1,25 @@
+entries 24 23
+type=0x00 size=0x00440 loc=0x030000 sha=3c76e8950b9c         | type=0x00 size=0x00440 loc=0x030000 sha=3c76e8950b9c         | same
+type=0x01 size=0x08000 loc=0x040000 sha=e3d0a2395dbb         | type=0x01 size=0x08000 loc=0x040000 sha=4241e2938a94         | DIFF
+type=0x03 size=0x00440 loc=0x030500 sha=8ac38f819f25         | type=0x03 size=0x00440 loc=0x030500 sha=8ac38f819f25         | same
+type=0x04 size=0x0a200 loc=0x000000 sha=ad822b6843de         | type=0x04 size=0x0e800 loc=0x000000 sha=67e8aa307b20         | DIFF
+type=0x05 size=0x00100 loc=0x030a00 sha=a5e2e7c86850         | type=0x05 size=0x00100 loc=0x030a00 sha=3ac9638f97cc         | DIFF
+type=0x07 size=0x00800 loc=0x030c00 sha=d05099a77d33         | type=0x07 size=0x00800 loc=0x030c00 sha=d05099a77d33         | same
+type=0x09 size=0x8 val/loc=0x898a (inline)                   | type=0x09 size=0x8 val/loc=0xce4e (inline)                   | DIFF
+type=0x11 size=0x08200 loc=0x048000 sha=027f3251c5c2         | type=0x11 size=0x08200 loc=0x048000 sha=027f3251c5c2         | same
+type=0x12 size=0x04000 loc=0x06a000 sha=23bd22685c96         | type=0x12 size=0x04000 loc=0x069000 sha=1988b78dfd7f         | DIFF
+type=0x14 size=0x03000 loc=0x031400 sha=544677f93b08         | type=0x14 size=0x02c00 loc=0x031400 sha=baf590cce069         | DIFF
+type=0x21 size=0x00010 loc=0x030b00 sha=41c960b85e91         | type=0x21 size=0x00010 loc=0x030b00 sha=41c960b85e91         | same
+type=0x2d size=0x04000 loc=0x034400 sha=7a5e49cbe6fb         | type=0x2d size=0x05000 loc=0x034000 sha=170cf8834583         | DIFF
+type=0x2e size=0x08000 loc=0x051000 sha=3e341b2fa6ae         | type=0x2e size=0x08000 loc=0x051000 sha=0c8834db297f         | DIFF
+type=0x2f size=0x04000 loc=0x07c000 sha=af3f2509c23c         | type=0x2f size=0x04000 loc=0x07b000 sha=af3f2509c23c         | same
+type=0x30 size=0x05000 loc=0x065000 sha=072fd4c7a7c9         | type=0x30 size=0x05000 loc=0x064000 sha=072fd4c7a7c9         | same
+type=0x32 size=0x05000 loc=0x060000 sha=7f2db9dff5b9         | type=0x32 size=0x04000 loc=0x060000 sha=b9911ad2b821         | DIFF
+type=0x33 size=0x05000 loc=0x039000 sha=d9845fa4fb79         | type=0x33 size=0x05000 loc=0x039000 sha=56a086b9fbaa         | DIFF
+type=0x34 size=0x05000 loc=0x05b000 sha=270d7484d550         | type=0x34 size=0x05000 loc=0x05b000 sha=e9424532335f         | DIFF
+type=0x35 size=0x0000c loc=0x008992 sha=7d5e7d83a797         | type=0x35 size=0x0000c loc=0x00ce56 sha=7591decd47aa         | DIFF
+type=0x36 size=0x04000 loc=0x070000 sha=362e185064c9         | type=0x36 size=0x04000 loc=0x06f000 sha=362e185064c9         | same
+type=0x39 size=0x02000 loc=0x06e000 sha=551d74f199d3         | type=0x39 size=0x02000 loc=0x06d000 sha=cf03ec5b85f9         | DIFF
+type=0x3c size=0x05000 loc=0x074000 sha=dfae206024d4         | type=0x3c size=0x05000 loc=0x073000 sha=6b189adbb1ef         | DIFF
+type=0x40 size=0x02000 loc=0x079000 sha=b5b7f1cc5001         | type=0x40 size=0x02000 loc=0x078000 sha=8df2b8b3f6d3         | DIFF
+type=0x49 size=0x00c00 loc=0x038400 sha=fe7c6fe1d74a         | -                                                            | DIFF

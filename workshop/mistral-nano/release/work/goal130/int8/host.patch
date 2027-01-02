@@ -1,0 +1,14 @@
+--- a/tools/m5n/vj_m5n_engine.cpp
++++ b/tools/m5n/vj_m5n_engine.cpp
+@@ -518,7 +518,11 @@
+             s.direct[m] = K(("vj_m5n_reg" + std::to_string(m)).c_str(), "direct");
+         s.ep = K("vj_m5n_reg8", "ep");
+ #ifdef M5N_PACKED
++#ifdef M5N_ROW_INT8
++        s.row_mix = K("vj_m5n_row_mix_i8", "vj_m5n_row_mix_i8");
++#else
+         s.row_mix = K("vj_m5n_row_mix", "vj_m5n_row_mix");
++#endif
+         s.pick = K("rf8", "vj_m5n_pick");
+         for (int v : {2, 3, 6, 7, 9, 10, 11, 30, 34, 38, 42}) {
+             std::string mod = "b" + std::to_string(v);

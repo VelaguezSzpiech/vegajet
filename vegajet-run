@@ -13,13 +13,18 @@ Layer 3 (pluggable tuned model packs):               qwen4, hy41, mistral-nano, 
   ./vegajet-run plan <gguf> [...]          auto-size TP=3 MI50 VRAM, context window & swarm slots from GGUF
   ./vegajet-run onboard <gguf> --name ID   inspect GGUF, map kernel family & emit Day-0 onboarding profile
   ./vegajet-run verify [...]               run parity (>=630/640), KL (<0.002), recall & tool-JSON smoke gate
-  ./vegajet-run router [...]               single-endpoint localhost proxy with auto model switching & profiles
+  ./vegajet-run router [--swarm] [...]     single-endpoint localhost proxy (add --swarm for 4-tier sticky wave router :8150)
+  ./vegajet-run swarm <fanout|relay|escalate> [...]   clean-room multi-worker primitives with worktree/sccache isolation
+  ./vegajet-run delegate [...]             unified local delegate across HY4.1 (:8100), Qwen4 (:8090), Nano (:8137), DS4.1 IQ1_M (:8110)
 
 Weights go to weights/<name> and builds to build/engines/<name> below $VEGAJET_HOME (default: this checkout)."""
 import argparse, glob, hashlib, json, os, pathlib, shlex, shutil, signal, subprocess, sys, time
 
 REPO = pathlib.Path(__file__).resolve().parent
 HOME = pathlib.Path(os.environ.get("VEGAJET_HOME") or REPO).resolve()
+sys.path.insert(0, str(REPO / "tools/swarm"))
+from launch_profiles import QWEN4_PROFILES
+
 ENGINES = json.loads((REPO / "engines/engines.json").read_text())
 for f in (f for e in ENGINES.values() for f in e["files"] if "ext" in f):
     f["path"] += "." + f["ext"]
@@ -232,20 +237,29 @@ def command(a):
         a.chats = 4 if a.name in ("qwen4", "mistral-nano") else 1
     if not 1 <= a.chats <= spec["max_chats"]:
         die(f"--chats must be in [1, {spec['max_chats']}] for {a.name}")
-    if a.turbo and (a.name != "mistral-nano" or a.chats != 10):
-        die("--turbo requires mistral-nano --chats 10")
+    if a.turbo and (a.name != "mistral-nano" or a.chats < 5):
+        die("--turbo requires the packed mistral-nano build (5–10 chats)")
+    if a.name == "qwen4":
+        ctx = a.ctx if a.ctx is not None else 122880
+        if ctx < 64 or (a.chats > 16 and ctx > 122880):
+            die("qwen4: at least 64 tokens; up to 16 chats at 262144, or 30 at 122880")
+        if not 0 < a.park_gb <= 12:
+            die("--park-gb must be in (0, 12] GiB")
+    if a.name == "hy41" and a.chats != 1:
+        die("the public hy41 frontend serves one active chat; use router --swarm with an installed hy41-c2/c3/c4 profile")
     b, d = build_dir(a.name), model_dir(a)
     if a.name == "mistral-nano":
-        if a.chats not in (1, 2, 3, 4, 8, 10):
-            die("mistral-nano supports 1–4, 8 or 10 chats")
-        b = mistral_build_dir(a.chats == 10, a.turbo)
-        cap = spec["max_ctx"] if a.chats == 10 else 8192 if a.chats == 8 else 32768 // a.chats
+        # The packed binary always allocates ten lanes. Cap request admission, not
+        # physical lanes. Preserve the existing explicitly short eight-lane launch.
+        packed = a.chats >= 5 and not (a.chats == 8 and a.ctx is not None and a.ctx <= 8192 and not a.turbo)
+        b = mistral_build_dir(packed, a.turbo)
+        cap = 250880 if packed else 8192 if a.chats == 8 else 32768 // a.chats
         if a.ctx is not None and a.ctx > cap:
             die(f"this mistral-nano build supports at most {cap} tokens per chat")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("VJ_", "VEGAJET_", "M5N_", "HY41_")) or k == "VJ_GPU_DEVICES"}
     port = str(a.port or ENGINES[a.name]["port"])
     if a.name != "hy41" and not (b / "BUILT").exists():
-        extra = (" --long-swarm" if a.name == "mistral-nano" and a.chats == 10 else "") + (" --turbo" if a.turbo else "")
+        extra = (" --long-swarm" if a.name == "mistral-nano" and packed else "") + (" --turbo" if a.turbo else "")
         die(f"not built yet: ./vegajet-run build {a.name}{extra}")
     if a.name == "deepseek":
         if not (d / "pack.json").is_file():
@@ -269,6 +283,8 @@ def command(a):
     if a.name == "hy41":
         ctx = str(a.ctx or 1048576)
         hy41_assets(b, d)
+        if not a.stock and (d / "overlay").is_dir():
+            validate_assets(b, ("overlay.so",))
         cmd = [sys.executable, "-B", str(b / "hy41_serve.py"), "--port", port, "--ctx", ctx, "--work-dir", str(d)]
         if a.stock:
             cmd.append("--stock")
@@ -278,15 +294,13 @@ def command(a):
         die(f"weights missing in {d}: {', '.join(missing)}. Run: ./vegajet-run download {a.name}")
     if a.name == "qwen4":
         g, p = (str(d / pathlib.Path(f["path"]).name) for f in ENGINES[a.name]["files"])
-        if a.park_gb <= 0 or a.park_gb > 12:
-            die("--park-gb must be in (0, 12] GiB")
         return [str(b / "vj_q4_serve"), "--kdir", str(b), "--gguf", g, "--ple-gguf", p, "--port", port,
                 "--chats", str(a.chats), "--max-seq", str(a.ctx or 122880), "--effort", a.effort,
                 "--park-gb", str(a.park_gb)], env
-    # 8 lanes use the normal build; 10 independent lanes require the packed build.
-    mode = ["--swarm", "--independent"] if a.chats == 10 else ["--swarm"] if a.chats == 8 else ["--lanes", str(a.chats)]
+    mode = ["--swarm", "--independent"] if packed else ["--swarm"] if a.chats == 8 else ["--lanes", str(a.chats)]
     gguf = next(str(d / pathlib.Path(f["path"]).name) for f in spec["files"] if f["path"].endswith(".gguf"))
     return [sys.executable, str(REPO / "tools/m5n/nano.py"), "--port", port, "serve", *mode,
+            "--max-concurrent-requests", str(a.chats),
             "--profile", "turbo" if a.turbo else "q8", "--engine", str(b / "vj_m5n_engine"),
             "--model", gguf, "--tokenizer", str(d / "tekken.json"),
             *(["--ctx", str(a.ctx)] if a.ctx is not None else [])], env
@@ -393,14 +407,20 @@ def doctor(a):
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] in ("plan", "onboard", "verify", "router"):
+    if len(sys.argv) > 1 and sys.argv[1] in ("plan", "onboard", "verify", "router", "swarm", "delegate"):
         sub = sys.argv[1]
         rest = sys.argv[2:]
         if sub in ("plan", "onboard"):
             os.execv(sys.executable, [sys.executable, "-B", str(REPO / "tools/vegajet_onboard.py"), sub, *rest])
         if sub == "verify":
             os.execv(sys.executable, [sys.executable, "-B", str(REPO / "tools/vegajet_verify.py"), *rest])
+        if sub == "swarm":
+            os.execv(sys.executable, [sys.executable, "-B", str(REPO / "tools/swarm/swarm_cli.py"), *rest])
+        if sub == "delegate":
+            os.execv(sys.executable, [sys.executable, "-B", str(REPO / "tools/swarm/swarm_delegate.py"), *rest])
         if sub == "router":
+            if "--swarm" in rest:
+                os.execv(sys.executable, [sys.executable, "-B", str(REPO / "tools/swarm/swarm_wave_router.py"), *[x for x in rest if x != "--swarm"]])
             defaults = []
             if "--config" not in rest:
                 defaults += ["--config", str(REPO / "engines/engines.json")]
@@ -426,10 +446,10 @@ def main():
             q.add_argument("--turbo", action="store_true", help="mistral-nano --long-swarm: compile INT8 BAR0 variant")
         if name == "serve":
             q.add_argument("--port", type=int)
-            q.add_argument("--ctx", type=int, help="context: qwen4 up to 122880, mistral-nano up to 250880, hy41/deepseek up to 1048576")
-            q.add_argument("--chats", type=int, help="concurrent chats (qwen4 up to 30, mistral-nano up to 10)")
-            q.add_argument("--effort", choices=("high", "xhigh", "low", "off"), help="qwen4: thinking")
-            q.add_argument("--profile", help="named profile from engines/vegajet_profiles.json (coding-single|swarm-10|swarm-30|long-1m|turbo-swarm)")
+            q.add_argument("--ctx", type=int, help="context per chat: qwen4 up to 262144 at <=16 chats or 122880 at <=30; packed Nano up to 250880; hy41/deepseek up to 1048576")
+            q.add_argument("--chats", type=int, help="concurrent chats, subject to the selected build and context")
+            q.add_argument("--effort", choices=("xhigh", "high", "low", "off"), help="qwen4: thinking (default: xhigh)")
+            q.add_argument("--profile", help="named profile (including qwen4-250k and qwen4-118k); explicit flags override profile defaults")
             q.add_argument("--park-gb", type=float, help="qwen4: max parked KV cache GiB (capped <= 12)")
             q.add_argument("--turbo", action="store_true", help="mistral-nano: enable row-scaled INT8 BAR0 exchange")
             q.add_argument("--stock", action="store_true", help="hy41: disable Unbound overlay")
@@ -443,7 +463,9 @@ def main():
         if not pf.is_file():
             die(f"profiles file missing: {pf}")
         doc = json.loads(pf.read_text())
-        profs = doc.get("profiles", doc)
+        profs = {**doc.get("profiles", doc), **QWEN4_PROFILES}
+        if a.profile in QWEN4_PROFILES and a.name != "qwen4":
+            die(f"{a.profile} is a Qwen4-only profile")
         if a.profile not in profs:
             die(f"unknown profile {a.profile}; choose from: {', '.join(sorted(profs))}")
         pr = profs[a.profile]
@@ -458,7 +480,7 @@ def main():
         if a.park_gb is None and pr.get("park_gb"):
             a.park_gb = float(pr["park_gb"])
     if a.what == "serve":
-        a.effort = a.effort or "high"
+        a.effort = a.effort or "xhigh"
         a.park_gb = 12.0 if a.park_gb is None else a.park_gb
     a.go(a)
 

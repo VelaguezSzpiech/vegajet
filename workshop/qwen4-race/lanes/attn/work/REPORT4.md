@@ -1,0 +1,36 @@
+# attn round 4 — KEEP 9f0cc1f4, split 47, 118K
+**MEASURED warm A/B**, no heat pauses counted: 30 chats 27.54 -> 26.50 ms (36.2 -> 37.7 tok/s each); 16 chats 18.26 -> 17.43 ms (54.7 -> 57.5). First pair 28.09 -> 26.74 / 18.80 -> 17.39. Mean of both pairs 27.81 -> 26.62 / 18.53 -> 17.41. HeatGuard unchanged. Warm 30 with pauses 16.1 -> 13.0 tok/s per chat; this is not a cooled throughput claim.
+`nice -n 19 bash work/abfixed.sh attn VJ_Q4_VALUES_FIXED=1 'Check whether reading eight attention weights together speeds up long chats with identical answers, and measure how long the middle card waits.' long` (lane copy of ab.sh, verify inside, scores local, paired profiles appended). Baseline 7dcdf689 + MOE8=1, AR_SPLIT=1, SCAN_SPLIT=47, INDEX_PLANE=1 and normal ab switches in both arms. work/ab_1226-015448.log: EXACT: 14358 tokens compared with an earlier run of the same prompt, 0 runs differ. Card token parity; bit checks on CPU below. rc=0.
+`python3 work/middle.py work/ab_1226-015448.log` -> middle4.log. MEASURED stamped values slow KV rank 1503.2 -> 744.0 us/step; DERIVED middle rank excess full-layer exchange 279.7 -> 203.7 us/layer. New values FORECAST -19.6% vs stamped measurement, old +1.1%. Simulator calibration question: packed random data vs real selections, cannot infer cause from this alone.
+Current d6476e8ccf61 old/new rerun: values 16 chats 1485.2 -> 581.3, 30 chats 1519.1 -> 598.4 us/step, unchanged. No early wave exits before the last barrier, no partial bank masks in these two kernels. No TIME INVALID, no old rejection resurrected.
+Against historical trace_launches.csv, max per-card sums, FORECAST error 16 / 30: values +11.4/+0.5%, scores -10.5/-9.0%, weights -5.6/-11.7%, old scan -4.2/-4.3%, select -13.7/-21.1% (only one over 15%; work/compare4.log). Current plane rerun f16-3/f30-3; no plane in historical trace.
+Replayed captured 118K input: CPU reconstructed all top lists at step 0 of each of ten full layers, 30 chats (work/real_select_cpu.log). Selector in d6476e8ccf61 reproduced IDs L3/L39 with FORECAST 30.84/32.78 us vs old trace 37.51/38.60 us; calibration gap not fully explained by score distribution. Captures and old trace are different batches.
+
+## Prior lossy screen
+MEASURED paired stride=2 LOSSY at 30: 28.69/28.63 -> 28.70/28.35 ms (mean 28.66 -> 28.52, warm -0.28); 16: 19.24/18.68 -> 18.81/18.47 (18.96 -> 18.64). Below threshold; 68 prompt-run differences, all stride arms, 14910 compared tokens. REVERT as speed choice, stays off. Quality is coordinator's test. No removal of already integrated startup switches.
+Base 472b9ba2; kernel and split CPU checks pass. No merge: lane advanced to already-integrated ancestor via fast-forward rebase. No change to other checkouts.
+Command: `nice -n 19 bash work/ab3.sh attn VJ_Q4_INDEX_STRIDE=2 'Measure how often long chats read the same passages and whether alternating searches makes 30 and 16 chats faster, recording any changed answers.' long` (gpuq verify inside, unchanged HeatGuard and long ab settings). Log work/ab_1226-010902.log, rc 1 expected because of differences; work/run3.log, work/SCORES.tsv. Shared SCORES.tsv absent on entry; lane-local copy uses separate scores per write boundary.
+work/ab3.sh and work/bench3.cpp are local copies of ab.sh and benchmark. Changes: take diagnostic before timed arms (exclude that sample), reset startup IndexCache between idle arms after drop_prepared, preserve comparison and exit status, print scores also on a lossy difference. Otherwise a mid-plan variable alone would not enable stride.
+FORECAST us/step synthetic split local scan+select old -> stride: N=30 outer 1033.5 -> 702.4 / middle 1548.1 -> 972.1; N=16 outer 685.7 -> 525.5 / middle 1033.5 -> 702.4. Unmodeled tag waiting/routing. DERIVED ~0.4 ms gain at 30 was high by ~0.26 ms; no claim about cause from medians alone.
+
+## Overlap (needed before scores/values)
+MEASURED one plain sparse batch, 118016 pinned: 146926/153600 selected blocks in pin, 38456 unique summed per layer, 108470 redundant (70.62% of all; 64.9–73.2% by layer). `python3 work/overlap.py work/ab_1226-010902.log` -> work/overlap3.log.
+Best no-chain `VJ_Q4_INDEX_SHARE=3:2,5:4,7:6,8:6,9:6`: mean hits 58.20%, min 52.70%; single 7:6 66.93%. LOSSY, not a quality test. All pairs in benchmark log.
+DERIVED 175287520 duplicate bytes at one read/K,V = 208 us at 842GB/s; counting three K head groups 476 us before caching. Not time savings. Storage design and COW in work/PAGED.md, 13.93 GiB per KV rank recoverable at 30. Park paged speed path: memory busy only 6% in values FORECAST.
+
+## Proof (O=/srv/dev-bulk/builds/qwen4-swarm/lanes/attn)
+`../kbuild.sh attn vj_q4_attn` PASS; same object as k7 (k3.log). `nice -n 19 g++ -Isrc -O2 -std=c++20 -ffp-contract=off work/split_cpu.cpp -o $O/split_cpu && nice -n 19 $O/split_cpu`: PASS split 47: all masks agree, tagged exchange, no stale lists at both KV ranks (synthetic selection)
+Same with work/boundary3.cpp: PASS 118088 positions, 2052 visible at closure, 8 heads: weights, sums, quantized output and guards bit exact
+Prior work/final_cpu.log: PASS uneven 9/16/17/30/32, fresh/stagger/share/closure, plane and packed output bit equal
+
+## Lossless fixed values, base 7dcdf689
+`VJ_Q4_VALUES_FIXED=1` with VJ_Q4_ATTN_CO pointing to rebuilt vj_q4_attn.co; preload with 0 for A/B. Dispatch only for aligned one-KV/eight-Q packed shards. Each wave now takes one group of four, with eight independent scalar weight loads before one wait. Same 32 ordered sums, padding, gate and quantization. No cross-chat read change.
+`../kbuild.sh attn vj_q4_attn` PASS 32 VGPR, 70 SGPR, 2048 LDS, zero scratch; `../hbuild.sh attn vfixed` PASS. `nice -n 19 g++ -DHOST -O2 -ffp-contract=off -std=c++20 -Isrc src/swarm-probe/values_fixed.cpp -o $O/check_fixed && nice -n 19 $O/check_fixed` last line: PASS fixed: 9/16/17/30/32 uneven and long context bit exact
+work/boundaryfixed.cpp: PASS 118088 positions, 2052 visible at closure, 8 heads: weights, sums, quantized output and guards bit exact
+FORECAST us/step values 16 chats 1485.2 -> 581.3; 30 chats 1519.1 -> 598.4 (vfinal16/30.log). FINAL=1 bash work/valbuild.sh; SIM_WORKERS=3 nice -n 19 /srv/dev/projects/irongate/sim/forecast $O/valprobe M 118088. All waves reach every barrier. Synthetic spaced blocks, not real selection replay.
+work/sweep3.py swept heads, waves and SRD: 52-register variant rejected. Best 8 heads/16 waves/SRD 57.42 us/layer; 4 heads 78.95; 8 waves 69.34. Integrated code 59.84. Not card measurements.
+Card 1 placement arithmetic and exchange order: work/MIDDLE.md. Return before out-projection <0.5 ms gross; do not build.
+
+## Next: four-head scores (work/ROUND4.md, CPU-only, not in KEEP)
+`bash work/scorebuild.sh; nice -n 19 $O/sc_cpu`: PASS scores: 9/16/17/30/32 uneven and long context bit exact. Gate 33 VGPR/0 scratch. `work/scores4.sh` d6476e8ccf61 FORECAST 30 chats 984.6 -> 550.0 and 16 chats 610.8 -> 345.2 us/step. z16 tied z24 within 0.1 us/step. No current early-exit rejection to revive.
+`nice -n 19 g++ -Isrc -O2 -ffp-contract=off -std=c++20 work/replay4.cpp -o $O/replay4 && nice -n 19 $O/replay4 /srv/dev-bulk/builds/qwen4-swarm/kvdump 16`: PASS real 118K, 10 layers x 2 KV samples: raw scores, scales, quantized output and sums bit exact. Test this path next on top of fixed values.

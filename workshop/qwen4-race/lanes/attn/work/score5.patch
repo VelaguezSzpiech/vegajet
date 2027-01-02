@@ -1,0 +1,123 @@
+diff --git a/ops/kernels/q4/vj_q4_attn.hip b/ops/kernels/q4/vj_q4_attn.hip
+index f0eee25b..4f351052 100644
+--- a/ops/kernels/q4/vj_q4_attn.hip
++++ b/ops/kernels/q4/vj_q4_attn.hip
+@@ -230,6 +230,67 @@ __device__ __forceinline__ void reuse_shared_values_impl(const AttnSplitKA& ka)
+ }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_reuse_values_packed(const AttnSplitKA ka) { reuse_shared_values_impl<8, 16, true>(ka); }
+ 
++// Aligned one-KV shard, grid (2, rows, pad0). Four query heads and four
++// neighboring keys per wave. Query h sits in slot h XOR (lane & 3): the
++// first two XOR stages can reduce without selecting the operands per lane.
++extern "C" __global__ __launch_bounds__(256) void vj_q4_scores_four(const AttnSplitKA ka) {
++    const auto& a = ka.attn;
++    const uint32_t m = blockIdx.y, lane = threadIdx.x & 63u;
++    const auto R = reuse_attn_row(a, m);
++    const uint32_t start = (blockIdx.z * 4u + Q4_UNIFORM(threadIdx.x >> 6)) * 4u;
++    if (start >= R.n) return;
++    const uint32_t sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m];
++    const uint32_t valid = (VJ_GLOBAL_PTR(const uint32_t, a.positions)[m] & 0x7fffffffu) + 1u;
++    const uint32_t row = m * 8u + blockIdx.x * 4u;
++    const float* query = VJ_GLOBAL_PTR(const float, a.q_gate) + row * 512u + lane * 4u;
++    float* dest = VJ_GLOBAL_PTR(float, ka.scores) + row * kDenseScoreStride;
++    const uint8_t* src = VJ_GLOBAL_PTR(const uint8_t, a.k_cache) + uint64_t(sid) * a.max_seq * kPackKey;
++    const Srd keys = make_srd(src, valid * kPackKey);
++    float q[4][4];
++#pragma unroll
++    for (uint32_t h = 0; h < 4; ++h)
++#pragma unroll
++        for (uint32_t j = 0; j < 4; ++j) q[h][j] = query[(h ^ (lane & 3u)) * 512u + j];
++#pragma unroll 1
++    for (uint32_t i = start; i < R.n; i += a.pad0 * 16u) {
++        const uint32_t t = R.token(i), base = t * kPackKey, token = (lane >> 2) & 3u;
++        uint32_t k[4];
++#pragma unroll
++        for (uint32_t u = 0; u < 4; ++u) {
++#ifdef Q4_EMU
++            if (t + u >= valid) { k[u] = 0; continue; } // emulate bounded SRD at a short tail
++#endif
++            k[u] = buf_ld<uint32_t>(keys, base + lane * 4u + u * kPackKey);
++        }
++        uint32_t scale = 0;
++#ifdef Q4_EMU
++        if (t + token < valid)
++#endif
++        scale = buf_ld<uint32_t>(keys, base + token * kPackKey + 256u);
++        Q4_SCHED_BARRIER();
++        float dot[4];
++#pragma unroll
++        for (uint32_t u = 0; u < 4; ++u) {
++            float d[4];
++#pragma unroll
++            for (uint32_t h = 0; h < 4; ++h) {
++                float x = q[h][0] * float(int8_t(k[u]));
++                x = fmaf(q[h][1], float(int8_t(k[u] >> 8)), x);
++                x = fmaf(q[h][2], float(int8_t(k[u] >> 16)), x);
++                d[h] = fmaf(q[h][3], float(int32_t(k[u]) >> 24), x);
++            }
++            dot[u] = d[0] + vjred::lane_xor<1>(d[1]);
++            dot[u] += vjred::lane_xor<2>(d[2] + vjred::lane_xor<1>(d[3]));
++        }
++        vjred::step<4,16,4>(dot, lane);
++        vjred::step<8,16,8>(dot, lane);
++        dot[0] += vjred::lane_xor<16>(dot[0]);
++        dot[0] += vjred::lane_xor<32>(dot[0]);
++        if (lane < 16 && i + token < R.n)
++            dest[(lane & 3u) * kDenseScoreStride + i + token] = dot[0] * (f16_bits_to_f32(uint16_t(scale)) * .0625f);
++    }
++}
++
+ // Aligned one-KV / eight-query shard. A wave consumes one complete or
+ // padded group of four. Issue weights independently of head and tail tests.
+ // Keep the original 32 partial sums and their exact order of addition.
+diff --git a/tools/q4/q4_attn.hpp b/tools/q4/q4_attn.hpp
+index 47c00985..c51064e8 100644
+--- a/tools/q4/q4_attn.hpp
++++ b/tools/q4/q4_attn.hpp
+@@ -50,12 +50,20 @@ struct IndexCache {
+     uint32_t source[layers]{};
+     bool stride = false;
+     std::shared_ptr<IndexSample> sample;
+-    vjhsa::Kernel plan, copy, scores, weights, values, plane, fixed_values;
++    vjhsa::Kernel plan, copy, scores, weights, values, plane, fixed_values, scores_four;
++    static bool aligned(const FullAttnKA& a) {
++        return a.q_heads == 8 && a.kv_n == 1 && a.q_head0 == 8u * a.kv0;
++    }
+     bool use_fixed(const FullAttnKA& a) const {
+-        if (!fixed_values.object || a.q_heads != 8 || a.kv_n != 1 || a.q_head0 != 8u * a.kv0) return false;
++        if (!fixed_values.object || !aligned(a)) return false;
+         const char* s = std::getenv("VJ_Q4_VALUES_FIXED");
+         return s && !std::strcmp(s, "1");
+     }
++    bool use_four(const FullAttnKA& a) const {
++        if (!scores_four.object || !aligned(a)) return false;
++        const char* s = std::getenv("VJ_Q4_SCORES_FOUR");
++        return s && !std::strcmp(s, "1");
++    }
+     void init(vjhsa::Queue& q, bool packed, uint32_t n, uint32_t budget) {
+         const char* s = std::getenv("VJ_Q4_INDEX_STRIDE");
+         const char* share = std::getenv("VJ_Q4_INDEX_SHARE");
+@@ -66,6 +74,7 @@ struct IndexCache {
+         if (packed && std::getenv("VJ_Q4_INDEX_PLANE")) plane = load("vj_q4_index_plane");
+         // Preload with 0 for an in-process A/B, enable with 1.
+         if (packed && std::getenv("VJ_Q4_VALUES_FIXED")) fixed_values = load("vj_q4_fixed_values");
++        if (packed && std::getenv("VJ_Q4_SCORES_FOUR")) scores_four = load("vj_q4_scores_four");
+         if (!s && !share && !measure) return;
+         if (!packed || budget != kIdxBudget || n != layers) vjhsa::die("index reuse needs packed, 2048 budget, ten full layers");
+         if (s && std::strcmp(s,"2")) vjhsa::die("VJ_Q4_INDEX_STRIDE must be 2");
+diff --git a/tools/q4/q4_runtime.hpp b/tools/q4/q4_runtime.hpp
+index 482441db..8fdd5800 100644
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -1314,7 +1314,10 @@ public:
+             auto sets = [&](uint32_t h) { return (low + h - 1u) / h + (a.q_heads - low + h - 1u) / h; };
+             ka.attn.pad0 = 8u, ka.attn.kv0 = R.w.shard.kv0, ka.attn.kv_n = R.w.shard.kv;
+             ka.attn.positions = extended ? uint64_t(idx.state->visible) : a.positions;
+-            R.q.dispatch(extended ? idx.scores : R.k.scores_packed, ka, true, sets(3), a.M, ka.attn.pad0, 256);
++            if (idx.use_four(ka.attn)) {
++                ka.attn.pad0 = 16u;
++                R.q.dispatch(idx.scores_four, ka, true, 2, a.M, ka.attn.pad0, 256);
++            } else R.q.dispatch(extended ? idx.scores : R.k.scores_packed, ka, true, sets(3), a.M, ka.attn.pad0, 256);
+             R.q.dispatch(extended ? idx.weights : R.k.attn_weights, ka, true, a.q_heads, a.M, 1, 256);
+             const auto& values = idx.use_fixed(ka.attn) ? idx.fixed_values : (extended ? idx.values : R.k.values_packed);
+             R.q.dispatch(values, ka, true, 4u * sets(8), a.M, 1, 1024);

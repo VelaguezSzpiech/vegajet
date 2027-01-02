@@ -1,0 +1,12 @@
+time	lane	commit	mode	switches	old30	new30	old16	new16	same bits
+26 01:47	attn	472b9ba2	long	VJ_Q4_INDEX_STRIDE=2	28.66	28.52	18.96	18.64	NO
+26 02:29	attn	7dcdf689+	long	VJ_Q4_VALUES_FIXED=1	27.81	26.62	18.53	17.41	yes
+26 02:40	attn	308905ab+	long	VJ_Q4_SCORES_FOUR=1	-	-	-	-	NO
+26 02:55	attn	308905ab+	long	VJ_Q4_SCORES_FOUR=1	-	-	-	-	NO
+26 02:56	attn	addaa0c0+	long	VJ_Q4_SCORES_FOUR=1	-	-	-	-	NO
+26 03:20	attn	c853ba87+	long	VJ_Q4_SCORES_FOUR=1	24.35	23.54	16.27	15.66	yes
+26 03:34	attn	27033d78+	long	VJ_Q4_INDEX_LOCAL=1 VJ_Q4_SELECT_CUT=1	-	-	-	-	NO
+26 03:50	attn	adc468c0+	long	VJ_Q4_INDEX_LOCAL=1 VJ_Q4_SELECT_CUT=1	22.82	22.41	15.31	15.10	yes
+26 04:26	attn	59ac50d8+	short	VJ_Q4_GDN_DEFER=1	21.68	20.76	14.84	14.56	yes
+26 05:19	attn	7b4950f9+	short	VJ_Q4_GDN_FAST=1	20.73	20.32	14.48	14.07	yes
+26 06:11	attn	2ae4565f+	long	VJ_Q4_INDEX_DPP=1 VJ_Q4_VALUES_LANE=1 VJ_Q4_FULL_PIPE=1	-	-	-	-	NO

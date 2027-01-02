@@ -1,0 +1,4 @@
+set -eu
+gpuq verify
+export LIST=walllist QUICK=1
+exec ./wbench ../wavesplit/group_*.bin

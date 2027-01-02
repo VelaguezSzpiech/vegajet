@@ -1,0 +1,9 @@
+set -eu
+cd "$B"
+until grep -q '1737/1737.*bench-j2 overlay' joint/bench-j2.build; do
+ if grep -qiE 'error:|failed' joint/bench-j2.build;then tail -8 joint/bench-j2.build;exit 1;fi
+ sleep 1
+done
+python3 -IB wave-j2/check.py --preflight
+bash "$B/start-climb" wave-j2 flow-j2 >wave-j2/init.log 2>&1 || { tail -5 wave-j2/init.log; tail -6 joint2.log; exit 1; }
+tail -4 wave-j2/init.log

@@ -1,0 +1,39 @@
+#!/bin/bash
+set -eu
+here=$(dirname "$(readlink -f "$0")")
+client=$here/nano-delegate
+[[ -x $client ]] || client=$here/nano_delegate.py
+mode=nano-swarm
+requested=
+while (($#)); do
+  case $1 in
+    --long) mode=nano-long ;;
+    --turbo|--profile|--profile=*)
+      [[ -z $requested ]] || { echo 'Choose one Nano profile.' >&2; exit 2; }
+      if [[ $1 == --turbo ]]; then requested=turbo
+      else
+        if [[ $1 == --profile ]]; then shift; requested=${1:-}; else requested=${1#*=}; fi
+        [[ $requested == fast || $requested == fast-turbo ]] || { echo 'Expected --profile fast|fast-turbo' >&2; exit 2; }
+      fi ;;
+    *) break ;;
+  esac
+  shift
+done
+# Preserve implicit Q8/Turbo selection, but pin the discovered profile for all turns.
+status=$("$client" --status)
+selection=$(python3 -c '
+import json,sys
+m=json.loads(sys.argv[1]); actual=m["profile"]; expected=sys.argv[2]
+if (expected and actual != expected) or (not expected and actual not in ("q8", "turbo")):
+    sys.exit(f"Nano server is {actual}; select the matching --profile or --turbo")
+width=sys.argv[3]
+if width not in map(str, range(1, m["lanes"]+1)):
+    sys.exit("Too many Nano workers")
+print(actual, m["context_limits"][width] if actual.startswith("fast") else m["context_length"])
+' "$status" "${requested:-${NANO_WORKER_PROFILE:-}}" "${NANO_WORKERS:-1}")
+read -r NANO_COMPLETION_PROFILE NANO_CONTEXT_WINDOW <<< "$selection"
+export NANO_COMPLETION_PROFILE NANO_CONTEXT_WINDOW
+if [[ $NANO_COMPLETION_PROFILE == fast* ]]; then mode=nano-$NANO_COMPLETION_PROFILE; fi
+export PI_CODING_AGENT_DIR="$HOME/.pi/$mode"
+export NANO_PI_MODE=$mode
+exec pi -p --model nano-local/mistral-5-nano --no-tools --no-context-files --no-skills --no-extensions -e "$here/nano-budget.js" --no-mcp --system-prompt 'You are a prose assistant. Give the requested answer directly.' "$@"

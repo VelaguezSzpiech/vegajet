@@ -1,0 +1,325 @@
+diff --git a/ops/kernels/vj_hy41_indep_attn.hip b/ops/kernels/vj_hy41_indep_attn.hip
+index 8d81327..0cad662 100644
+--- a/ops/kernels/vj_hy41_indep_attn.hip
++++ b/ops/kernels/vj_hy41_indep_attn.hip
+@@ -110,7 +110,7 @@ using Srd = __amdgpu_buffer_rsrc_t;
+ __device__ __forceinline__ Srd descriptor(uint64_t a) {
+     return __builtin_amdgcn_make_buffer_rsrc(reinterpret_cast<void*>(a),short(0),0x7fffffff,0x27000);
+ }
+-__device__ __forceinline__ uint32_t local_offset(uint32_t x) { asm("" : "+v"(x)); return x; }
++__device__ __forceinline__ uint32_t local_offset(uint32_t x) { asm volatile("" : "+v"(x)); return x; }
+ __device__ __forceinline__ float query_at(Srd s, uint32_t v, uint32_t off) {
+     return __builtin_bit_cast(float,__builtin_amdgcn_raw_buffer_load_b32(s,v,off,0));
+ }
+@@ -122,85 +122,136 @@ __device__ __forceinline__ Four pool_at(Srd s, uint32_t v, uint32_t off) {
+ }
+ #endif
+ 
+-// One head per wave as in core_sparse_512<1>. A full 16x576 tile needs
+-// 18 KiB. Stage dimensions 0..2, then 3..8 (12 KiB), consume values 3..7
+-// in place, then restage only 0..2. Each dot and each latent still folds
+-// in strictly increasing order. Inactive heads participate in all copies.
+-template<bool Sparse, bool High>
+-__device__ __forceinline__ void stage(const BesideKA& a, uint32_t base, Four* lds) {
+-    const uint32_t lane = threadIdx.x & 63, wave = q8s::uniform(threadIdx.x >> 6);
+-    if (!High && wave >= 4) return;
+-    const uint32_t pool = wave%4, start = base + pool*4;
+-    const uint32_t dim = High ? 3 + (wave/4)*3 : 0;
+-    const uint32_t off = (High ? (wave/4)*3 : 0)*64 + pool*384 + local_offset(lane);
++// Called with the full wave active. Avoid carrying thread and shuffle
++// addresses across the register-heavy second pass.
++__device__ __forceinline__ uint32_t core_lane() {
++#ifdef HY41_EMU
++    return threadIdx.x & 63;
++#else
++    return __builtin_amdgcn_mbcnt_hi(~0u,__builtin_amdgcn_mbcnt_lo(~0u,0));
++#endif
++}
++__device__ __forceinline__ float cross32(float x, uint32_t lane) {
++#ifdef HY41_EMU
++    return x + flip<32>(x);
++#else
++    const uint32_t addr = (local_offset(lane)^32)*4;
++    return x + __builtin_bit_cast(float,__builtin_amdgcn_ds_bpermute(addr,__builtin_bit_cast(int,x)));
++#endif
++}
++
++// Each producer loads a four-position pool for three consecutive planes.
++// Split pool 2 in registers: its low pair is scored with pools 0 and 1,
++// its high pair with pool 3. No second access to the sparse cache line.
++template<bool Sparse, bool Split>
++__device__ __forceinline__ void stage(const BesideKA& a, uint32_t start, uint32_t dim,
++                                      uint32_t* lds, uint32_t* carry, uint32_t stride) {
++    const uint32_t lane = core_lane();
++    Four data[3];
+     if constexpr (Sparse) {
+         const auto src = descriptor(a.cache);
+         const uint32_t p = ((start < a.n ? start/4 : 0)*kKvRow + dim*64)*8;
+         const uint32_t v = local_offset(lane)*8;
+-        UN for (uint32_t j=0; j<3; ++j) lds[off+j*64] = pool_at(src,v,p+j*512);
++        UN for (uint32_t j=0; j<3; ++j) data[j] = pool_at(src,v,p+j*512);
+     } else {
+         uint32_t p[4];
+         UN for (uint32_t j=0; j<4; ++j) p[j] = (a.first + (start+j < a.n ? start+j : 0)) % kWindowRing;
+         const auto src = descriptor(a.cache);
+         const uint32_t v = local_offset(lane)*2;
+-        // Twelve halfs per burst, four while all 16 partial scores are live.
+-        constexpr uint32_t burst = High ? 1 : 3;
+-        UN for (uint32_t j=0; j<3; j+=burst) {
+-            uint32_t f[burst][4];
+-            UN for (uint32_t d=0; d<burst; ++d) UN for (uint32_t i=0; i<4; ++i)
+-                f[d][i] = half_at(src,v,p[i]*kCacheRowBytes + (dim+j+d)*128);
++        UN for (uint32_t j=0; j<3; ++j) {
++            uint32_t f[4];
++            UN for (uint32_t i=0; i<4; ++i)
++                f[i] = half_at(src,v,p[i]*kCacheRowBytes + (dim+j)*128);
+             __builtin_amdgcn_sched_barrier(0);
+-            UN for (uint32_t d=0; d<burst; ++d)
+-                lds[off+(j+d)*64] = Four{f[d][0] | f[d][1]<<16, f[d][2] | f[d][3]<<16};
++            data[j] = Four{f[0] | f[1]<<16, f[2] | f[3]<<16};
++            __builtin_amdgcn_sched_barrier(0);
++        }
++    }
++    const uint32_t t = local_offset(lane);
++    UN for (uint32_t j=0; j<3; ++j) {
++        if constexpr (Split) {
++            lds[(47-dim-j)*64+t] = data[j].x;
++            carry[j] = data[j].y;
++        } else {
++            lds[(dim+j)*stride*64+t] = data[j].x;
++            lds[((dim+j)*stride+1)*64+t] = data[j].y;
++        }
++    }
++}
++
++// Specialize gather16 for just the positions in this pool (or pair).
++// E.g. lane bit 3 selects the pool half, and flip<15> flips that bit,
++// so the opposite lane's other operand belongs to the same pool half.
++// Likewise for bits 2 and 1. Only use lanes selecting this pool/pair.
++template<uint32_t N>
++__device__ __forceinline__ float gather_pool(float* r, uint32_t lane) {
++    UN for (uint32_t j=0; j<N; ++j) {
++        r[j] += flip<15>(r[j]);
++        r[j] += flip<7>(r[j]);
++    }
++    UN for (uint32_t j=0; j<2; ++j) {
++        if constexpr (N == 2) r[j] += flip<2>(r[j]);
++        else {
++            const float x = r[j], y = r[j+2];
++            r[j] = (lane&2 ? y : x) + flip<2>(lane&2 ? x : y);
+         }
+     }
++    float x = (lane&1 ? r[1] : r[0]) + flip<1>(lane&1 ? r[0] : r[1]);
++    x += flip<16>(x);
++    return cross32(x,lane);
+ }
+-template<uint32_t D, uint32_t N>
+-__device__ __forceinline__ void score_dims(uint64_t qh, const Four* lds, float (&r)[16]) {
+-    const uint32_t lane = threadIdx.x & 63;
++
++template<uint32_t Pools>
++__device__ __forceinline__ float score_pools(uint64_t qh, const uint32_t* lds) {
+     const auto src = descriptor(qh);
+-    const uint32_t v = local_offset(lane)*4;
+-    UN for (uint32_t j=0; j<N; j+=2) {
+-        float qv[2];
+-        UN for (uint32_t u=0; u<2 && j+u<N; ++u) {
+-            const uint32_t d = D+j+u;
+-            qv[u] = d == 8 ? query_at(src,v,6144) : query_at(src,v,d*256) + query_at(src,v,2048+d*256) + query_at(src,v,4096+d*256);
++    float r[Pools*4+2]{};
++    // Read the three Q partials in each pass rather than keeping nine
++    // sums live across the overwrite. Only the first pass has room for
++    // a three-plane burst; the second carries 19 packed value words.
++    constexpr uint32_t burst = Pools==2 ? 3 : 1;
++#pragma nounroll
++    for (uint32_t j=0; j<9; j+=burst) {
++        const uint32_t v = local_offset(core_lane())*4;
++        float q[burst];
++        UN for (uint32_t u=0; u<burst; ++u) {
++            const uint32_t d = j+u;
++            q[u] = d == 8 ? query_at(src,v,6144) : query_at(src,v,d*256) + query_at(src,v,2048+d*256) + query_at(src,v,4096+d*256);
+         }
+-        __builtin_amdgcn_sched_barrier(0);
+-        UN for (uint32_t u=0; u<2 && j+u<N; ++u) {
+-            const float q = qv[u];
+-            UN for (uint32_t i=0; i<4; ++i) {
+-                const Four f = lds[i*384 + (j+u)*64 + lane];
+-                r[i*4] = fmaf(q,h2f(f.x),r[i*4]);
+-                r[i*4+1] = fmaf(q,h2f(f.x>>16),r[i*4+1]);
+-                r[i*4+2] = fmaf(q,h2f(f.y),r[i*4+2]);
+-                r[i*4+3] = fmaf(q,h2f(f.y>>16),r[i*4+3]);
+-                __builtin_amdgcn_sched_barrier(0);
++        UN for (uint32_t u=0; u<burst; ++u) {
++            const uint32_t d = j+u;
++            const uint32_t first = Pools==2 ? d*4 : 16+d*2;
++            const uint32_t pair = Pools==2 ? 47-d : 34+d;
++            const uint32_t t = local_offset(core_lane());
++            UN for (uint32_t i=0; i<=Pools*2; ++i) {
++                const uint32_t f = lds[(i==Pools*2 ? pair : first+i)*64 + t];
++                r[i*2] = fmaf(q[u],h2f(f),r[i*2]);
++                r[i*2+1] = fmaf(q[u],h2f(f>>16),r[i*2+1]);
+             }
++            __builtin_amdgcn_sched_barrier(0);
+         }
+     }
+-}
+-template<uint32_t D, uint32_t N>
+-__device__ __forceinline__ void value_dims(const Four* lds, const float (&w)[16], float keep, float (&s)[8]) {
+-    UN for (uint32_t j=0; j<N; ++j) {
+-        float v = s[D+j]*keep;
+-        UN for (uint32_t i=0; i<4; ++i) {
+-            const Four f = lds[i*384 + j*64 + (threadIdx.x & 63)];
+-            v = fmaf(w[i*4],h2f(f.x),v);
+-            v = fmaf(w[i*4+1],h2f(f.x>>16),v);
+-            v = fmaf(w[i*4+2],h2f(f.y),v);
+-            v = fmaf(w[i*4+3],h2f(f.y>>16),v);
+-        }
+-        s[D+j] = v;
+-        __builtin_amdgcn_sched_barrier(0);
++    const uint32_t lane = core_lane();
++    const float x = gather_pool<4>(r,lane);
++    const float pair = gather_pool<2>(r+Pools*4,lane);
++    if constexpr (Pools == 2) {
++        const float y = gather_pool<4>(r+4,lane);
++        return lane&8 ? pair : lane&4 ? y : x;
+     }
++    return lane&4 ? x : pair;
++}
++
++__device__ __forceinline__ float value4(Four f, const float* w, float v) {
++    v = fmaf(w[0],h2f(f.x),v);
++    v = fmaf(w[1],h2f(f.x>>16),v);
++    v = fmaf(w[2],h2f(f.y),v);
++    return fmaf(w[3],h2f(f.y>>16),v);
+ }
+ 
+ // Same partial layout and last-group reduction as lin_beside. There are
+ // eight heads per counter here rather than four, all reset before leaving.
+ __device__ __forceinline__ void finish(const BesideKA& a, uint32_t c, uint32_t row, uint32_t h,
+-                                      float (&s)[8], float m, float z, Four* lds) {
+-    const uint32_t lane = threadIdx.x & 63;
++                                      float (&s)[8], float m, float z, uint32_t* word, uint32_t wave) {
++    const uint32_t lane = core_lane();
+     const auto lat = gp<float>(a.lat) + h*kKvRank + lane;
+     if (a.rows == 1) {
+         if (h >= a.nh) return;
+@@ -218,12 +269,11 @@ __device__ __forceinline__ void finish(const BesideKA& a, uint32_t c, uint32_t r
+     __atomic_thread_fence(__ATOMIC_RELEASE);
+     __syncthreads();
+     auto done = gp<uint32_t>(a.done) + c;
+-    auto word = reinterpret_cast<uint32_t*>(lds);
+-    if (!threadIdx.x) *word = __atomic_fetch_add(done,1u,__ATOMIC_RELAXED);
++    if (!(lane|wave)) *word = __atomic_fetch_add(done,1u,__ATOMIC_RELAXED);
+     __syncthreads();
+     if (q8s::first_lane(*word) != a.rows-1) return;
+     __atomic_thread_fence(__ATOMIC_ACQUIRE);
+-    if (!threadIdx.x) *done = 0;
++    if (!(lane|wave)) *done = 0;
+     if (h >= a.nh) return;
+     float mt = -__builtin_inff(), zt = 0.f;
+     if (lane < a.rows) { mt = p[lane*kBesideStride+512]; zt = p[lane*kBesideStride+513]; }
+@@ -241,45 +291,78 @@ __device__ __forceinline__ void finish(const BesideKA& a, uint32_t c, uint32_t r
+ }
+ 
+ template<bool Sparse>
+-__device__ __forceinline__ void independent_core(const BesideKA& a, uint32_t g, Four* lds) {
++__device__ __forceinline__ void independent_core(const BesideKA& a, uint32_t g, uint32_t* tile) {
+     const uint32_t chunks = rmpi_chunks(a.nh), c = g%chunks, row = g/chunks;
+-    const uint32_t lane = threadIdx.x & 63, h = c*8 + q8s::uniform(threadIdx.x >> 6);
++    const uint32_t wave = q8s::uniform(threadIdx.x >> 6), h = c*8 + wave;
+     const uint32_t from = row*a.sub, to = from+a.sub < a.blocks ? from+a.sub : a.blocks;
+     const uint64_t qh = a.qh + h*kLinRow*4;
+     float s[8]{}, m = -__builtin_inff(), z = 0.f;
+ #pragma nounroll
+     for (uint32_t b=from; b<to; ++b) {
+         const uint32_t base = b*kBesideBlock;
+-        float r[16]{};
++        // Each LDS row holds 64 packed pairs. A 10+6 split leaves just
++        // six live dot accumulators while 19 packed pairs are in VGPRs.
++        // Pass 1: [0,36) positions 0..7, [39,48) 8..9 (descending).
++        // Pass 2: [16,34) positions 12..15, [34,43) 10..11.
++        // Preserve [0,16) and [43,48) in place. Save the overlap except
++        // the dead RoPE rows 32..35 and 39. All waves must still copy.
++        uint32_t carry[3]{}, saved[19];
++        float scores[10];
+         if (b != from) __syncthreads();
+-        stage<Sparse,false>(a,base,lds);
++        if (wave < 6) stage<Sparse,false>(a,base+4*(wave%2),3*(wave/2),tile+(wave%2)*128,nullptr,4);
++        if (wave >= 5) stage<Sparse,true>(a,base+8,3*(wave-5),tile,carry,0);
+         __syncthreads();
+-        if (h < a.nh) score_dims<0,3>(qh,lds,r);
++        if (h < a.nh) {
++            // Park the first ten reduced scores in scalar registers.
++            // No softmax update until the other six scores are ready.
++            const float x = score_pools<2>(qh,tile);
++            UN for (uint32_t j=0; j<10; ++j) scores[j] = lane_of(x,j);
++            __builtin_amdgcn_sched_barrier(0);
++        }
++        const uint32_t t = local_offset(core_lane());
++        UN for (uint32_t i=0; i<16; ++i) saved[i] = tile[(16+i)*64+t];
++        UN for (uint32_t i=0; i<3; ++i) saved[16+i] = tile[(42-i)*64+t];
+         __syncthreads();
+-        stage<Sparse,true>(a,base,lds);
++        if (wave >= 5) {
++            UN for (uint32_t i=0; i<3; ++i) tile[(34+3*(wave-5)+i)*64+local_offset(core_lane())] = carry[i];
++        }
++        if (wave < 3) stage<Sparse,false>(a,base+12,3*wave,tile+16*64,nullptr,2);
+         __syncthreads();
+-        float w[16], keep = 0.f;
+         if (h < a.nh) {
+-            score_dims<3,6>(qh,lds,r);
+-            float x = gather16(r,local_offset(lane))*0.0625f;
++            float x = score_pools<1>(qh,tile);
++            const uint32_t lane = core_lane();
++            UN for (uint32_t j=0; j<10; ++j) if ((lane&15)==j) x = scores[j];
++            x *= 0.0625f;
+             if (base + (local_offset(lane) & 15) >= a.n) x = -__builtin_inff();
+             const float mn = lane_of(fmaxf(m,wmax(x)),0), e = simd::expf1(x-mn);
+             float zn = e + flip<8>(e); zn += flip<4>(zn); zn += flip<2>(zn); zn += flip<1>(zn);
+-            keep = lane_of(simd::expf1(m-mn),0);
++            const float keep = lane_of(simd::expf1(m-mn),0);
+             z = lane_of(z*keep + zn,0); m = mn;
++            float w[16];
+             UN for (uint32_t j=0; j<16; ++j) w[j] = lane_of(e,j);
+-            value_dims<3,5>(lds,w,keep,s);
++            const uint32_t vl = local_offset(lane);
++            // Free saved pairs first. Each dimension still folds 0..15.
++            UN for (uint32_t j=0; j<8; ++j) {
++                const uint32_t d = (j+5)%8;
++                float v = s[d]*keep;
++                UN for (uint32_t i=0; i<4; ++i) {
++                    const uint32_t f = d<4 ? tile[(d*4+i)*64+vl] : saved[(d-4)*4+i];
++                    v = fmaf(w[2*i],h2f(f),v);
++                    v = fmaf(w[2*i+1],h2f(f>>16),v);
++                }
++                const uint32_t lo = d<5 ? tile[(47-d)*64+vl] : saved[16+d-5];
++                v = value4(Four{lo,tile[(34+d)*64+vl]},w+8,v);
++                v = value4(Four{tile[(16+2*d)*64+vl],tile[(17+2*d)*64+vl]},w+12,v);
++                s[d] = v;
++                __builtin_amdgcn_sched_barrier(0);
++            }
+         }
+-        __syncthreads();
+-        stage<Sparse,false>(a,base,lds);
+-        __syncthreads();
+-        if (h < a.nh) value_dims<0,3>(lds,w,keep,s);
+     }
+-    finish(a,c,row,h,s,m,z,lds);
++    finish(a,c,row,h,s,m,z,tile,wave);
+ }
+ 
+ template<uint32_t K, bool Sparse>
+-__device__ __forceinline__ void dispatch(const RmCoreIndepKA& r, Four* lds) {
++__device__ __forceinline__ void dispatch(const RmCoreIndepKA& r, uint32_t* lds) {
+     const uint32_t g = q8s::uniform(blockIdx.x), gates = rmpi_gates(r.gate_tiles);
+     if (g < gates) { gate_role_512<K>(r,g,reinterpret_cast<float*>(lds)); return; }
+     // Concatenate exact row grids, including slots on opposite sides of
+@@ -305,7 +388,7 @@ extern "C" __global__ __launch_bounds__(512,3) INDEP_REGS void vj_hy41_rmqi_k##K
+ }
+ #define RMPI(K,TYPE,SPARSE) \
+ extern "C" __global__ __launch_bounds__(512,3) INDEP_REGS void vj_hy41_rmpi_##TYPE##_k##K(RmCoreIndepKA args) { \
+-    INDEP_ARGS(RmCoreIndepKA); __shared__ Four lds[4*384]; \
++    INDEP_ARGS(RmCoreIndepKA); __shared__ uint32_t lds[48*64]; \
+     dispatch<K,SPARSE>(r,lds); \
+ }
+ #define INDEPENDENT(K) RMQI(K) RMPI(K,sp,true) RMPI(K,win,false)

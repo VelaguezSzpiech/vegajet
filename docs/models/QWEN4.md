@@ -11,7 +11,9 @@ Own VegaJet engine (`tools/q4`, kernels in `ops/kernels/q4`), no llama.cpp. Upda
 
 - Chat page: http://127.0.0.1:8090 in a browser. Programs: `http://127.0.0.1:8090/v1` (OpenAI style, no key, this computer only; `/v1/messages` for Anthropic style).
 - It needs all three cards.
-- Options: `--chats` 1 to 30 at the same time (default 4, up to 30×118K swarm), `--ctx` tokens per chat (default and max 122,880), `--park-gb` parked KV cache cap in `(0, 12]` GiB, `--effort high|xhigh|low|off` thinking (default high), `--port` (default 8090).
+- Direct checkout defaults are four chats, 122,880 tokens and `xhigh` effort. Named server shapes: `./vegajet-run serve qwen4 --profile qwen4-250k` (16 × 262,144), or `--profile qwen4-118k` (30 × 122,880). Explicit flags override profile defaults; chat counts above 16 cannot request more than 122,880. Add `--dry-run` to validate the invocation without opening a device.
+- The [swarm router](../SWARM.md) uses the same named shapes. They describe native server slots, not a promise that the workload manager admits 30 simultaneous workers or that arbitrary prompts sustain a given throughput. The profile is identified from `/v1/models`, not guessed from `/health`.
+- Disk parking is **not** turned on by the direct checkout launcher: `--park-gb` sets a size ceiling, not a directory. The installed workstation wrapper can use its separately configured, unencrypted parking directory.
 
 ## Speed, measured 2026-12-29 on the real weights
 
@@ -39,8 +41,8 @@ Long prompts are slowed by heat: 30,920 tokens took 50.6 s, 26,283 tokens 47.9 s
 
 - Always the most likely token (greedy): temperature, top-p and similar settings have no effect. `logprobs` is refused.
 - Text only, no pictures. Thinking is set at the start for all chats, not per request.
-- 32,768 tokens per chat including the answer. A longer prompt is refused.
-- The prompt cache (4 GB) is in memory and empty after a restart. Nothing of the chats is written to disk; the terminal shows only token counts.
+- The selected context limit includes both prompt and generated tokens; the native server reserves additional verifier room.
+- The in-memory prompt cache is empty after a restart. If an operator enables disk parking separately, resting chat state can persist on disk.
 - While a long new prompt is read, running chats get their next words with pauses of up to about 0.25 s.
 - The log line "MTP drafting is off for this server" comes from the shared server code and does not concern this engine: it drafts on its own.
 

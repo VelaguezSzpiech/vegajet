@@ -1,0 +1,10 @@
+from pathlib import Path
+import sys,json
+log=Path(__file__).parent/(sys.argv[1]+'.log')
+lines=log.read_text().splitlines()
+a=[l for l in lines if l.startswith('FAST_ARM ')]
+print('arms',len(a),a[-1:] or '-', 'completions', sum(l.startswith(('VJ_M5N_LANES','VERIFY ','TEACH ')) for l in lines))
+for line in lines[-3:]:print(line[:128])
+if log.with_suffix('.jsonl').stat().st_size:
+ vals=json.loads(log.with_suffix('.jsonl').read_text().splitlines()[-1])
+ print([round(x,3) for x in vals[1]],*vals[2].values())

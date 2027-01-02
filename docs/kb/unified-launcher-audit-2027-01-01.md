@@ -20,3 +20,22 @@ Base: `0114a275b559f37c546d11670994c1a9346c5ffc`. Scope: public wrapper, model p
 ## Follow-up
 
 On a CPU checkout run `python3 -B -m unittest discover -s tests -p test_cli_e2e_unified_launcher.py`, followed by the normal full CPU CMake/CTest and privacy gates. These full gates were not run during this isolated audit. On an authorized rig, rebuild packed variants, verify preflight and compare short/long-context quality and speed under the existing rig policy. No throughput change is claimed. No human DCO sign-off supplied by the agent; owner review and sign-off required before merge.
+
+## Requalification against the published workshop (2027-01-02)
+
+Integrated main `a0442d54` (PR #26) into the existing draft, retaining the native launchers and the new router, delegate and workload commands. The earlier six-test result above describes the old base, not qualification of this revision.
+
+- Qwen4: the native server publishes `context_length` under `/v1/models`; `/health` has no context field. The router previously assumed 262,144 on missing fields, while the delegate rejected both named shapes. The router and delegate now read the actual model ID and context. A newly started but mismatched backend is not reported ready. The 16 × 262,144 and 30 × 122,880 flags have one shared definition; no-profile effort stays `xhigh`, while an explicit effort still wins.
+- Nano: the packed bank physically has ten lanes. The checkout launcher can admit 5–10 requests without misrepresenting physical lanes; a real loopback test checks backpressure and recovery using a fake engine. Eight explicitly short lanes still work. Retail Fast banks, public short builds and packed builds are not substitutes: an incompatible Q8 service does not satisfy a pinned production swarm profile.
+- HY4.1: the source frontend is single-active-chat, so a multi-chat request points to the installed swarm profile instead of being silently ignored. Model assets and optional overlay library are checked before admission.
+- No kernel, quant, quality setting, GPU threshold or device state changed. The new KB and workshop were consulted for the two Qwen shapes and the distinction between Nano lane layouts. A kernel-speed forecast would not measure this change.
+
+### CPU evidence and reproduction
+
+1. `python3 -B -m unittest discover -s tests -p test_cli_e2e_unified_launcher.py`: **10/10 passed**. Includes subprocess invocations of the executable launcher using sparse size-only synthetic weights, the actual Nano parser, a real loopback request with a held fake engine, cold-start mismatch, profile identity, bounds, and CLI-over-profile precedence.
+2. `python3 -B -m unittest discover -s tests -p test_swarm_workload.py`: **9 passed, 3 skipped** (installed workstation Nano loop absent).
+3. `for t in tools/iron_rule/tests/test_*.py; do PYTHONPATH=tools/iron_rule python3 -B "$t" || exit; done`: **120 passed, 9 skipped** across 11 modules.
+4. `SIM_WORKERS=2 OMP_NUM_THREADS=1 python3 tools/irongate/selftest.py`: the unchanged simulator (`tools/irongate` tree `788698e2`) replayed 59 whole-kernel cases at 6.6% mean / 27.9% worst error. Two ISA-test commands failed because the unmodified simulator hardcodes a ROCm disassembler location absent on this CPU host. This is **not** an all-pass simulator result for this branch. See [CI portability draft #15](https://github.com/VelaguezSzpiech/vegajet/pull/15).
+5. Compiled integration gates: configure CPU-only; build `vegajet`, `vj_mini_gguf`, and `vj_mock_serve`; then `ctest --output-on-failure -R '^(test_cli_e2e|test_swarm_router)$'` in that build directory.
+
+On an authorized rig, run the two Qwen profile dry-runs in the updated [Qwen guide](../models/QWEN4.md), the packed eight-request [Nano dry-run](../models/MISTRAL5_NANO.md), and check advertised model ID, context, physical lanes and admission limit before submitting real prompts. For named Qwen profiles the native metadata proves context, not achieved throughput or peak filled concurrency. No GPU compilation, real model download, private trace upload or hardware run was performed for this requalification.

@@ -1,0 +1,4 @@
+hold3_1	12-25 00:08	Checksum-only manifest lacks kfd_memcpy_u32 required by upload_to_vram and download_from_vram; fixed with primed SDMA in 9505540a.
+norm1_32	12-25 00:08	Old compiled gate refused state_router and collapse, reproduced using the stale gate on CPU. Refresh generated classes and check all 104 modules at build time.
+norm3_19	12-25 00:28	Normal load, no holder. G2 printed all seven rows, then router failed before first EXACT report in window replay. CPU inspection: route_top_k refuses BF16 projection failure or nonfinite scores. Root cause unresolved; no retry until clmega isolates it.
+norm3_19	12-25 00:28	Window offset fault: reference step read descriptors at 573440 instead of windows at 622592 (same as mega4). Fix 50b67416 cherry-picked, V5.

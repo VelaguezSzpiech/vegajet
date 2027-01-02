@@ -1,0 +1,34 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "./mass",
+  "sim",
+  "17",
+  "0",
+  "./"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "vj_m5n_pick [1]@17": {
+   "runs": 1,
+   "us": 7.34
+  },
+  "vj_m5n_group [2]@1": {
+   "runs": 1,
+   "us": 3.273
+  },
+  "vj_m5n_tail_pick@17": {
+   "runs": 4,
+   "us": 8.321
+  },
+  "vj_m5n_tail_group@1": {
+   "runs": 4,
+   "us": 3.82
+  }
+ }
+}

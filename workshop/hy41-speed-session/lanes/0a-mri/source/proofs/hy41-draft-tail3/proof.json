@@ -1,0 +1,20 @@
+{
+ "claim": "Whole three-card DFly2.1 draft step: compute only the first three decode-correction slots (tail3), skipping the last four lc/head/conf/pick slot launch groups. First three tokens and hidden/confidence are the identical prefix; verify only needs k<=4 (bonus+3). Against best6 one load, short and long context.",
+ "baseline_us": 4674,
+ "forecast_us": 4044,
+ "inputs": [
+  {"value": 4673.9, "label": "MEASURED", "source": "draft/work/cards/whole9.log best6 case1 pos2048 median 4673.9 us (short 3972.1)"},
+  {"value": 1105, "label": "MEASURED", "source": "draft/work/cards/whole9.log COST tail sum: 7 slots x ~158 us (embed2.1+lc norms21+lc gate/up44+lc_down6.6+silu1.9+small ar8.5+head41+conf7.7+pick25 = 157.8/slot)"},
+  {"value": 4, "label": "DERIVED", "source": "4 of 7 decode slots skipped (slots 3..6); each slot 10 launches, address plan shows 503->383 launches per card for stamped+plain"},
+  {"value": 630, "label": "DERIVED", "source": "4 slots x 158 us = 632 us saved (7 layers x 90 us claimed)"},
+  {"value": 3, "label": "MEASURED", "source": "ffn VERIFY-PLAN 04:55: accepted lengths 2.08/3.05 (English/code); useful drafts are first 3 chosen by confidence; verify block bonus+3 rows"}
+ ],
+ "iron_rule": [["inspect", "--hw", "3x_mi50_gfx906", "--model", "hy41_iq3s_tp3", "--workload", "all"]],
+ "refuted_if": "best6+tail3 is not at least 200 us faster than best6 at position 2048, or any arm's checked tokens differ from the reference, or cards disagree in checked picked/conf/hidden, or the stored-row verifier reports hidden_relL2 > 2e-5, conf_max > 5e-5 or token mismatch",
+ "impact": {"rows": 7, "parts": [{"op": "draft_decode_tail", "layers": 7, "delta_us": 90}], "step_us_saved": 630},
+ "checks": {
+  "correct": "CPU proof: all draft kernels equal double in CPU emulator (work/gpu-cpu.log test_l13/test_l12/emu/head): mm7/mm1 products, attention, norm, head, tail lc kernels; skip is launch-list only from the first EmbedKA slot3 on, so first three slot launch groups are an identical prefix; whole9 stored-row VERIFY PASS hidden 1.22e-6 short/2.03e-6 long conf <=5.78e-7; card job checks first3 tokens vs reference, cards bit-equal on picked/conf first3 and hidden all7, cross-arm first3 tokens; verifier from stored rows with --slots 3 enforces unchanged 2e-5/5e-5",
+  "addresses": "tests/test_hy41_draft_addr.cpp: both cases x 7 arms incl best6+tail3 x 3 cards x stamped/plain launch lists PASS 20406 launches / 77442 addresses (work/addrcheck10.log); negatives reject cross-card list, null pointer, foreign-card pointer, pool index and null pool list"
+ },
+ "cpu_check": {"log": "draft/work/gpu-cpu.log"}
+}

@@ -1,0 +1,9 @@
+# State budget, not a result
+
+MEASURED tl16a: rank 0 executes 200 state kernels including 80 non-barrier mix packets. stp4 shows those packets still serialize. Critical at 16: post 772.4 + mix 737.5 + prepare 677.0 = 2186.9 us. Six rows 4834 us. Router owned by flow. Goal: 20/45 us per layer for state alone.
+
+DERIVED M1 local mandatory weight traffic per layer: 2 × 1,966,080 B HC, 2 × 20,480 B norm plus 7,168 B QA/KV norm. Two mix products require 15,360 wave FMAs before reductions and 20 Sinkhorn iterations. At 840 GB/s weights alone take 4.74 us. Per slow peer: y 20,480 B + packed 5,648 B + window 528 B = 26,656 B/row, 3.89 us M1 or 23.35 us M6 at 6.85 GB/s (excludes simultaneous opposite traffic). Neither eliminates dependent local work. Assumes both pushes enabled.
+
+ESTIMATE target allocation per layer (M1/M6): 4/6 us attention post, 6/11 prepare+mix, 4/6 local FFN post and 6/22 FFN push+mix. These are budgets, not predicted runtimes. M1 move QA+KV groups to front of mix grid; FFN move peer publish groups to front of second mix grid, no new packet. M6 the 22 us push budget exceeds single-link payload floor 17.94 us by only 4.06 us. If real PCIe cannot meet it, rank placement or concurrent independent work is required. No FP16 approximation. Preserve local activation buffers and flags. No polling grid barrier.
+
+This reduces five state entries to four, not 11 dependent launches to six. Even perfect mix hiding leaves post and prepare latency. A further reduction needs the dense owners: QA/KV last producer feeding prepare with split ready counters, and shared work consuming the FFN y groups. Do not retry dense v3 unchanged (UPDATE 71). A new fusion must keep the original small dense code hot and retain per-wave store drains. Reprice from combined TP3 traces before touching that boundary.

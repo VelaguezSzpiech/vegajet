@@ -1,0 +1,64 @@
+ds row1 sd	ds row1 dense	7.82	1.2	p2/sd.trc
+ds row1 q8	ds row1 dense	16.06	1.2	p2/q8.trc
+ds q5k six rows down joined	ds six rows	23.46	1.2	mixm6/0004-vj_ds41_iq1m_mixpair_m6_q5.trc
+ds q5k six rows down	ds six rows	33.58	2.4	mixm6/0000-vj_ds41_iq1m_state_mix_m6.trc,mixm6/0003-vj_ds41_iq1m_dense_q5k_m6_f32.trc
+op walk 8K 1	op	404.8	1.2	ops3/0008-_Z4walkPfPKcjj.trc
+op walk 64K 1	op	871.52	1.2	ops3/0010-_Z4walkPfPKcjj.trc
+op walk 256K 1	op	1414.88	1.2	ops3/0012-_Z4walkPfPKcjj.trc
+op walk 2048K 1	op	1414.72	1.2	ops3/0014-_Z4walkPfPKcjj.trc
+op walk 8192K 1	op	1416.19	1.2	ops3/0016-_Z4walkPfPKcjj.trc
+hy gate_w l4 88	hy41 q8 gate_w	23.085	0.0	q8/0052-vj_hy41_q8s_l4.trc
+hy gate_w f16x3 88	hy41 q8 gate_w	24.905	0.0	q8/0057-vj_hy41_q8s_f16x3.trc
+hy gate_s f16x3 44	hy41 q8 gate_s	13.495000000000001	0.0	q8/0067-vj_hy41_q8s_f16x3.trc
+hy gate_s l4 44	hy41 q8 gate_s	14.105	0.0	q8/0062-vj_hy41_q8s_l4.trc
+hy out_w l4 48	hy41 q8 out_w	24.35	0.0	q8/0072-vj_hy41_q8s_l4.trc
+hy out_w l8 48	hy41 q8 out_w	24.035	0.0	q8/0073-vj_hy41_q8s_l8.trc
+hy out_s l4 48	hy41 q8 out_s	13.335	0.0	q8/0081-vj_hy41_q8s_l4.trc
+hy out_s l8 48	hy41 q8 out_s	12.945	0.0	q8/0082-vj_hy41_q8s_l8.trc
+hy q_b_w f8x2 88	hy41 q8 q_b_w	8.795	0.0	q8/0093-vj_hy41_q8s_f8x2.trc
+hy q_b_w l4 88	hy41 q8 q_b_w	9.15	0.0	q8/0090-vj_hy41_q8s_l4.trc
+hy q_b_s f8x2 128	hy41 q8 q_b_s	12.08	0.0	q8/0101-vj_hy41_q8s_f8x2.trc
+hy q_b_s l4 128	hy41 q8 q_b_s	12.785	0.0	q8/0098-vj_hy41_q8s_l4.trc
+hy k_b_w f1x3 176	hy41 q8 k_b_w	4.85	0.0	q8/0102-vj_hy41_q8s_f1x3.trc
+hy k_b_s f1x3 256	hy41 q8 k_b_s	6.63	0.0	q8/0103-vj_hy41_q8s_f1x3.trc
+hy v_b_w f4x2 88	hy41 q8 v_b_w	5.98	0.0	q8/0105-vj_hy41_q8s_f4x2.trc
+hy v_b_w l4 88	hy41 q8 v_b_w	6.4	0.0	q8/0104-vj_hy41_q8s_l4.trc
+hy v_b_s f4x2 44	hy41 q8 v_b_s	4.24	0.0	q8/0107-vj_hy41_q8s_f4x2.trc
+hy v_b_s l4 44	hy41 q8 v_b_s	4.585	0.0	q8/0106-vj_hy41_q8s_l4.trc
+hy q_a f16x3 16	hy41 q8 q_a	7.635	0.0	q8/0117-vj_hy41_q8s_f16x3.trc
+hy q_a x2 32	hy41 q8 q_a	7.609999999999999	0.0	q8/0118-vj_hy41_q8s_x2.trc
+hy41 expert 18 gu c1 256	hy41 expert 18 gu	30.73	0	kexp/0000-vj_hy41_gu_row1_iq3xxs.trc
+hy41 expert 18 gu c1 272	hy41 expert 18 gu	29.48	0	kexp/0001-vj_hy41_gu_row1_iq3xxs.trc
+hy41 expert 18 gu ro1 256	hy41 expert 18 gu part	17.26	0	kexp/0008-vj_hy41_gu_row1_iq3xxs.trc
+hy41 expert 18 gu ro1 272	hy41 expert 18 gu part	17.69	0	kexp/0009-vj_hy41_gu_row1_iq3xxs.trc
+hy41 expert 18 down c1 48	hy41 expert 18 down	19.42	0	kexp/0016-vj_hy41_down_row1_iq3xxs.trc
+hy41 expert 18 down c1 60	hy41 expert 18 down	17.13	0	kexp/0017-vj_hy41_down_row1_iq3xxs.trc
+hy41 expert 18 down ro1 48	hy41 expert 18 down part	13.35	0	kexp/0024-vj_hy41_down_row1_iq3xxs.trc
+hy41 expert 18 down ro1 60	hy41 expert 18 down part	11.89	0	kexp/0025-vj_hy41_down_row1_iq3xxs.trc
+hy41 expert 22 gu c1 272	hy41 expert 22 gu	40.46	0	kexp/0033-vj_hy41_gu_row1_iq2s.trc
+hy41 expert 22 gu c1 288	hy41 expert 22 gu	39.77	0	kexp/0034-vj_hy41_gu_row1_iq2s.trc
+hy41 expert 22 gu ro1 256	hy41 expert 22 gu part	30.55	0	kexp/0040-vj_hy41_gu_row1_iq2s.trc
+hy41 expert 22 gu ro1 272	hy41 expert 22 gu part	30.72	0	kexp/0041-vj_hy41_gu_row1_iq2s.trc
+hy41 expert 16 gu c1 256	hy41 expert 16 gu	32.15	0	kexp/0048-vj_hy41_gu_row1_iq2xxs.trc
+hy41 expert 16 gu c1 272	hy41 expert 16 gu	31.02	0	kexp/0049-vj_hy41_gu_row1_iq2xxs.trc
+hy41 expert 16 gu ro1 256	hy41 expert 16 gu part	16.46	0	kexp/0056-vj_hy41_gu_row1_iq2xxs.trc
+hy41 expert 16 gu ro1 272	hy41 expert 16 gu part	15.92	0	kexp/0057-vj_hy41_gu_row1_iq2xxs.trc
+hy41 expert 21 gu c1 256	hy41 expert 21 gu	30.92	0	kexp/0064-vj_hy41_gu_row1_iq3s.trc
+hy41 expert 21 gu c1 272	hy41 expert 21 gu	29.55	0	kexp/0065-vj_hy41_gu_row1_iq3s.trc
+hy41 expert 21 gu ro1 256	hy41 expert 21 gu part	20.06	0	kexp/0072-vj_hy41_gu_row1_iq3s.trc
+hy41 expert 21 gu ro1 272	hy41 expert 21 gu part	19.84	0	kexp/0073-vj_hy41_gu_row1_iq3s.trc
+hy41 expert 21 down c1 48	hy41 expert 21 down	18.56	0	kexp/0080-vj_hy41_down_row1_iq3s.trc
+hy41 expert 21 down c1 60	hy41 expert 21 down	16.31	0	kexp/0081-vj_hy41_down_row1_iq3s.trc
+hy41 expert 21 down ro1 48	hy41 expert 21 down part	13.04	0	kexp/0088-vj_hy41_down_row1_iq3s.trc
+hy41 expert 21 down ro1 60	hy41 expert 21 down part	11.62	0	kexp/0089-vj_hy41_down_row1_iq3s.trc
+hy41 expert 23 gu c1 256	hy41 expert 23 gu	25.01	0	kexp/0096-vj_hy41_gu_row1_iq4xs.trc
+hy41 expert 23 gu c1 272	hy41 expert 23 gu	25.4	0	kexp/0097-vj_hy41_gu_row1_iq4xs.trc
+hy41 expert 23 gu ro1 256	hy41 expert 23 gu part	21.31	0	kexp/0104-vj_hy41_gu_row1_iq4xs.trc
+hy41 expert 23 gu ro1 272	hy41 expert 23 gu part	23.85	0	kexp/0105-vj_hy41_gu_row1_iq4xs.trc
+hy41 expert 23 down c1 48	hy41 expert 23 down	16.65	0	kexp/0112-vj_hy41_down_row1_iq4xs.trc
+hy41 expert 23 down c1 60	hy41 expert 23 down	14.7	0	kexp/0113-vj_hy41_down_row1_iq4xs.trc
+hy41 expert 23 down ro1 48	hy41 expert 23 down part	13.68	0	kexp/0120-vj_hy41_down_row1_iq4xs.trc
+hy41 expert 23 down ro1 60	hy41 expert 23 down part	13.23	0	kexp/0121-vj_hy41_down_row1_iq4xs.trc
+hy41 rows vj_hy41_q8_row1_nb8	hy41 rows	10.71	0	lane12/0006-vj_hy41_q8_row1_nb8.trc
+hy41 rows vj_hy41_rows_lane8_k1	hy41 rows	12.71	0	lane12/0007-vj_hy41_rows_lane8_k1.trc
+qwen4 mix twins0_3 30 rows	qwen4 mix	19.29	0	qwen4mix/0000-vj_q4_hc_twins0_3.trc

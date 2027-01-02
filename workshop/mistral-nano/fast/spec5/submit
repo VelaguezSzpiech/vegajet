@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+export B=/srv/dev-bulk/builds/m5n/fast
+cd "$B/spec5"
+umask 077
+[[ ! -e live.log && ! -e health.jsonl && ! -e server.out ]]
+[[ $(df -B1 --output=avail /srv/ai/work|tail -1) -gt $((20*1024**3)) ]]
+[[ $(df -B1 --output=avail /srv/dev-bulk|tail -1) -gt $((6*1024**3)) ]]
+[[ -z $(find /srv/ai/work/nano-fast/spec5/pair -mindepth 1 -print -quit) ]]
+sha256sum --quiet -c pre.sha256
+bash "$B/protect" "before spec5 warm load"
+(cd ab; sha256sum --quiet -c SHA256SUMS)
+gpuq explain --cards 0,1,2 >pre.queue || exit 75
+python3 -IB "$B/ras-check" >pre.ras || exit 75
+python3 -IB "$B/early-vrmem" || exit 75
+rc=0
+bash warm >live.log 2>&1 || rc=$?
+gpuq status >post.queue
+if grep -qiE 'TRIPPED|safety latch|HOLD:' post.queue;then exit 75;fi
+python3 -IB "$B/ras-check" >post.ras || exit 75
+bash "$B/protect" "after spec5 warm load"
+if ((rc));then tail -8 live.log;exit "$rc";fi
+grep '^S4_COMPLETE' live.log
