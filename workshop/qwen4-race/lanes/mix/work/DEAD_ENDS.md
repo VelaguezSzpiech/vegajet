@@ -1,0 +1,4 @@
+- Round 8, card 0, 30 chats (card8.log): whole 32-channel down normalization set per WG at five rows is a tie. MEASURED pair 40.833 -> 40.840 us, prefetch 43.452. FORECAST d6476e8ccf61 down alone 17.91 ->14.54 us. 51,840 B LDS, only one group per unit and six weight reads instead of three. Don't retune this layout. Stream twins up alone is faster but DERIVED only -0.088 ms/step; bundle only.
+- Round 1: Router wide 16 experts/group route10 FORECAST 16.61 us vs mix_four16 16.34 at 30 (route2 19.16, route15 21.13, route30 37.43); CPU bit-equal 9..96, reverted.
+- Round 1: Low-register up mixer 32 VGPR (4 groups/CU) CPU bit-equal and gate PASS, one-card MEASURED 30 19.478 ->19.236 us/site (-0.029 ms/step), 16 slower 13.165 ->13.718; reverted.
+- Round 1: Up mixer removing end-of-chat scheduler barrier slower 12.80 ->13.90 us FORECAST; reverted.

@@ -1,0 +1,20 @@
+set -eu
+gpuq verify
+B=/srv/dev-bulk/builds/m5n/fast
+R=/srv/dev-bulk/builds/m5n/release
+T=/srv/dev/opt/therock-7.12
+export VJ_ALLOW_GPU=1 LD_LIBRARY_PATH="$T/lib" TMPDIR="$B/joint/pmc/tmp"
+name=$1; mode=$2; shift 2
+target="$B/joint/pmc/results/$name"
+mkdir -p "$target"
+profile(){
+ local label=$1 rx=$2
+ shift 2
+ "$T/bin/rocprofv3" --output-format csv --output-directory "$target/$label" --output-file "nano" --kernel-include-regex "$rx" --kernel-iteration-range 3-5 --pmc SQ_WAVES SQ_INSTS_VMEM_RD SQ_INSTS_VALU SQ_INSTS_LDS TCC_HIT TCC_MISS GRBM_COUNT -- "$@"
+}
+cd "$B/joint/solo/m1prefix"
+sha256sum --quiet -c screen.sha256
+for s in 4 8;do
+ if [[ $mode == pmc ]];then profile "$s" '(base4|base8|reduce4|reduce8|solo4|solo8)' ./cold1 "$R/work" "$s" real 64
+ else ./cold1 "$R/work" "$s" real 64;fi
+done

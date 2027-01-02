@@ -54,6 +54,22 @@ class GateTests(unittest.TestCase):
     def test_reject_queued_serial_decode(self):
         a,t=fixture(); a["clients"][15].update(first_s=2.2,last_s=3.2,end_s=3.3)
         with self.assertRaises(ValueError): Q.evidence_pair(a,t,250000,60,True)
+    def test_same_context_control_only(self):
+        stock, st = fixture()
+        cand, ct = fixture()
+        cand["run_id"] = ct["run_id"] = "candidate"
+        cand["artifact_sha256"] = ct["artifact_sha256"] = "c"*64
+        st["rank_peak_bytes"][0] += Q.GIB
+        out = Q.matched_250k(stock, cand, st, ct)
+        self.assertEqual(out["rank_peak_gib_saved"], [1., 0., 0.])
+        self.assertEqual(out["min_chat_tps_delta"], 0.)
+        for field, value in (("fixture_sha256", "f"*64), ("run_id", stock["run_id"]),
+                             ("artifact_sha256", stock["artifact_sha256"]), ("max_tokens", 64)):
+            a, t = copy.deepcopy(cand), copy.deepcopy(ct)
+            a[field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                Q.matched_250k(stock, a, st, t)
+
     def test_url_local_only(self):
         self.assertEqual(Q.check_url('http://127.0.0.1:8090/'),'http://127.0.0.1:8090')
         for url in ('https://localhost:8090','http://example.org:8090','http://localhost:8090/other','http://user@localhost:8090'):

@@ -1,0 +1,192 @@
+--- vj_ds41_iq1m_down6_iq1s.hip
++++ down.hip
+@@ -50,9 +50,17 @@
+-struct Lut { uint16_t grid[2048]; };
+-__device__ __forceinline__ void init(Lut& s, unsigned tid) {
+-    if (tid < 128u) {
+-        __builtin_memcpy(s.grid + 8u * tid, iqt::iq1s_grid_u16 + 8u * tid, 16);
+-        __builtin_memcpy(s.grid + 1024u + 8u * tid, iqt::iq1s_grid_u16 + 1024u + 8u * tid, 16);
+-    }
+-}
+-__device__ __forceinline__ unsigned half_trit(unsigned v) {
+-    return (v & 1u) ? 0x3000u : (v & 2u) ? 0x3c80u : 0xbb00u;
++struct alignas(16) Lut { unsigned grid[2048]; };
++constexpr unsigned radix(unsigned g) {
++    unsigned n=0;
++    for(int i=6;i>=0;i-=2) n=3*n+((g>>i)&3u);
++    return n;
++}
++constexpr Lut offsets() {
++    Lut l{};
++    for(unsigned i=0;i<2048;++i) {
++        unsigned g=iqt::iq1s_grid_u16[i];
++        l.grid[i]=(radix(g)<<3)|(radix(g>>8)<<19);
++    }
++    return l;
++}
++inline constexpr Lut dict=offsets();
++__device__ __forceinline__ void init(Lut& s,unsigned tid) {
++    for(unsigned i=tid*4;i<2048;i+=1024) __builtin_memcpy(s.grid+i,dict.grid+i,16);
+@@ -60,2 +68,4 @@
+-__device__ __forceinline__ unsigned dictionary(unsigned lane) {
+-    return half_trit(lane) | (half_trit(lane >> 2) << 16);
++struct Iq1Fields { unsigned h, lo; _Float16 d; };
++__device__ __forceinline__ Iq1Fields iq1_fields(Bytes p, unsigned t, unsigned offset) {
++    return {read_bytes<uint16_t>(p + offset + 34 + 2 * (t >> 2)),
++            p[offset + 2 + t], read_bytes<_Float16>(p + offset)};
+@@ -63,4 +73,5 @@
+-struct Pair { _Float16 x, y; };
+-__device__ __forceinline__ Pair select_pair(unsigned address) {
+-#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
+-    const unsigned w = dictionary((address >> 2) & 63u);
++struct alignas(8) Half4 { _Float16 v[4]; };
++__device__ __forceinline__ Half4 lds_half4(const Half4* base, unsigned idx) {
++#ifdef VJ_IQ_CPU_CHECK
++    if ((idx&7) || idx>=162*8) __builtin_trap();
++    return base[idx/8];
+@@ -68 +79,2 @@
+-    const unsigned w = __builtin_amdgcn_ds_bpermute(address, dictionary(threadIdx.x));
++    using Lds = const unsigned long __attribute__((address_space(3)));
++    return __builtin_bit_cast(Half4,*reinterpret_cast<Lds*>(unsigned(reinterpret_cast<uintptr_t>(base))+idx));
+@@ -70,5 +81,0 @@
+-    return __builtin_bit_cast(Pair, w);
+-}
+-__device__ __forceinline__ unsigned scale_entry(unsigned lane) {
+-    const _Float16 odd = 1 + 2 * (lane & 7u);
+-    return (unsigned(__builtin_bit_cast(uint16_t, odd)) << 16) ^ ((lane & 8u) ? 0x8000aaaau : 0u);
+@@ -76,3 +83,3 @@
+-__device__ __forceinline__ unsigned scale_mask(unsigned h) {
+-#if defined(VJ_IQ_CPU_CHECK) || defined(VJ_DENSE_HOST_CHECK)
+-    return scale_entry(h >> 12);
++__device__ __forceinline__ unsigned delta_base(unsigned h) {
++#ifdef VJ_IQ_CPU_CHECK
++    return h>>15 ? 648u : 0u;
+@@ -80 +87,3 @@
+-    return __builtin_amdgcn_ds_bpermute(h >> 10, scale_entry(threadIdx.x));
++    unsigned off;
++    asm("v_bfe_i32 %0, %1, 15, 1\n\tv_and_b32 %0, %2, %0" : "=&v"(off) : "v"(h), "s"(648u));
++    return off;
+@@ -83,16 +92,3 @@
+-struct TritGrid { Pair p[4]; float dl; };
+-struct Iq1Fields { unsigned h, lo; _Float16 d; };
+-__device__ __forceinline__ Iq1Fields iq1_fields(Bytes p, unsigned t, unsigned offset) {
+-    return {read_bytes<uint16_t>(p + uint16_t(offset + 34 + 2 * (t >> 2))),
+-            p[uint16_t(offset + 2 + t)], read_bytes<_Float16>(p + uint16_t(offset))};
+-}
+-__device__ __forceinline__ TritGrid lookup(Iq1Fields f, unsigned t, const Lut& lut) {
+-    const unsigned idx = f.lo | (((f.h >> (3u * (t & 3u))) & 7u) << 8);
+-    const unsigned sm = scale_mask(f.h);
+-    const auto d = f.d;
+-    const unsigned g = lut.grid[idx] ^ sm;
+-    return {{select_pair(g << 2), select_pair(g >> 2), select_pair(g >> 6), select_pair(g >> 10)},
+-            float(d) * float(__builtin_bit_cast(Pair, sm).y)};
+-}
+-__device__ __forceinline__ float eval(TritGrid f, const X8& x, float acc) {
+-    float dot = 0;
++__device__ __forceinline__ Half4 entry(unsigned z) {
++    unsigned v=z%81;
++    Half4 h{};
+@@ -100,13 +96,2 @@
+-    for (unsigned j = 0; j < 4; ++j) {
+-        dot = fmaf(float(f.p[j].x), x.x[2 * j], dot);
+-        dot = fmaf(float(f.p[j].y), x.x[2 * j + 1], dot);
+-    }
+-    return fmaf(f.dl, dot, acc);
+-}
+-
+-struct alignas(8) Half4 { _Float16 v[4]; };
+-__device__ __forceinline__ Half4 lds_half4(const Half4* base, unsigned idx) {
+-    using Lds = const unsigned long __attribute__((address_space(3)));
+-    const unsigned org = unsigned(reinterpret_cast<uintptr_t>(base));
+-    const unsigned long v = *reinterpret_cast<Lds*>(org + (idx << 3));
+-    return __builtin_bit_cast(Half4, v);
++    for(unsigned k=0;k<4;++k){ h.v[k]=_Float16(float(int(v%3)-1)+(z>=81?-.125f:.125f)); v/=3; }
++    return h;
+@@ -119,2 +104,2 @@
+-    const Half4 wl = lds_half4(table, (g & 0xFFu) | (sign << 8));
+-    const Half4 wh = lds_half4(table, (g >> 8) | (sign << 8));
++    const Half4 wl = lds_half4(table, (g & 0xffffu) + delta_base(f.h));
++    const Half4 wh = lds_half4(table, (g >> 16) + delta_base(f.h));
+@@ -133,15 +117,0 @@
+-__device__ __forceinline__ void eval8_one(Iq1Fields f, unsigned t, const Lut& lut, const Half4* table,
+-                                          const X8& x, float& acc) {
+-    const unsigned idx = f.lo | (((f.h >> (3u * (t & 3u))) & 7u) << 8);
+-    const unsigned g = lut.grid[idx];
+-    const unsigned sign = (f.h >> 15) & 1u;
+-    const Half4 wl = lds_half4(table, (g & 0xFFu) | (sign << 8));
+-    const Half4 wh = lds_half4(table, (g >> 8) | (sign << 8));
+-    const float dl = float(f.d) * float(2u * ((f.h >> 12) & 7u) + 1u);
+-    float d = 0.0f;
+-    d = fmaf(float(wl.v[0]), x.x[0], d); d = fmaf(float(wl.v[1]), x.x[1], d);
+-    d = fmaf(float(wl.v[2]), x.x[2], d); d = fmaf(float(wl.v[3]), x.x[3], d);
+-    d = fmaf(float(wh.v[0]), x.x[4], d); d = fmaf(float(wh.v[1]), x.x[5], d);
+-    d = fmaf(float(wh.v[2]), x.x[6], d); d = fmaf(float(wh.v[3]), x.x[7], d);
+-    acc = fmaf(dl, d, acc);
+-}
+@@ -154,2 +124,2 @@
+-    r.wl = lds_half4(table, (g & 0xFFu) | (sign << 8));
+-    r.wh = lds_half4(table, (g >> 8) | (sign << 8));
++    r.wl = lds_half4(table, (g & 0xffffu) + delta_base(f.h));
++    r.wh = lds_half4(table, (g >> 16) + delta_base(f.h));
+@@ -174,4 +144,4 @@
+-    const Half4 wlF = lds_half4(table, (gF & 0xFFu) | (sF << 8));
+-    const Half4 whF = lds_half4(table, (gF >> 8) | (sF << 8));
+-    const Half4 wlS = lds_half4(table, (gS & 0xFFu) | (sS << 8));
+-    const Half4 whS = lds_half4(table, (gS >> 8) | (sS << 8));
++    const Half4 wlF = lds_half4(table, (gF & 0xffffu) + delta_base(fF.h));
++    const Half4 whF = lds_half4(table, (gF >> 16) + delta_base(fF.h));
++    const Half4 wlS = lds_half4(table, (gS & 0xffffu) + delta_base(fS.h));
++    const Half4 whS = lds_half4(table, (gS >> 16) + delta_base(fS.h));
+@@ -191,34 +160,0 @@
+-__device__ __forceinline__ void eval_both_pair(Iq1Fields fF, Iq1Fields fS, unsigned t, const Lut& lut,
+-                                               const Half4* table, const X8& xa, const X8& xb,
+-                                               float& aF, float& bF, float& aS, float& bS) {
+-    const unsigned idxF = fF.lo | (((fF.h >> (3u * (t & 3u))) & 7u) << 8);
+-    const unsigned idxS = fS.lo | (((fS.h >> (3u * (t & 3u))) & 7u) << 8);
+-    const unsigned gF = lut.grid[idxF];
+-    const unsigned gS = lut.grid[idxS];
+-    const unsigned sF = (fF.h >> 15) & 1u, sS = (fS.h >> 15) & 1u;
+-    const Half4 wlF = lds_half4(table, (gF & 0xFFu) | (sF << 8));
+-    const Half4 whF = lds_half4(table, (gF >> 8) | (sF << 8));
+-    const Half4 wlS = lds_half4(table, (gS & 0xFFu) | (sS << 8));
+-    const Half4 whS = lds_half4(table, (gS >> 8) | (sS << 8));
+-    const float dlF = float(fF.d) * float(2u * ((fF.h >> 12) & 7u) + 1u);
+-    const float dlS = float(fS.d) * float(2u * ((fS.h >> 12) & 7u) + 1u);
+-    float daf = 0.0f, dbf = 0.0f, das = 0.0f, dbs = 0.0f;
+-    daf = fmaf(float(wlF.v[0]), xa.x[0], daf); dbf = fmaf(float(wlF.v[0]), xb.x[0], dbf);
+-    das = fmaf(float(wlS.v[0]), xa.x[0], das); dbs = fmaf(float(wlS.v[0]), xb.x[0], dbs);
+-    daf = fmaf(float(wlF.v[1]), xa.x[1], daf); dbf = fmaf(float(wlF.v[1]), xb.x[1], dbf);
+-    das = fmaf(float(wlS.v[1]), xa.x[1], das); dbs = fmaf(float(wlS.v[1]), xb.x[1], dbs);
+-    daf = fmaf(float(wlF.v[2]), xa.x[2], daf); dbf = fmaf(float(wlF.v[2]), xb.x[2], dbf);
+-    das = fmaf(float(wlS.v[2]), xa.x[2], das); dbs = fmaf(float(wlS.v[2]), xb.x[2], dbs);
+-    daf = fmaf(float(wlF.v[3]), xa.x[3], daf); dbf = fmaf(float(wlF.v[3]), xb.x[3], dbf);
+-    das = fmaf(float(wlS.v[3]), xa.x[3], das); dbs = fmaf(float(wlS.v[3]), xb.x[3], dbs);
+-    daf = fmaf(float(whF.v[0]), xa.x[4], daf); dbf = fmaf(float(whF.v[0]), xb.x[4], dbf);
+-    das = fmaf(float(whS.v[0]), xa.x[4], das); dbs = fmaf(float(whS.v[0]), xb.x[4], dbs);
+-    daf = fmaf(float(whF.v[1]), xa.x[5], daf); dbf = fmaf(float(whF.v[1]), xb.x[5], dbf);
+-    das = fmaf(float(whS.v[1]), xa.x[5], das); dbs = fmaf(float(whS.v[1]), xb.x[5], dbs);
+-    daf = fmaf(float(whF.v[2]), xa.x[6], daf); dbf = fmaf(float(whF.v[2]), xb.x[6], dbf);
+-    das = fmaf(float(whS.v[2]), xa.x[6], das); dbs = fmaf(float(whS.v[2]), xb.x[6], dbs);
+-    daf = fmaf(float(whF.v[3]), xa.x[7], daf); dbf = fmaf(float(whF.v[3]), xb.x[7], dbf);
+-    das = fmaf(float(whS.v[3]), xa.x[7], das); dbs = fmaf(float(whS.v[3]), xb.x[7], dbs);
+-    aF = fmaf(dlF, daf, aF); bF = fmaf(dlF, dbf, bF);
+-    aS = fmaf(dlS, das, aS); bS = fmaf(dlS, dbs, bS);
+-}
+@@ -291 +227 @@
+-void vj_ds41_iq1m_down_m6_f32_iq1s(IqDownM6F32Args a) {
++void vj_ds41_iq1m_down_offsets_iq1s(IqDownM6F32Args a) {
+@@ -299,0 +236 @@
++    __shared__ Half4 tab[162];
+@@ -301 +237,0 @@
+-    __shared__ Half4 tab[512];
+@@ -304,9 +240 @@
+-    for (unsigned z = tid; z < 512u; z += 256u) {
+-        const unsigned byte = z & 0xFFu;
+-        const float delta = (z >> 8) ? -0.125f : 0.125f;
+-        Half4 h{};
+-        #pragma unroll
+-        for (unsigned k = 0; k < 4u; ++k)
+-            h.v[k] = _Float16(float(int((byte >> (2u * k)) & 3u) - 1) + delta);
+-        tab[z] = h;
+-    }
++    if (tid<162) tab[tid]=entry(tid);

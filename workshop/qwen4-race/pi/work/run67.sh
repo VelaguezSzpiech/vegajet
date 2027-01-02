@@ -1,0 +1,23 @@
+#!/bin/bash
+set -eu
+export TMPDIR=$PWD PYTHONDONTWRITEBYTECODE=1 VEGAJET_ROCM_PATH=/srv/dev/opt/therock-7.12
+repo(){ git -C ../src -c user.name='Qwen4 pi' -c user.email=<email> "$@"; }
+n=$1; k=$2; opt=$3; msg=$4; shift 4
+if [[ -f $n.patch ]]; then
+ test -z "$(repo status --porcelain)"
+ repo apply -C1 "../work/$n.patch"
+fi
+repo diff --check
+o=build_$n
+until test -s "$o/rc"; do sleep 10; done
+grep -qx 0 "$o/rc"
+for sym in "$@"; do
+ python3 ../../fused/work/waves.py "$o/vj_q4_$k.co" | grep -w "vj_q4_$sym" > "$o/wave_$sym"
+ v=$(awk '{print $4}' "$o/wave_$sym"); ((v>=28 && v<=40))
+ awk -v sym="vj_q4_$sym" '$1 == sym && $5 == 0 {ok=1} END{exit !ok}' "$o/build.log"
+done
+test -z "$(rsync -rcni --exclude .git ../src/ "$o/src/")"
+repo add -u; repo diff --cached --check
+for f in $(repo diff --cached --name-only); do repo show ":$f" | cmp - "$o/src/$f"; done
+repo commit -m "$msg"
+printf '\n- READY %s %s PASS (build, strict gate, both emulators). %s. Coordinator compare %s vs unset with E=$W/%s/vj_q4_engine and the UPDATE 67 commands.\n' "$(repo rev-parse --short HEAD)" "$n" "$msg" "$opt" "$o" >> NOTES.md

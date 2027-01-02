@@ -2,9 +2,11 @@
 #pragma once
 #include "ops/kernels/q4/q4_abi.hpp"
 namespace vegajet::q4 {
-// Retain the full 32-bit dispatch tag. The legacy layout packs two 15-bit
+// Retain the full 32-bit dispatch tag. The stock layout packs two 16-bit
 // IDs below it; the opt-in long ABI uses two independent tagged cells.
-constexpr uint32_t kScanCells = kQsaMaxBlocks > 32768u ? 512u : 256u;
+constexpr uint32_t kScanIdsPerCell = kQsaMaxBlocks > 65536u ? 1u : 2u;
+constexpr uint32_t kScanCells = kIdxMaxBlocks / kScanIdsPerCell;
+static_assert(kScanIdsPerCell * kScanCells == kIdxMaxBlocks);
 struct ScanShareKA {
     uint64_t positions;   // [M] u32
     uint64_t top_blocks;  // [M, 512] u32

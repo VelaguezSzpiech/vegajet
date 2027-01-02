@@ -1,0 +1,4 @@
+# LANE|* <TAB> regex on proof name <TAB> reason. Read by card_gate.py; only the coordinator edits this file.
+*	bfp|int8|i8dot|vdot|v_dot4|fp16-act|q4-shared	changes rounding or precision: needs the decision of the user first
+*	true-overlap	refuted by measurement csa-overlap-v1
+*	router-stat-m6|idx-qb-prep|index-bf16-k4	six rows wrong and no gain, MEASURED flow_stack_ab_p16b

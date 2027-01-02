@@ -1,0 +1,14 @@
+# Build: llama.cpp b11857 (701fd25b3), HIP gfx906 + Vulkan, built in rocm/dev-ubuntu-24.04:7.2.1
+# Runtime where BOTH devices are visible (host, v5 image's ROCm 7.2.1 libs on LD_LIBRARY_PATH):
+#   cd ~/src/llama-build/bin
+#   LD_LIBRARY_PATH=$HOME/rocm-7.2.1-v5/lib:$HOME/src/llama-build/bin HSA_OVERRIDE_GFX_VERSION=9.0.6 \
+#     ./llama-cli --list-devices
+Available devices:
+  ROCm0: AMD Radeon Graphics (32752 MiB, 32732 MiB free)
+  Vulkan0: NVIDIA GeForce RTX 3070 (8192 MiB, 5794 MiB free)
+  Vulkan1: AMD Radeon Graphics (RADV VEGA20) (32768 MiB, 32356 MiB free)
+
+# Host ROCm 6.4.1 has no gfx906 rocBLAS assets; $HOME/rocm-7.2.1-v5 was extracted from
+# xxdoman/llama-mi50-rocm7.2:v5 (8.4 GB, 211 files in rocblas/library including gfx906).
+# In the v5 container only ROCm0 enumerates (no Vulkan loader/ICD).
+# Vulkan0 = RTX 3070, Vulkan1 = MI50 via RADV; the -ot override must name Vulkan0.

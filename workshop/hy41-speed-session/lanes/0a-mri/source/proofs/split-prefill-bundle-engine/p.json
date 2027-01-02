@@ -1,0 +1,20 @@
+{
+ "id": "split-prefill-bundle-engine",
+ "changes": [
+  {
+   "op": "kv_read",
+   "before_us": 248.2,
+   "after_us": 193.1,
+   "before": {
+    "label": "MEASURED",
+    "source": "split/work/cards/latents64a.log, window layer at 1536, today, mean of both directions"
+   },
+   "after": {
+    "label": "MEASURED",
+    "source": "split/work/cards/latents64a.log, the same launch in the new form"
+   },
+   "launches_saved": 0
+  }
+ ],
+ "refuted_if": "one different bit, way 30 at 2211 us a token or more in one direction, or way 26 less than 30 us a token under way 30 in one direction"
+}

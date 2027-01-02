@@ -1,0 +1,149 @@
+case,part,launches,net_us_per_token,floor_us_per_token,gap_us_per_token,stamped_us_per_token
+short · read / plain,Copies & inputs,492,82.1516,9.6096,72.542,63.9654
+short · read / plain,Draft & seed,345,91.2324,91.2324,0.0,66.036
+short · read / plain,Host / uncovered,0,256.3087,0.0,256.3087,177.9692
+short · read / plain,Attention output A,1560,267.7852,108.4518,159.3334,196.4948
+short · read / plain,Engram,120,37.6981,2.0328,35.6654,27.9242
+short · read / plain,Exchange & posts,720,231.6731,12.1967,219.4763,174.9418
+short · read / plain,Expert bridges,1560,70.9919,26.4262,44.5657,48.7637
+short · read / plain,Other projections,2637,524.0887,44.6705,479.4182,383.1875
+short · read / plain,Output B + exchange,840,460.8638,116.7614,344.1023,330.248
+short · read / plain,Q-A + KV + HC,120,21.9545,6.0844,15.8701,12.8019
+short · read / plain,Q-B + ring,120,17.3137,8.923,8.3907,10.0958
+short · read / plain,Routed Down,840,465.1455,161.3016,303.8439,345.8993
+short · read / plain,Routed gate/up,840,785.4557,308.2923,477.1635,585.0882
+short · read / plain,Router & grouping,1440,154.5368,24.3934,130.1433,111.1826
+short · read / plain,Shared expert + combine,2280,338.5746,115.5219,223.0527,245.9745
+short · read / plain,Sparse attention,7320,678.6599,124.0,554.6599,513.5283
+short · read / plain,"State, norm & prepare",9528,598.5566,161.3931,437.1634,442.2358
+short · read / plain,Compression & index,6600,239.3559,111.8033,127.5526,181.9792
+short · read / plain,Output head,3,6.8778,2.4672,4.4106,4.0105
+short · plain,Copies & inputs,570,18.7115,6.8585,11.853,18.3257
+short · plain,Draft & seed,5415,283.6551,283.6551,0.0,277.7714
+short · plain,Host / uncovered,0,369.7338,0.0,369.7338,360.7965
+short · plain,Attention output A,11400,581.3795,455.4475,125.932,569.3031
+short · plain,Engram,1140,67.1016,12.2708,54.8308,65.7139
+short · plain,Expert bridges,11400,167.3764,122.7083,44.6681,163.903
+short · plain,Other projections,3705,257.2453,39.8802,217.3651,251.9038
+short · plain,Output B + exchange,11400,1622.4465,538.6323,1083.8142,1588.7367
+short · plain,Q-A + KV + HC,11400,779.3056,365.3307,413.975,763.1231
+short · plain,Q-B + ring,11400,609.4182,538.6287,70.7895,596.765
+short · plain,Routed Down,11400,606.2317,541.5207,64.711,593.66
+short · plain,Routed gate/up,11400,1117.1865,955.4228,161.7637,1094.0208
+short · plain,Shared expert + combine,11400,1015.3933,434.6513,580.742,994.33
+short · plain,Sparse attention,11400,1069.9656,122.7083,947.2572,1046.5771
+short · plain,Compression & index,4560,69.7171,49.0833,20.6337,68.2956
+short · plain,"State, norm & prepare",2280,32.2395,24.5417,7.6979,31.5703
+short · plain,Output head,285,242.7695,148.9299,93.8395,237.7537
+short · read / drafts,Copies & inputs,492,62.1009,9.3455,52.7554,63.6298
+short · read / drafts,Draft & seed,345,64.1883,64.1883,0.0,65.9796
+short · read / drafts,Host / uncovered,0,175.5702,0.0,175.5702,180.3214
+short · read / drafts,Attention output A,1560,191.1049,108.4518,82.6531,196.3491
+short · read / drafts,Engram,120,26.9082,2.0328,24.8754,27.6414
+short · read / drafts,Exchange & posts,720,170.0197,12.1967,157.823,174.6436
+short · read / drafts,Expert bridges,1560,47.2896,26.4262,20.8633,48.7279
+short · read / drafts,Other projections,2637,372.5285,44.6705,327.858,383.3315
+short · read / drafts,Output B + exchange,840,331.1881,116.7614,214.4267,340.5526
+short · read / drafts,Q-A + KV + HC,120,12.4694,6.0609,6.4085,12.6751
+short · read / drafts,Q-B + ring,120,10.1258,8.923,1.2028,10.2927
+short · read / drafts,Routed Down,840,336.1602,161.3016,174.8586,345.4052
+short · read / drafts,Routed gate/up,840,569.778,308.2923,261.4857,585.3936
+short · read / drafts,Router & grouping,1440,107.9386,24.3934,83.5452,111.1271
+short · read / drafts,Shared expert + combine,2280,239.5433,115.5219,124.0214,246.1447
+short · read / drafts,Sparse attention,7320,499.1314,124.0,375.1314,513.2866
+short · read / drafts,"State, norm & prepare",9528,429.3927,161.3957,267.9969,441.518
+short · read / drafts,Compression & index,6600,176.8628,111.8033,65.0595,181.6287
+short · read / drafts,Output head,3,3.7933,2.4672,1.3261,3.8558
+short · drafts,Copies & inputs,1659,39.0719,27.0369,12.035,39.1539
+short · drafts,Draft & seed,9270,1294.3906,1294.3906,0.0,1283.5557
+short · drafts,Host / uncovered,0,511.9895,0.0,511.9895,521.9025
+short · drafts,Attention output A,5760,400.936,236.8082,164.1278,398.8079
+short · drafts,Engram,756,52.7086,8.1375,44.5711,52.3298
+short · drafts,Expert bridges,5760,96.2803,62.0,34.2803,95.4477
+short · drafts,Other projections,5652,427.9284,60.8375,367.0909,423.0719
+short · drafts,Output B + exchange,5760,1171.7427,280.5102,891.2325,1169.9764
+short · drafts,Q-A + KV + HC,2160,144.3261,69.8473,74.4788,145.739
+short · drafts,Q-B + ring,5760,333.5725,280.5852,52.9873,331.0495
+short · drafts,Routed Down,5760,618.9302,305.6481,313.2821,614.099
+short · drafts,Routed gate/up,5760,1037.1314,547.849,489.2824,1029.5257
+short · drafts,Shared expert + combine,5760,692.7579,225.8827,466.8753,688.2778
+short · drafts,Sparse attention,7200,668.9711,77.5,591.4711,660.3753
+short · drafts,"State, norm & prepare",8352,324.5684,89.9,234.6684,319.944
+short · drafts,Compression & index,2304,46.3288,24.8,21.5288,45.9813
+short · drafts,Output head,234,133.5568,79.1491,54.4077,132.7037
+long · read / plain,Copies & inputs,11706,34.9984,3.2808,31.7176,34.1606
+long · read / plain,Draft & seed,1257,2.2922,2.2922,0.0,2.1128
+long · read / plain,Heat pause,0,1429.4451,1429.4451,0.0,4506.4152
+long · read / plain,Host / uncovered,0,164.8564,0.0,164.8564,157.9869
+long · read / plain,Attention output A,113049,124.5779,66.102,58.4759,122.7972
+long · read / plain,Engram,4860,24.897,0.6215,24.2756,24.478
+long · read / plain,Exchange & posts,12864,192.3679,1.6449,190.7229,189.9894
+long · read / plain,Expert bridges,20916,22.8904,2.6777,20.2127,22.5325
+long · read / plain,Other projections,35358,297.3467,4.5216,292.8251,293.1273
+long · read / plain,Output B + exchange,3120,12.8848,3.794,9.0909,11.9338
+long · read / plain,Q-A + KV + HC,120,0.2055,0.0457,0.1598,0.096
+long · read / plain,Q-B + ring,120,0.1633,0.0674,0.0959,0.0763
+long · read / plain,Routed Down,3120,12.6768,5.4407,7.2361,11.8378
+long · read / plain,Routed gate/up,3120,21.7601,10.4818,11.2783,20.3106
+long · read / plain,Routed wide matrices,14796,477.4522,276.3432,201.109,472.1022
+long · read / plain,Router & grouping,20796,113.5119,2.662,110.8498,112.1992
+long · read / plain,Shared expert + combine,169797,151.1447,70.1691,80.9756,148.9272
+long · read / plain,Sparse attention,39012,355.0267,4.9886,350.0381,348.6036
+long · read / plain,"State, norm & prepare",79968,134.6834,10.2259,124.4574,132.3999
+long · read / plain,Compression & index,64488,244.0569,8.2487,235.8082,241.014
+long · read / plain,Output head,3,0.0633,0.0186,0.0447,0.0296
+long · plain,Copies & inputs,240,20.6123,8.1006,12.5118,20.1288
+long · plain,Draft & seed,2277,291.7854,291.7854,0.0,286.4379
+long · plain,Host / uncovered,0,419.985,0.0,419.985,407.7253
+long · plain,Attention output A,4800,609.2207,472.0787,137.142,597.9495
+long · plain,Engram,480,69.1093,12.7179,56.3914,67.8078
+long · plain,Expert bridges,4800,173.1798,127.1795,46.0003,170.0076
+long · plain,Other projections,3480,385.8928,92.2051,293.6877,378.8094
+long · plain,Output B + exchange,4800,1682.7177,558.2586,1124.4591,1651.7559
+long · plain,Q-A + KV + HC,4800,806.1823,378.879,427.3034,791.2889
+long · plain,Q-B + ring,4800,628.5292,558.5177,70.0115,616.9531
+long · plain,Routed Down,4800,627.2451,561.2522,65.9929,615.6156
+long · plain,Routed gate/up,4800,1167.0727,990.2358,176.8369,1145.6715
+long · plain,Shared expert + combine,4800,1055.8001,450.4888,605.3113,1036.3085
+long · plain,Sparse attention,4800,2274.361,127.2212,2147.1398,2232.5522
+long · plain,Compression & index,4800,1219.0225,127.1795,1091.843,1196.6217
+long · plain,"State, norm & prepare",960,33.1405,25.4359,7.7046,32.5254
+long · plain,Output head,120,250.219,154.3565,95.8625,245.6268
+long · read / drafts,Copies & inputs,11706,34.2812,3.4373,30.8439,34.5262
+long · read / drafts,Draft & seed,1257,2.0877,2.0877,0.0,2.1119
+long · read / drafts,Heat pause,0,4503.5316,4503.5316,0.0,5694.2594
+long · read / drafts,Host / uncovered,0,148.6077,0.0,148.6077,149.8514
+long · read / drafts,Attention output A,113049,122.3418,66.163,56.1789,123.1691
+long · read / drafts,Engram,4860,24.3605,0.6215,23.739,24.5224
+long · read / drafts,Exchange & posts,12864,188.0793,1.6449,186.4344,189.3675
+long · read / drafts,Expert bridges,20916,22.4393,2.6769,19.7624,22.593
+long · read / drafts,Other projections,35358,291.3524,4.522,286.8304,293.3125
+long · read / drafts,Output B + exchange,3120,10.7434,3.794,6.9494,10.87
+long · read / drafts,Q-A + KV + HC,120,0.0946,0.0457,0.049,0.096
+long · read / drafts,Q-B + ring,120,0.0753,0.0674,0.0079,0.0764
+long · read / drafts,Routed Down,3120,11.6955,5.4407,6.2548,11.829
+long · read / drafts,Routed gate/up,3120,20.0917,10.4818,9.6099,20.3206
+long · read / drafts,Routed wide matrices,14796,469.2633,276.3354,192.9279,472.3334
+long · read / drafts,Router & grouping,20796,111.6641,2.6618,109.0022,112.4136
+long · read / drafts,Shared expert + combine,169797,148.475,70.2145,78.2605,149.478
+long · read / drafts,Sparse attention,39012,346.2876,4.9886,341.299,348.7326
+long · read / drafts,"State, norm & prepare",79968,131.5892,10.2276,121.3616,132.5196
+long · read / drafts,Compression & index,64488,239.7244,8.2492,231.4752,241.3744
+long · read / drafts,Output head,3,0.0288,0.0186,0.0102,0.0292
+long · drafts,Copies & inputs,889,45.2002,34.0543,11.1459,44.7797
+long · drafts,Draft & seed,2739,991.8535,991.8535,0.0,988.8597
+long · drafts,Host / uncovered,0,388.197,0.0,388.197,387.0072
+long · drafts,Attention output A,1560,348.9319,166.8067,182.1252,347.1006
+long · drafts,Engram,228,45.5787,6.041,39.5377,45.3748
+long · drafts,Expert bridges,1560,68.2513,41.3333,26.9179,68.0376
+long · drafts,Other projections,2643,497.0178,70.0282,426.9896,494.7369
+long · drafts,Output B + exchange,1560,977.1718,198.1751,778.9967,973.1085
+long · drafts,Q-A + KV + HC,120,19.5536,9.4661,10.0876,19.7581
+long · drafts,Q-B + ring,1560,235.6557,198.1749,37.4808,234.8781
+long · drafts,Routed Down,1560,573.892,234.7311,339.1609,570.9509
+long · drafts,Routed gate/up,1560,946.969,427.8743,519.0947,941.9861
+long · drafts,Shared expert + combine,1560,575.6963,158.9647,416.7317,573.0597
+long · drafts,Sparse attention,3000,924.5886,79.4872,845.1014,920.4065
+long · drafts,"State, norm & prepare",3192,331.8034,84.5744,247.229,330.1979
+long · drafts,Compression & index,1560,1005.4529,41.3333,964.1195,1000.1241
+long · drafts,Output head,75,106.1007,56.9907,49.11,105.6051

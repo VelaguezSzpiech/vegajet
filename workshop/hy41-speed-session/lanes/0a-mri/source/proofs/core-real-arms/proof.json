@@ -1,0 +1,16 @@
+{
+ "claim": "Real engine: ffn+dense with slice, heads, site4, early and screen arms, same reference tokens, plus a 1200-token text",
+ "baseline_us": 14762.0,
+ "forecast_us": 12300.0,
+ "inputs": [
+  {"value": 14373, "label": "MEASURED", "source": "core/work/cards/first6.log card step, arm ffn+dense with host cache+prefetch"},
+  {"value": 389, "label": "MEASURED", "source": "core/work/cards/first6.log host recording+rows (325+64 us)"},
+  {"value": 10213, "label": "MEASURED", "source": "TARGETS.md arm ffn+dense+screen+slice+heads+site4+early synthetic short, ratio 0.84 of ffn+dense+screen"},
+  {"value": 404, "label": "MEASURED", "source": "synth/work/cards/step8.log all-four-switch arm (synthetic 9871 us vs 12070 us)"}
+ ],
+ "iron_rule": [["what-if", "--hw", "3x_mi50_gfx906", "--model", "hy41_iq3s_tp3", "--workload", "decode_short", "--delta-ms", "-1.5", "--accepted", "4.8", "--target-tok-s", "100"]],
+ "impact": {"rows": 1, "parts": [{"op": "rest", "layers": 42, "delta_us": 58.6}], "step_us_saved": 2461.2},
+ "refuted_if": "Real arm card step is not at least 500 us below first6 14373 us, or any short case loses one of the 12 reference tokens, or long and long2 tokens differ",
+ "checks": {"correct": "CPU gatecheck all modules and test_hy41_launch_cache 2,426,290 launches equal fresh lists for these arms; card golden check on short cases and long repeat", "addresses": "test_hy41_launch_cache fresh-list equality with exchange parity; tests/test_hy41_arm_real.cpp real loader plan bounds; engine stages site4/head side through checked host helpers"},
+ "cpu_check": {"log": "core/work/real-arms-cpu.log"}
+}

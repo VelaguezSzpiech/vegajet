@@ -1,0 +1,10 @@
+[Unit]
+Description=Check GPUQ safety monitor recovery
+
+[Timer]
+OnBootSec=45
+OnUnitInactiveSec=30
+AccuracySec=3
+
+[Install]
+WantedBy=timers.target

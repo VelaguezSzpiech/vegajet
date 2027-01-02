@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+// 1024 physical lanes, adjacent 32-block words each. Scan both words
+// together so the cutoff tie quota and destination offsets are row-global.
+template<class Scan>
+__device__ __forceinline__ void qsa_emit(const float* scores, uint32_t nb, uint32_t prefix,
+                                         uint32_t mask, uint32_t rank, uint32_t* dst, Scan scan) {
+    constexpr uint32_t words = vegajet::q4::kQsaMaxBlocks / (1024u * 32u);
+    static_assert(words == 2u || words == 4u);
+    const uint32_t base = threadIdx.x * (words * 32u);
+    uint32_t greater[words]{}, equal[words]{};
+#pragma unroll
+    for (uint32_t w = 0; w < words; ++w) {
+        const uint32_t first = base + w * 32u;
+#pragma unroll 1
+        for (uint32_t i = 0; i < 32 && first + i < nb; i += 4) {
+            const uint4 q = *reinterpret_cast<const uint4*>(scores + first + i);
+            const uint32_t v[] = {q.x, q.y, q.z, q.w};
+#pragma unroll
+            for (uint32_t j = 0; j < 4; ++j) {
+                if (first + i + j >= nb) continue;
+                const uint32_t key = v[j] & mask;
+                greater[w] |= uint32_t(key > prefix) << (i + j);
+                equal[w] |= uint32_t(key == prefix) << (i + j);
+            }
+        }
+    }
+    uint32_t ties = 0u;
+#pragma unroll
+    for (uint32_t w = 0; w < words; ++w) ties += __builtin_popcount(equal[w]);
+    uint32_t skip = scan(ties, 0u);
+#pragma unroll
+    for (uint32_t w = 0; w < words; ++w)
+        for (uint32_t e = equal[w]; e && skip < rank; ++skip, e &= e - 1u)
+            greater[w] |= e & -e;
+    uint32_t chosen = 0u;
+#pragma unroll
+    for (uint32_t w = 0; w < words; ++w) chosen += __builtin_popcount(greater[w]);
+    uint32_t at = scan(chosen, 1u);
+#pragma unroll
+    for (uint32_t w = 0; w < words; ++w)
+        for (uint32_t g = greater[w]; g; g &= g - 1u)
+            dst[at++] = base + w * 32u + __builtin_ctz(g);
+}

@@ -1,0 +1,7 @@
+{
+  "defaultProvider": "nano-local",
+  "defaultModel": "mistral-5-nano",
+  "httpIdleTimeoutMs": 1800000,
+  "compaction": {"enabled": false},
+  "retry": {"enabled": false}
+}

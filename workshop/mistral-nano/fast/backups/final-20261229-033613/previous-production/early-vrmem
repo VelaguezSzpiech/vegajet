@@ -1,0 +1,16 @@
+import os,time
+from pathlib import Path
+src=Path("$HOME/local-ai/run/vrmem1")
+def raw():
+ val,stamp=map(int,src.read_text().split())
+ if not (0<val<128 and -2<=time.time()-stamp<5):raise SystemExit("FAIL VrMem1 out of range or stale")
+ return val
+def start():
+ for _ in range(120):
+  v=raw()
+  if v<=118:
+   print("Fast preflight VrMem1",v,flush=True)
+   return
+  time.sleep(1)
+ raise SystemExit("FAIL VrMem1 not cool")
+if __name__=="__main__":start()

@@ -1,0 +1,1 @@
+Single load. Control stays default. A separate opt-in exchange profile needs quality and safety clearance, no pruning. See wave-2/Scoreboard.md, quality.log, gate.log, health.log and jointWave2c.release.

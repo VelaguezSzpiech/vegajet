@@ -51,7 +51,7 @@ public:
         free_.pop_back();
         ++reading_;
         const bool with_mtp = !lk::enabled() && !copy_only && !speed.retired;
-        const int32_t first = cache.prefill(sid, prompt, kMaxBatch, with_mtp, [this] { if (!chats.empty()) round(); });
+        const int32_t first = cache.prefill(sid, prompt, prefill_chunk, with_mtp, [this] { if (!chats.empty()) round(); });
         --reading_;
         Chat& c = chats.emplace_back();
         c.sid = sid, c.pos = uint32_t(prompt.size()), c.left = limit, c.emit = std::move(emit), c.done = std::move(done);

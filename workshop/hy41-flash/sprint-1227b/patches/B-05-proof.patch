@@ -1,0 +1,49 @@
+From ab649096021ce016304bf61f7cb841dc498254b8 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 15:41:51 +0100
+Subject: [PATCH] Forecast private-region verify4 against query-only using
+ measured card0 attention group
+
+---
+ proofs/hy41-rmp/p.json     |  7 +++++++
+ proofs/hy41-rmp/proof.json | 14 ++++++++++++++
+ 2 files changed, 21 insertions(+)
+ create mode 100644 proofs/hy41-rmp/p.json
+ create mode 100644 proofs/hy41-rmp/proof.json
+
+diff --git a/proofs/hy41-rmp/p.json b/proofs/hy41-rmp/p.json
+new file mode 100644
+index 00000000..28aee882
+--- /dev/null
++++ b/proofs/hy41-rmp/p.json
+@@ -0,0 +1,7 @@
++{
++ "id":"hy41-rmp", "context":8192,
++ "changes":[{"op":"kv_read","before_us":93.50531,"after_us":75.50531,
++ "before":{"label":"MEASURED","source":"mri/1227/passes_all.csv 8K drafts M4 card0 attention stamp groups incl gate over 42 layers: (2013.6 sparse + 1913.6 window)/42. The index_store suffix is stale; store=0 on the sparse cores."},
++ "after":{"label":"DERIVED","source":"Keep 30 window groups and full MRI residual. Subtract 12*floor(0.75*min(155.12-69.83,151.26-64.81))/42=18 us averaged over 42 layers. spb/work/rmp-sim.log standalone M4; reserve 25% of simulator delta for cache/overlap. No other launch credit."},"launches_saved":0}],
++ "refuted_if":"Any different token, logit hash, latent or gate bit; 8K paired plain four-row pass saving below 756 us versus query-only. No raw or deep claim."
++}
+diff --git a/proofs/hy41-rmp/proof.json b/proofs/hy41-rmp/proof.json
+new file mode 100644
+index 00000000..f0ca0242
+--- /dev/null
++++ b/proofs/hy41-rmp/proof.json
+@@ -0,0 +1,14 @@
++{
++ "claim":"VJ_HY41_RMP=1: one private-region attention launch per far sparse layer, 8 heads per group and a batched gate. Four-row 8K verify pass on top of B-query only, not committed tok/s or raw.",
++ "baseline_us":18637,"forecast_us":17881,
++ "inputs":[
++  {"label":"MEASURED","value":18637,"source":"spd/work/cards/Q-B1.log first drafted answer 8K M4 median us, 152 passes"},
++  {"label":"MEASURED","value":[2013.6,1913.6],"source":"mri/1227/passes_all.csv 8K drafts M4 card0 attention groups, sparse and window. launch_lists.csv: 48 lin_beside, 30 rmc_win_k4. B-query does not change attention."},
++  {"label":"DERIVED","value":[85.29,86.45],"source":"spb/work/rmp-sim.log M4 serialized lin_beside minus rmp_k4 us/layer, 11/10 heads. Synthetic independent KV regions and masks. No addition of cards."},
++  {"label":"ESTIMATE","value":0.75,"source":"Keep 75% of the smaller simulated delta after overlap/cache uncertainty; floor per affected layer: 63 us times 12."}
++ ],
++ "impact":{"rows":4,"step_us_saved":756,"scope":"8K verify4, 12 sparse layers only, no raw credit"},
++ "refuted_if":"Any different token, logit hash, latent or gate bit; 8K paired plain four-row pass saving below 756 us versus query-only.",
++ "iron_rule":[["prove","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--proposal","p.json"]],
++ "cpu_check":{"log":"spb/work/rmp-cpu.log"},"simulator":{"version":"d6476e8ccf61","log":"spb/work/rmp-sim.log"}
++}
+-- 
+2.43.0
+

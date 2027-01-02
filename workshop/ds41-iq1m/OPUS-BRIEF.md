@@ -1,0 +1,10 @@
+# Brief for all Opus leads (2026-12-25 10:10, user order: more Opus agents for everything, DeepSeek engine and Iron Rule)
+Goal on the merged build, measured and repeated: 150 tok/s one-row decode at 1,200 tokens (6.67 ms; today 11.8), 170 tok/s with drafts on prose (today 92 on one text), 1,000 tok/s prefill (today 455 best arm).
+Place: /srv/dev/projects/ds41-iq1m/<lane>: src (own git worktree on staging c0eaeaf9), work (NOTES.md, TRIALS.md, INBOX.md, cards/). Write only there.
+Read first: CLAUDE-LEADS.md (rules; its numbers are old), COMMON.md from UPDATE 118 on, your block in gate/math_engine/catalogs/critpath/pos1200_{m1,m6,tile}.txt, the dead ends (docs/kb/DEAD_ENDS_SEED.md, LEARNED.tsv, TRIALS.md of the lanes named in your task). Skill: ~/.agents/skills/irongate-loop/SKILL.md.
+Loop, `python3 loop.py <lane>` (RANK, LOOKUP, PROVE, CPU, CARD, LEARN): largest gap to the physical floor first, STRUCTURE before tuning (fewer launches, other split over cards, work beside each other, no reload of the same data). Simulator /srv/dev/projects/irongate/sim (README.md) decides on the CPU; it finds bad addresses since 10:06. Bundle ideas to at least 200 us per step (prompt: 40 ms per 1,200 tokens).
+Limits: at most 3 simulator workers, compile with -j2, every own program under a hard memory limit (`systemd-run --user --scope -q -p MemoryMax=5G -p MemorySwapMax=0 ...`), processors 0-8,12-20, nice 19. A process without limit took down the PC today. No searches from / or ~, nothing on $MNT/g.
+Cards: OPEN since 10:20. Only through card.sh. Never touch the hold, the reset tool or a reboot. Commit after every step.
+Numerics unchanged (no other rounding or precision, all 384 experts stay, model files stay). New paths behind a switch, off by default. Nothing into main; clmega merges into staging.
+Label numbers MEASURED, DERIVED, ESTIMATE. Commits: author VegaJet Coordinator <vegajet@local>, last line `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`. No further subagents.
+Report at the end, at most 200 words: result with numbers, commits, what failed and why, next idea with forecast.

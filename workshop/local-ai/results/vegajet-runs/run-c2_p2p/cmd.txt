@@ -1,0 +1,1 @@
+2026-11-23T22:39:30+01:00 bash -c bash $HOME/local-ai/pcie-gen3-evidence/p2p-under-load-20261123/linksample.sh > $HOME/local-ai/results/vegajet-runs/c2_link_samples.log & LS=$!; ./build-gpu/vegajet soak --p2p --gib 4 --hsaco-dir build-gpu/hsaco; ./build-gpu/vegajet soak --p2p --gib 4 --hsaco-dir build-gpu/hsaco; kill $LS

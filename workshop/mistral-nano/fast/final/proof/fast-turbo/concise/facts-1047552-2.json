@@ -1,0 +1,189 @@
+{
+  "prefix": 1047552,
+  "clients": 2,
+  "seconds": 3.5032044849940576,
+  "metrics": [
+    {
+      "id": 1,
+      "prompt": 1047585,
+      "cached": 1047552,
+      "generated": 9,
+      "visible": 8,
+      "finish": "stop",
+      "prefill_ms": 49.396,
+      "decode_ms": 63.487,
+      "drafted": 11,
+      "accepted": 2,
+      "sent_ns": 68187223690578,
+      "done_ns": 68187495960890,
+      "lane": 0,
+      "lanes": 4,
+      "chunk": 32,
+      "k_hist": [
+        1,
+        1,
+        2,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "steps_by_rows": [
+        1,
+        0,
+        0,
+        2,
+        0,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": 1047585,
+      "cached": 1047552,
+      "generated": 9,
+      "visible": 8,
+      "finish": "stop",
+      "prefill_ms": 83.329,
+      "decode_ms": 72.902,
+      "drafted": 7,
+      "accepted": 1,
+      "sent_ns": 68187244682563,
+      "done_ns": 68187513273559,
+      "lane": 2,
+      "lanes": 4,
+      "chunk": 32,
+      "k_hist": [
+        1,
+        5,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "steps_by_rows": [
+        0,
+        2,
+        0,
+        2,
+        0,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "extra": [
+    {
+      "i": 0,
+      "id": "nano-2",
+      "elapsed": 3.492445111987763,
+      "usage": {
+        "prompt_tokens": 1047585,
+        "completion_tokens": 9,
+        "total_tokens": 1047594,
+        "prompt_tokens_details": {
+          "cached_tokens": 1047552
+        }
+      },
+      "timings": {
+        "prefill_ms": 83.329,
+        "decode_ms": 72.902,
+        "drafted": 7,
+        "accepted": 1
+      },
+      "sha256": "4817a49a9f5923249b6adb22bf142f70cd19786ddd4e446bf7d8f4490da85681",
+      "ok": true,
+      "found": [
+        "757895",
+        "123600",
+        "463245"
+      ]
+    },
+    {
+      "i": 1,
+      "id": "nano-1",
+      "elapsed": 3.476015221007401,
+      "usage": {
+        "prompt_tokens": 1047585,
+        "completion_tokens": 9,
+        "total_tokens": 1047594,
+        "prompt_tokens_details": {
+          "cached_tokens": 1047552
+        }
+      },
+      "timings": {
+        "prefill_ms": 49.396,
+        "decode_ms": 63.487,
+        "drafted": 11,
+        "accepted": 2
+      },
+      "sha256": "990d13fadd87be3795d9bd33deda22402663ea1104bef1609f72a108e12314cf",
+      "ok": true,
+      "found": [
+        "459059",
+        "448143",
+        "278714"
+      ]
+    }
+  ]
+}

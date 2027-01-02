@@ -1,0 +1,34 @@
+{
+ "id": "hy41-prefill-same-engine",
+ "changes": [
+  {
+   "op": "q_b",
+   "before_us": 173.0,
+   "after_us": 137.6,
+   "before": {
+    "label": "MEASURED",
+    "source": "split/work/cards/heads64a.log q_b window 256, today's form, 64 rows, card 0, mean of both directions"
+   },
+   "after": {
+    "label": "MEASURED",
+    "source": "split/work/cards/heads64a.log q_b window 256, vj_hy41_pre_diag with the piece length of today, same load"
+   },
+   "launches_saved": 0
+  },
+  {
+   "op": "routed_up",
+   "before_us": 158.9,
+   "after_us": 125.1,
+   "before": {
+    "label": "MEASURED",
+    "source": "split/work/cards/heads64a.log routed_up 256, today's form, 64 rows, card 0, mean of both directions"
+   },
+   "after": {
+    "label": "MEASURED",
+    "source": "split/work/cards/heads64a.log routed_up 256, vj_hy41_pre_diag with the piece length of today, same load"
+   },
+   "launches_saved": 0
+  }
+ ],
+ "refuted_if": "same8 less than 30 us a token faster than sites2 in one direction, or one different bit"
+}

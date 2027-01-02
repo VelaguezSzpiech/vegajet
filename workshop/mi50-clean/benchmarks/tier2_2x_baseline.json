@@ -1,0 +1,24 @@
+{
+  "engine": "mi50-kfd-engine (Tier 2 bare-metal /dev/kfd HSA AQL)",
+  "mi50_count": 2,
+  "allreduce_transport": "HOST_PINNED_USERPTR",
+  "vram_arena_gib_per_gpu": 30.5,
+  "kernels": {
+    "decode_dp4a_vgprs": 26,
+    "decode_dp4a_sgprs": 29,
+    "prefill_dot8_vgprs": 14,
+    "prefill_dot8_sgprs": 20
+  },
+  "verification": {
+    "decode_dp4a_tp_allreduce_cosine_sim": 1,
+    "decode_dp4a_max_rank_diff": 0,
+    "prefill_fwht64_dot8_cosine_sim": 0.990483,
+    "gdn_6slot_o1_rollback": "PASS",
+    "evict_router_union": "PASS"
+  },
+  "sustained_hbm2_bw_gbs": [838.54, 882.248],
+  "allreduce_rtt_us": {
+    "barrier_16_fp16": 4.89097,
+    "hidden_4096_fp16_8kib": 25.5571
+  }
+}

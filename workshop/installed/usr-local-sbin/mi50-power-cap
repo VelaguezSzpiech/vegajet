@@ -1,0 +1,30 @@
+#!/bin/bash
+# mi50-power-cap: apply the owner's MI50 power policy to every MI50 (value from /etc/workstation/gpu-power.conf;
+# 200 W per card on the 1200 W PSU since 2026-12-05 — change it with mi50-power-policy).
+# amdgpu's power1_cap_default is 225 W and it is restored at every boot and after a GPU reset.
+# MI50_POWER_CAP_MAX_W is the hard per-card maximum; higher values are refused. Readback must match exactly.
+set -uo pipefail
+[[ -r /etc/workstation/gpu-power.conf ]] && . /etc/workstation/gpu-power.conf
+MAX_W=${MI50_POWER_CAP_MAX_W:-200}
+WANT_W=${1:-${MI50_POWER_CAP_W:-200}}
+EXPECTED=${MI50_EXPECTED_COUNT:-3}
+[[ $WANT_W =~ ^[0-9]+$ && $WANT_W -ge 1 && $WANT_W -le $MAX_W ]] || { echo "mi50-power-cap: refusing ${WANT_W} W (hard max ${MAX_W} W)" >&2; exit 1; }
+want_uw=$((WANT_W * 1000000))
+found=0; bad=0
+for d in /sys/bus/pci/devices/*; do
+  [[ $(cat "$d/vendor" 2>/dev/null) == 0x1002 && $(cat "$d/device" 2>/dev/null) == 0x66a1 ]] || continue
+  found=$((found + 1))
+  h=""
+  for _ in $(seq 1 60); do                      # amdgpu may register hwmon after the PCI device appears
+    h=$(ls -d "$d"/hwmon/hwmon* 2>/dev/null | head -1 || true)
+    [[ -n $h && -w $h/power1_cap ]] && break
+    sleep 1
+  done
+  [[ -n $h && -w $h/power1_cap ]] || { echo "mi50-power-cap: no writable hwmon under $d after 60 s" >&2; bad=1; continue; }
+  echo "$want_uw" > "$h/power1_cap" || { echo "mi50-power-cap: write failed on $h" >&2; bad=1; continue; }
+  got=$(cat "$h/power1_cap")
+  echo "mi50-power-cap: ${d##*/} power1_cap=${got} uW"
+  [[ $got -eq $want_uw ]] || { echo "mi50-power-cap: ${d##*/} readback ${got} != ${want_uw}" >&2; bad=1; }
+done
+[[ $found -eq $EXPECTED ]] || { echo "mi50-power-cap: found ${found} MI50 (1002:66a1), expected ${EXPECTED}" >&2; bad=1; }
+exit $bad

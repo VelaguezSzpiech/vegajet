@@ -1,0 +1,51 @@
+diff --git a/ops/kernels/vj_hy41_site_duo.hip b/ops/kernels/vj_hy41_site_duo.hip
+index f7e683a3..9f7a5b92 100644
+--- a/ops/kernels/vj_hy41_site_duo.hip
++++ b/ops/kernels/vj_hy41_site_duo.hip
+@@ -31,7 +31,9 @@ constexpr bool kRelay = true, kMix = true;
+ #define DUO_NAME vj_hy41_site4_rows64_relay
+ constexpr bool kRelay = true, kMix = false;
+ #elif defined(VJ_HY_DUO_MIX)
+-#ifdef VJ_HY_POLL1                                         // the same site, but a round of polling asks only for lines that are missing (take_missing_lines)
++#ifdef VJ_HY_FIRM
++#define DUO_NAME vj_hy41_site4_send64_mix_firm
++#elif defined(VJ_HY_POLL1)                                 // the same site, but a round of polling asks only for lines that are missing (take_missing_lines)
+ #define DUO_NAME vj_hy41_site4_send64_mix_poll1
+ #else
+ #define DUO_NAME vj_hy41_site4_send64_mix
+@@ -210,6 +212,23 @@ extern "C" __global__ __launch_bounds__(2 * kSiteThreads, 1) __attribute__((amdg
+     const uint32_t p = lane & 15u, si = p < 10u ? 0x3221110000ull >> (4u * p) & 3u : 0u, sd = p < 10u ? 0x3323213210ull >> (4u * p) & 3u : 0u, m8 = lane & 7u;
+     const LP l_G = here(&tot[p < 5u ? 19u + p : p < 10u ? 23u + p : 19u]), l_Xi = here(&tot[10u + si]), l_Xd = here(&tot[10u + sd]), l_A = here(&tot[m8 < 4u ? 15u + m8 : 20u + m8]), l_B = here(&tot[m8 < 4u ? m8 : 2u + m8]);
+     const float pi = now(pick(post[0], post[1], post[2], post[3], si)), pd = now(pick(post[0], post[1], post[2], post[3], sd)), twice = now(sd == si ? 1.0f : 2.0f);
++#ifdef VJ_HY_FIRM
++    // Firm sums do not depend on received data. Waves 1 and 2 can publish
++    // them while the last columns are still crossing the link.
++    __syncthreads();
++    if (wave == 1u || wave == 2u) {
++        float vals[32];
++        ALL for (uint32_t i = 0; i < 32u; ++i) vals[i] = l_sum[i * kFirm];
++        float sum = 0.0f;
++        ALL for (uint32_t i = 0; i < 32u; ++i) sum += vals[i];
++        l_mine[0] = sum;
++        wave_wrote();
++        float q[3];
++        ALL for (uint32_t i = 0; i < 3u; ++i) q[i] = ((l_four[i][0] + l_four[i][16]) + l_four[i][32]) + l_four[i][48];
++        const U4 msg = make_cell(q[0], q[1], q[2], k.tag);
++        if (lane < cells) put_cell(cell_at, msg);
++    }
++#endif
+     uint32_t wrong = same(before);
+     // The peers.
+     U4 u, v;
+@@ -251,7 +270,11 @@ extern "C" __global__ __launch_bounds__(2 * kSiteThreads, 1) __attribute__((amdg
+     float w[32];                                 // asked for before the look at the failures; wave 3 reads for nothing
+     ALL for (uint32_t i = 0; i < 32u; ++i) w[i] = l_sum[i * kFirm];              // one step for both tables, so that every address is a constant
+     wrong = same(bad[0] | bad[1] | bad[2] | bad[3]);
++#ifdef VJ_HY_FIRM
++    if (wave == 0u && !wrong) {
++#else
+     if (wave < 3u && !wrong) {
++#endif
+         // This group: lane = value + 16 * quarter of the columns, one sum over 32 columns; then the four quarters.
+         float s = 0.0f;
+         ALL for (uint32_t i = 0; i < 32u; ++i) s += w[i];

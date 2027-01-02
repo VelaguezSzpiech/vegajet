@@ -1,0 +1,1 @@
+{"kernels": [{"name": "vj_m5n_stage1_lanes_quick", "max_vgpr": 64, "max_flat_load": 0, "max_spills": 0}, {"name": "vj_m5n_up_lat_wide_m4", "max_vgpr": 64, "max_flat_load": 0, "max_spills": 0}]}

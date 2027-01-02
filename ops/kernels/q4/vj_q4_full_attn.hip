@@ -399,13 +399,12 @@ extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void VJ_Q4_QSA_SYMBOL(
     }
     // Each thread owns kWords*32 neighbouring blocks, so the output stays ascending.
 #ifdef VJ_Q4_LONG_QSA
-    if (nb > 32768u) {
-        q4_long_emit<256>(sc, nb, prefix, rank, VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k,
-                          waves[4], waves[5], [](uint32_t n, uint32_t* w) { return qsa_scan(n, w); });
-        return;
-    }
-#endif
-    constexpr uint32_t kWords = 32768u / (256u*32u);
+    // A single streaming emission path avoids peak SGPR pressure from keeping
+    // the stock vector masks and long-range fallback live in the same kernel.
+    q4_long_emit<256>(sc, nb, prefix, rank, VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k,
+                      waves[4], waves[5], [](uint32_t n, uint32_t* w) { return qsa_scan(n, w); });
+#else
+    constexpr uint32_t kWords = 65536u / (256u*32u);
     uint32_t greater[kWords], equal[kWords], ties = 0, chosen = 0;
 #pragma unroll
     for (uint32_t w = 0; w < kWords; ++w) {
@@ -429,10 +428,11 @@ extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void VJ_Q4_QSA_SYMBOL(
 #pragma unroll
     for (uint32_t w = 0; w < kWords; ++w)
         for (uint32_t g = greater[w]; g; g &= g-1u) dst[at++] = (t*kWords + w)*32u + __builtin_ctz(g);
+#endif
 }
 
 // The same exact selection for long contexts: 16 waves, four scores per load, three digits of 11, 10 and 10 bits (bit 31 is 0).
-// Every thread owns 32 neighbouring blocks at the end, so the output is ascending as before.
+#include "ops/kernels/q4/q4_qsa_emit.hiph"
 __device__ __forceinline__ uint32_t qsa_scan16(uint32_t count, uint32_t* waves) {
     const uint32_t t = threadIdx.x, w = Q4_UNIFORM(t >> 6);
     uint32_t before = 0;
@@ -484,37 +484,8 @@ extern "C" __global__ __launch_bounds__(1024) void vj_q4_qsa_select_wide(const A
         __syncthreads();
         prefix = cut[pass]; rank = left[pass]; mask |= last << shift;
     }
-#ifdef VJ_Q4_LONG_QSA
-    if (nb > 32768u) {
-        q4_long_emit<1024>(sc, nb, prefix, rank, VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k,
-                           waves[3], waves[4], [](uint32_t n, uint32_t* w) { return qsa_scan16(n, w); });
-        return;
-    }
-#endif
-    uint32_t greater = 0, equal = 0;
-#pragma unroll
-    for (uint32_t i = 0; i < 32; i += 16) {
-        if (t*32u + i >= nb) break;
-        uint4 q[4];
-#pragma unroll
-        for (uint32_t j = 0; j < 4; ++j) q[j] = reinterpret_cast<const uint4*>(sc + t*32u + i)[j];
-#pragma unroll
-        for (uint32_t j = 0; j < 4; ++j) {
-            const uint32_t v[4] = {q[j].x, q[j].y, q[j].z, q[j].w};
-#pragma unroll
-            for (uint32_t u = 0; u < 4; ++u) {
-                const uint32_t bit = i + j*4u + u;
-                if (t*32u + bit >= nb) continue;
-                greater |= uint32_t(v[u] > prefix) << bit;
-                equal |= uint32_t(v[u] == prefix) << bit;
-            }
-        }
-    }
-    uint32_t skip = qsa_scan16(__builtin_popcount(equal), waves[3]);
-    for (uint32_t e = equal; e && skip < rank; ++skip, e &= e-1u) greater |= e & -e;
-    uint32_t at = qsa_scan16(__builtin_popcount(greater), waves[4]);
-    uint32_t* dst = VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k;
-    for (uint32_t g = greater; g; g &= g-1u) dst[at++] = t*32u + __builtin_ctz(g);
+    qsa_emit(sc, nb, prefix, mask, rank, VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k,
+             [](uint32_t n, uint32_t i) { return qsa_scan16(n, waves[3 + i]); });
 }
 
 // 4. Online Flash-style GQA Attention + Sigmoid(gate) + Q8/xs Quantize!
@@ -552,7 +523,6 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4_full_attn(const FullAttn
     const uint32_t n_blocks = (pos + 1u) >> 2;
     const uint32_t max_blocks = a.idx_budget >> 2;
     const bool sparse = n_blocks > max_blocks;
-    const uint32_t* top_b = sparse ? (VJ_GLOBAL_PTR(const uint32_t, a.top_blocks) + uint64_t(m) * max_blocks) : nullptr;
     const uint32_t n_tail = (pos + 1u) - (n_blocks << 2);
     const uint32_t n_total = sparse ? ((max_blocks << 2) + n_tail) : (pos + 1u);
 
@@ -566,7 +536,7 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4_full_attn(const FullAttn
 
     auto token_pos = [&](uint32_t i) -> uint32_t {
         if (!sparse) return i;
-        if (i < (max_blocks << 2)) return (top_b[i >> 2] << 2) + (i & 3u);
+        if (i < (max_blocks << 2)) return (VJ_GLOBAL_PTR(const uint32_t, a.top_blocks)[uint64_t(m) * max_blocks + (i >> 2)] << 2) + (i & 3u);
         return (n_blocks << 2) + (i - (max_blocks << 2));
     };
 

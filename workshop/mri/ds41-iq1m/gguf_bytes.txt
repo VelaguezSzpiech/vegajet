@@ -1,0 +1,51 @@
+blk.*.ffn_down_exps.weight                  37088.1 MB types=[16, 17, 19, 29, 41] dims=[(2304, 5120, 384)]
+blk.*.ffn_gate_exps.weight                  30293.4 MB types=[17, 19, 41] dims=[(5120, 2304, 384)]
+blk.*.ffn_up_exps.weight                    30293.4 MB types=[17, 19, 41] dims=[(5120, 2304, 384)]
+blk.*.attn_output_b.weight                   1153.4 MB types=[13] dims=[(8192, 5120)]
+blk.*.attn_q_b.weight                        1153.4 MB types=[13] dims=[(1280, 32768)]
+blk.*.attn_output_a.weight                    922.7 MB types=[13] dims=[(4096, 1024, 8)]
+output.weight                                 455.1 MB types=[13] dims=[(5120, 129280)]
+token_embd.weight                             455.1 MB types=[13] dims=[(5120, 129280)]
+blk.*.ffn_down_shexp.weight                   324.4 MB types=[13] dims=[(2304, 5120)]
+blk.*.ffn_gate_shexp.weight                   324.4 MB types=[13] dims=[(5120, 2304)]
+blk.*.ffn_up_shexp.weight                     324.4 MB types=[13] dims=[(5120, 2304)]
+blk.*.attn_q_a.weight                         278.5 MB types=[8] dims=[(5120, 1280)]
+blk.*.engram_kv.weight                        216.3 MB types=[13] dims=[(6144, 25600)]
+blk.*.ffn_gate_inp.weight                     157.3 MB types=[30] dims=[(5120, 384)]
+blk.*.attn_kv.weight                          111.4 MB types=[8] dims=[(5120, 512)]
+blk.*.indexer.attn_q_b.weight                  83.9 MB types=[30] dims=[(1280, 4096)]
+blk.*.hc_attn_fn.weight                        78.6 MB types=[0] dims=[(20480, 24)]
+blk.*.hc_ffn_fn.weight                         78.6 MB types=[0] dims=[(20480, 24)]
+blk.*.attn_compressor_kv.weight                21.0 MB types=[30] dims=[(5120, 512)]
+blk.*.attn_compressor_gate.weight              15.7 MB types=[30] dims=[(5120, 512)]
+blk.*.indexer.proj.weight                       2.6 MB types=[30] dims=[(5120, 32)]
+blk.*.attn_norm.weight                          0.8 MB types=[0] dims=[(5120,)]
+blk.*.ffn_norm.weight                           0.8 MB types=[0] dims=[(5120,)]
+blk.*.indexer.attn_k.weight                     0.5 MB types=[30] dims=[(512, 128)]
+blk.*.attn_q_a_norm.weight                      0.2 MB types=[0] dims=[(1280,)]
+blk.*.engram_gate.weight                        0.2 MB types=[0] dims=[(5120, 4)]
+blk.*.attn_kv_a_norm.weight                     0.1 MB types=[0] dims=[(512,)]
+blk.*.exp_probs_b.bias                          0.1 MB types=[0] dims=[(384,)]
+blk.*.exp_probs_b_vl.bias                       0.1 MB types=[0] dims=[(384,)]
+output_norm.weight                              0.0 MB types=[0] dims=[(5120,)]
+blk.*.attn_sinks.weight                         0.0 MB types=[0] dims=[(64,)]
+blk.*.attn_compressor_norm.weight               0.0 MB types=[0] dims=[(512,)]
+blk.*.hc_attn_base.weight                       0.0 MB types=[0] dims=[(24,)]
+blk.*.hc_ffn_base.weight                        0.0 MB types=[0] dims=[(24,)]
+blk.*.indexer.k_norm.weight                     0.0 MB types=[0] dims=[(128,)]
+blk.*.hc_attn_scale.weight                      0.0 MB types=[0] dims=[(3,)]
+blk.*.hc_ffn_scale.weight                       0.0 MB types=[0] dims=[(3,)]
+deepseek41.block_count 40
+deepseek41.embedding_length 5120
+deepseek41.attention.head_count 64
+deepseek41.attention.head_count_kv 1
+deepseek41.expert_count 384
+deepseek41.expert_used_count 6
+deepseek41.expert_gating_func 4
+deepseek41.attention.q_lora_rank 1280
+deepseek41.expert_feed_forward_length 2304
+deepseek41.expert_shared_count 1
+deepseek41.expert_weights_scale 1.5
+deepseek41.expert_weights_norm True
+deepseek41.attention.indexer.head_count 32
+deepseek41.embedding_length_per_layer_input 256

@@ -1,0 +1,6 @@
+export B=$PWD/build HOME=$PWD/build TMPDIR=$PWD/build GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=$PWD/build/gitconfig HIP_PLATFORM=amd HCC_AMDGPU_TARGET=gfx906 AMDGPU_TARGETS=gfx906 PYTHONDONTWRITEBYTECODE=1
+export PATH=$B/bin:$PATH VEGAJET_ROCM_PATH=$B
+cd source
+export GIT_DIR=$B/base.git GIT_WORK_TREE=$PWD
+hip() { local f=vj_hy41_draft_batch_$1; hipcc --genco --offload-arch=gfx906 -O3 -ffp-contract=off -mllvm -disable-machine-licm -std=c++20 -I. -Iinclude ops/kernels/$f.hip -o $B/$f.bundle || return; if llvm-readelf -h $B/$f.bundle >$B/$f.header 2>&1; then cp $B/$f.bundle $B/$f.hsaco; else local t=$(clang-offload-bundler-18 -list -type=o -input=$B/$f.bundle | grep gfx906); clang-offload-bundler-18 -unbundle -type=o -targets="$t" -input=$B/$f.bundle -output=$B/$f.hsaco || return; fi; llvm-readelf -n $B/$f.hsaco >$B/$f.notes; llvm-objdump -h -d --mcpu=gfx906 $B/$f.hsaco >$B/$f.dis; grep -E '\.(name |vgpr_count|sgpr_count|group_segment_fixed_size|private_segment_fixed_size|.*spill_count)' $B/$f.notes; grep -m1 ' .text ' $B/$f.dis; }
+san() { g++ -std=c++20 -O2 -DHY41_EMU -ffp-contract=off -fsanitize=address,undefined -fno-sanitize-recover=all -fno-inline -I. -Iinclude -no-pie "$@"; }

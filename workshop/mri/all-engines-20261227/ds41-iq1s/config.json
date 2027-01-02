@@ -1,0 +1,55 @@
+{
+  "model": "DeepSeek V4.1 Flash \u00b7 IQ1_S",
+  "method": "MEASURED \u00b7 3 \u00d7 MI50, 1725/1140 MHz high, 200 W. Parked 42f812a1 (merge4f, ship-row1 / ship-rows, 188 slots, p8, all 384 experts). Only tools/iq_prefill_decode.cpp rebuilt: measurement.patch adds a stamped duplicate plain pass, prompt windows and output log. The 41 draft policy runs freely then repeats its decisions with stamps. Identical generated IDs and suffix predictions checked within each pair, not across plain and draft. SPEC-EQUAL fails between policies (first differences at zero-based answer 113 short, 102 long, in both recordings). Full logits and tie replay off; no near-tie or quality verdict. Prior traces also differ (122 / 102). short: p-anne, read 1,072 tokens once, then 128 repeated per pass. 1m: pn1m, 20,480 tokens \u00d7 51 plus 12,288 real tail tokens to position 1,047,552, then 192 per pass. Built state, not a continuous million-token read. 'read + draft' is the suffix with the drafter attached, not generation. Heat pauses and restore are outside read time.\nSpeed uses the whole unstamped decode loop after first prediction; the timeline uses inner SPEC STEP wall (\u00b15 \u00b5s control rounding); their difference is bookkeeping, ahead reads and final flush. Prompt speed is active feed time only. Positions and kept counts match. Before = same text, short_mri1 / look1h on Dec 26, separate loads. Sub-10 \u00b5s differences are noise. Signed stamp delta is not a pure probe cost. No simulated speedup.\nDERIVED \u00b7 Device::timeline_dump GPU start/end converted with per-step two-point MONOTONIC_RAW clocks. Negative queue times can reflect calibration error; reference tolerances 100/5/5 \u00b5s. Queue barriers are not launches; find them, packet arguments, clocks and host marks in raw TSV. Layers follow 40 attention cores per card (advance after routed Down and GTT publication); \u22121 outside target, 40 output. Every interval charged once: card 0 non-wait, else last-ending working peer, else card 0 wait, RAM copy, then host. Net scales each step by matched unstamped / stamped wall, except if control exceeds twice the stamped wall: unplaceable excess is reported separately and unranked. This happens only at 1m read position 1,047,552 (798,920 vs 46,178 \u00b5s); do not infer a negative probe cost. The previous \u00b13% draft trace rule passes both draft passes; not a validity claim for short plain (+4.12%) or prompt reads. Launch floor charged in proportion to its covered fraction. Steps.csv and account.csv.gz reconcile; cards overlap. Expert rows are measured RAM shard transfers, not hits. One logical miss may produce one to three transfers; unique (layer, expert) counts, summed wait counter and each shard\u2019s format \u00d7 width bytes checked against the second log or loader. SPEC TRACE written counts include the extra suffix windows; offered decode count excludes them. Individual waits include polling and can overlap.\n* Bytes = modeled matrix reads or KFD copy payload, not measured traffic. ds41_iq1m_loader.hpp: q_b/o_a/o_b 3:2:3, shared and head thirds; GGUF Q5_K 176 B/256, Q8 34/32. Routed average thirds with reference.py distinct experts [6,10.3,14.1,17.6,20.8,23.9] by width divided among launches (RAM 4:2:3 or 3:2:4 can skew). Floor follows steptrace: min(duration, 3.1 \u00b5s + max(bytes / 842 GB/s, weights \u00d7 rows / 6.624 TFMA/s, proxy)). Proxies: attention 4.9 \u00b5s/row, wave_score 7, bf16 4.7, p2p publication 1/row. No byte estimate = blank, dispatch-only bound unless noted. Explicit waits and uncovered time have zero bound. Unknown draft floors excluded from gap (net carried as unranked). Static ISA counts include padding, not dynamic executions. No finer per-instruction time or hardware counters available. isa_id indexes kernels_isa.csv zero-based; match object and kernel to isa.csv.gz.",
+  "expertcols": "layer expert card bytes use queued start end wanted ready wait",
+  "runs": {
+    "short \u00b7 read": {
+      "text": "p-anne",
+      "info": "Repeated prompt suffix from 1072; begin \u2192 verify \u2192 finish, heat rests, state restore and head excluded.",
+      "plain_us": 824798.956,
+      "stamped_us": 842790.7
+    },
+    "short \u00b7 plain": {
+      "text": "p-anne",
+      "info": "plain \u00b7 192 identical output IDs in control and trace \u00b7 before: short_mri1 \u00b7 outer minus inner 3234 \u00b5s total.",
+      "plain_us": 2651150.0,
+      "stamped_us": 2760247.8
+    },
+    "short \u00b7 read + draft": {
+      "text": "p-anne",
+      "info": "Repeated prompt suffix from 1072; begin \u2192 verify \u2192 finish, heat rests, state restore and head excluded.",
+      "plain_us": 788107.415,
+      "stamped_us": 794934.7
+    },
+    "short \u00b7 draft": {
+      "text": "p-anne",
+      "info": "dspark-lazy-prune \u00b7 192 identical output IDs in control and trace \u00b7 before: short_mri1 \u00b7 outer minus inner 4064 \u00b5s total.",
+      "plain_us": 2492170.0,
+      "stamped_us": 2552198.2
+    },
+    "1m \u00b7 read": {
+      "text": "pn1m@1047744",
+      "info": "Repeated prompt suffix from 1047552; begin \u2192 verify \u2192 finish, heat rests, state restore and head excluded.",
+      "plain_us": 2181652.951,
+      "stamped_us": 1460402.1
+    },
+    "1m \u00b7 plain": {
+      "text": "pn1m@1047744",
+      "info": "plain \u00b7 192 identical output IDs in control and trace \u00b7 before: look1h \u00b7 outer minus inner 6732 \u00b5s total.",
+      "plain_us": 2749480.0,
+      "stamped_us": 2809427.3
+    },
+    "1m \u00b7 read + draft": {
+      "text": "pn1m@1047744",
+      "info": "Repeated prompt suffix from 1047552; begin \u2192 verify \u2192 finish, heat rests, state restore and head excluded.",
+      "plain_us": 1288740.667,
+      "stamped_us": 1329398.7
+    },
+    "1m \u00b7 draft": {
+      "text": "pn1m@1047744",
+      "info": "dspark-lazy-prune \u00b7 192 identical output IDs in control and trace \u00b7 before: look1h \u00b7 outer minus inner 8290 \u00b5s total.",
+      "plain_us": 2786070.0,
+      "stamped_us": 2826246.0
+    }
+  }
+}

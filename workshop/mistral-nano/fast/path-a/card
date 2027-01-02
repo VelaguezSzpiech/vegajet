@@ -1,0 +1,13 @@
+set -euo pipefail
+gpuq verify
+B=/srv/dev-bulk/builds/m5n/fast
+P=/srv/dev/projects/m5n-fast
+R=/srv/dev-bulk/builds/m5n/release
+T=/srv/dev/opt/therock-7.12
+export VJ_ALLOW_GPU=1 LD_LIBRARY_PATH="$T/lib" TMPDIR="$B/path-a/tmp"
+ulimit -c 0
+shift
+cd "$B/path-a/bench"
+sha256sum --quiet -c screen.sha256
+tp=$1;shift
+for m in "$@"; do for k in neon onewave; do ./low screen "$m" "$tp" "$k"; done; done

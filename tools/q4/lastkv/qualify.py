@@ -209,13 +209,37 @@ def evidence_pair(api, telemetry, stage, target_tps, require_reference):
             "median_chat_tps": statistics.median(c["client_decode_tps"] for c in clients)}
 
 
+def matched_250k(stock, candidate, stock_tel, candidate_tel):
+    """Absolute gate results are not a claim against stock at the same context."""
+    for k in ("fixture_sha256", "max_tokens", "context", "slots"):
+        require(stock.get(k) == candidate.get(k), f"matched 250K control differs: {k}")
+    require(set(c["fixture_id"] for c in stock["clients"]) == set(c["fixture_id"] for c in candidate["clients"]),
+            "matched 250K control needs the same independent workloads")
+    require(stock["run_id"] != candidate["run_id"] and stock["artifact_sha256"] != candidate["artifact_sha256"],
+            "stock and adapted 250K controls must be distinct runs and artifacts")
+    a = evidence_pair(stock, stock_tel, 250000, 0, False)
+    b = evidence_pair(candidate, candidate_tel, 250000, 0, True)
+    return {"stock": a, "candidate": b,
+            "min_chat_tps_delta": b["min_chat_tps"] - a["min_chat_tps"],
+            "rank_peak_gib_saved": [x-y for x, y in zip(a["rank_peak_gib"], b["rank_peak_gib"])]}
+
+
 def gate(args):
-    baseline = evidence_pair(load(args.baseline_capture), load(args.baseline_telemetry), BASE_CONTEXT, 0, False)
+    baseline_api = load(args.baseline_capture)
+    baseline = evidence_pair(baseline_api, load(args.baseline_telemetry), BASE_CONTEXT, 0, False)
     required = STAGES[:STAGES.index(args.through)+1]
     require(len(args.candidate) == len(required), "supply each candidate stage in order, not just the largest")
     candidate = []
     artifact = None
-    run_ids = {load(args.baseline_capture)["run_id"]}
+    run_ids = {baseline_api["run_id"]}
+    control = None
+    comparison = None
+    if args.stock_250k:
+        require(args.through >= 250000, "250K control needs a 250K candidate")
+        control = tuple(map(load, args.stock_250k))
+        require(control[0].get("artifact_sha256") == baseline_api["artifact_sha256"] and control[0].get("run_id") not in run_ids,
+                "250K control must use the same stock artifact as 118K and a fresh run ID")
+        run_ids.add(control[0]["run_id"])
     for stage, paths in zip(required, args.candidate):
         api, tel = map(load, paths)
         require(api.get("run_id") not in run_ids, "duplicate qualification run ID")
@@ -223,8 +247,10 @@ def gate(args):
         artifact = api.get("artifact_sha256") if artifact is None else artifact
         require(api.get("artifact_sha256") == artifact, "candidate build/weights identity changed between stages")
         candidate.append(evidence_pair(api, tel, stage, args.target_tps, True))
+        if stage == 250000 and control:
+            comparison = matched_250k(control[0], api, control[1], tel)
     print(json.dumps({"status": "evidence_gate_pass", "through": args.through, "baseline": baseline,
-                      "candidate": candidate, "scope": "operator-provided local telemetry and quality evidence; not an independent hardware attestation or performance forecast"}, indent=2))
+                      "candidate": candidate, "matched_stock_250k": comparison, "scope": "operator-provided local telemetry and quality evidence; not an independent hardware attestation or performance forecast"}, indent=2))
     return 0
 
 
@@ -240,6 +266,8 @@ def main():
     g.add_argument("--baseline-capture", required=True)
     g.add_argument("--baseline-telemetry", required=True)
     g.add_argument("--candidate", nargs=2, action="append", metavar=("CAPTURE", "TELEMETRY"), required=True)
+    g.add_argument("--stock-250k", nargs=2, metavar=("CAPTURE", "TELEMETRY"),
+                   help="matched stock control for comparative claims; omit if only testing absolute qualification")
     g.add_argument("--through", type=int, choices=STAGES, required=True)
     g.add_argument("--target-tps", type=float, default=60)
     args = p.parse_args()

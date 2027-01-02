@@ -2,7 +2,9 @@
 // CPU-only: exercise actual device functions with VegaJet's SIMT emulator.
 // Build: c++ -std=c++20 -O2 -ffp-contract=off -I. tests/test_q4_long_qsa_emu.cpp -o /tmp/q4-long-test
 #define Q4_EMU
+#ifndef VJ_TEST_STOCK_QSA
 #define VJ_Q4_LONG_QSA 1
+#endif
 #include "ops/kernels/q4/vj_q4_full_attn.hip"
 #include "ops/kernels/q4/vj_q4_attn.hip"
 #include "ops/kernels/q4/vj_q4_scan.hip"
@@ -20,6 +22,7 @@ static void select_case(uint32_t n, unsigned mode) {
     std::vector<float> scratch(M*kQsaMaxBlocks, -1.0f);
     for (uint32_t i=0;i<blocks;++i) {
         float x = mode == 0 ? 1.f : mode == 1 ? float(i % 113u) : float((i*2654435761u) >> 12u) / 98765.f;
+        if (mode == 3) x = __builtin_bit_cast(float, 0x3f800000u + (i*37u % 4093u));
         if (mode && (i == blocks-1 || i == 32768 || i == 65536)) x = 1e24f;
         scratch[kQsaMaxBlocks + i] = x;
     }
@@ -76,19 +79,28 @@ static void scan_case() {
     uint32_t pos[M]={500000u,500011u}, status=0;
     std::vector<uint64_t>a(M*kScanCells+1), b=a;
     std::vector<uint32_t> src(M*K), dst(M*K,0xbaad);
-    for(uint32_t i=0;i<M*K;++i) src[i]=i%2 ? 131071u-i : 65536u+i;
+    for(uint32_t i=0;i<M*K;++i) src[i]=i%2 ? kQsaMaxBlocks-1u-i : kQsaMaxBlocks/2u+i;
     ScanShareKA ka{address(pos),address(src.data()),{address(a.data()),address(b.data())},0,address(&status),M,0,M,0xfffc1234u,K,0};
     emu::launch(M,1,1,256,[&]{VJ_Q4_QSA_SYMBOL(vj_q4_scan_share)(ka);});
     check(a==b && a.back()==0, "transport clobber");
     ka.count=0; ka.top_blocks=address(dst.data()); ka.rx=address(a.data());
     emu::launch(M,1,1,256,[&]{VJ_Q4_QSA_SYMBOL(vj_q4_scan_share)(ka);});
-    check(dst==src && !status, "17-bit IDs or 32-bit tag truncated");
+    check(dst==src && !status, "block IDs or 32-bit tag truncated");
     ++ka.tag; status=0;
     emu::launch(M,1,1,256,[&]{VJ_Q4_QSA_SYMBOL(vj_q4_scan_share)(ka);});
     check(status==1, "stale transport tag not rejected");
 }
 int main() {
+#ifdef VJ_TEST_STOCK_QSA
+    static_assert(kQsaMaxBlocks==65536 && kScanCells==256);
+#else
     static_assert(kQsaMaxBlocks==131072 && kScanCells==512);
-    for(auto n:{128000u,131072u,131076u,250000u,500000u,524288u}) for(unsigned mode=0;mode<3;++mode) select_case(n,mode);
-    score_case(); scan_case(); std::puts("PASS: 54 native QSA selector comparisons plus high-page index producers and tagged TP scan transport, CPU SIMT only");
+#endif
+    unsigned checks = 0;
+    for(auto n:{128000u,131072u,131076u,250000u,262144u,262148u,500000u,524288u}) {
+        if (n > kIdxPool * kQsaMaxBlocks) continue;
+        for(unsigned mode=0;mode<4;++mode) { select_case(n,mode); checks += 3; }
+    }
+    score_case(); scan_case();
+    std::printf("PASS: %u native QSA comparisons through %u tokens plus high-page score and tagged transport checks (CPU SIMT)\n", checks, kIdxPool*kQsaMaxBlocks);
 }

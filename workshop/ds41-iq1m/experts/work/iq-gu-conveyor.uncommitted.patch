@@ -1,0 +1,42 @@
+diff --git a/ops/kernels/vj_ds41_iq1m_m1_f32.hip b/ops/kernels/vj_ds41_iq1m_m1_f32.hip
+index 0ad854a..4961900 100644
+--- a/ops/kernels/vj_ds41_iq1m_m1_f32.hip
++++ b/ops/kernels/vj_ds41_iq1m_m1_f32.hip
+@@ -356,9 +356,28 @@ extern "C" __global__ __launch_bounds__(256,6) void DOWN(IqDownM1F32Args a) {
+     const ScalarStream gp(sd->gate_ptr+off,2*stride),up(sd->up_ptr+off,2*stride);
+     const ScalarStream xp(a.x_f32,n*1024);
+     // All supported inter widths are multiples of 256: every replica is live.
++#if VJ_IQ_TYPE == 19
++    if (!n) return;
++    auto gate=gp.fields(t,j,0), upfield=up.fields(t,j,0);
++    #pragma unroll 2
++    for (unsigned b=0;b+1<n;++b) {
++        const auto g0=gate, u0=upfield;
++        const X8 x=xp.values(t,b);
++        __builtin_amdgcn_sched_barrier(0);
++        gate=gp.fields(t,j,b+1);
++        upfield=up.fields(t,j,b+1);
++        __builtin_amdgcn_sched_barrier(0);
++        const auto a0=lookup(g0,t,lut), a1=lookup(u0,t,lut);
++        g=eval(a0,x,g);
++        u=eval(a1,x,u);
++    }
++    const X8 last=xp.values(t,n-1);
++    g=eval(lookup(gate,t,lut),last,g);
++    u=eval(lookup(upfield,t,lut),last,u);
++#else
+     #pragma nounroll
+     for (unsigned b=0;b<n;++b) {
+-#if VJ_IQ_TYPE == 19 || VJ_IQ_TYPE == 29
++#if VJ_IQ_TYPE == 29
+         const auto g0=gp.fields(t,j,b), u0=up.fields(t,j,b);
+         const X8 x=xp.values(t,b);
+         __builtin_amdgcn_sched_barrier(0);
+@@ -373,6 +392,7 @@ extern "C" __global__ __launch_bounds__(256,6) void DOWN(IqDownM1F32Args a) {
+         u=eval(u0,lut,t,x,u);
+ #endif
+     }
++#endif
+     g=sum32(g);
+     u=sum32(u);
+     if (!t) ptr<float>(a.ea_out)[uint64_t(slot)*a.ea_stride_elems+row]=swiglu(g,u,a.clamp);

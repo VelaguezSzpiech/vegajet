@@ -1,0 +1,9 @@
+arm	depth	rep	prefill_tps	decode_tps	accepted	offered	drafts_per_pass	finish	parity_vs_d0
+d0-r1	0	1	181.9	32.2	0	0	-	length	-
+d1-r1	1	1	174.4	36.1	56	70	0.800	length	128/128
+d2-r1	2	1	174.5	32.8	72	110	0.655	length	128/128
+d3-r1	3	1	174.4	30.8	81	137	0.591	length	128/128
+d0-r2	0	2	181.9	32.2	0	0	-	length	-
+d1-r2	1	2	174.5	36.1	56	70	0.800	length	128/128
+d2-r2	2	2	174.5	32.8	72	110	0.655	length	128/128
+d3-r2	3	2	174.5	30.8	81	137	0.591	length	128/128

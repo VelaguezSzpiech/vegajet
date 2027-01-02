@@ -1,0 +1,18 @@
+{
+  "strata-before-memory": {
+    "sha256": "2b0a83c9975ef2ef48c3578862b08f164bf669465d4ac640767f92a510b65563",
+    "bytes": 45736600
+  },
+  "strata-borrow-fixed": {
+    "sha256": "d53b200afe7d929eae101b88f8270179822af0cee9f7c9a59ac66f8d2a658d88",
+    "bytes": 45736696
+  },
+  "strata-fp16-borrow-fixed": {
+    "sha256": "86433f12eafe41935512431b4e964061399679d12f5348fe0adb1821e6951259",
+    "bytes": 45737456
+  },
+  "strata-fp16-borrow-cgroup": {
+    "sha256": "d0bca3d16555bafe2675f2edd66b92f23810f3d7437316e5b23c75906c27ff46",
+    "bytes": 45738008
+  }
+}

@@ -19,7 +19,13 @@ code objects, and allocator have independently passed their prerequisites.
    representative fixture/task family as the candidate. Keep exact source,
    pack, drafter, launch metadata and capture. The user-reported ~60 tok/s/chat
    is the desired speed, not an automatically accepted baseline. Do not label
-   a one-card baseline as TP3.
+   a one-card baseline as TP3. Main's launcher now supports 262144 tokens.
+   Before claiming comparative improvement, run stock at **16×250000** too,
+   with the *identical fixture SHA / client IDs / output budget* and the same
+   stock artifact as 118K. Pass its capture and telemetry as `--stock-250k
+   STOCK_CAPTURE STOCK_TELEMETRY`. The output gives signed peak-GiB savings per
+   rank and minimum-chat speed difference. If stock cannot fit, preserve the
+   actual allocation failure; a missing control returns null, never a speedup.
 3. Launch **adapted LastKV** Qwen4 independently with the explicit experimental
    ABI and the actual adapted checkpoint/adapter identity. Do not use the stock
    weights, raise the launcher cap blindly, or claim a selector-only build is a

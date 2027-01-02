@@ -55,9 +55,12 @@ constexpr uint32_t kIdxQHeads = 4u;
 constexpr uint32_t kPackKey = 260u;    // 256 x int8, scale, 2 free bytes; per position and K/V head
 constexpr uint32_t kPackValue = 144u;  // 256 x int4 (even channel in the low half), 8 scales, one per 32 channels
 constexpr uint32_t kPackIdx = 132u;    // 128 x int8, scale, 2 free bytes; per block of 4 positions
-constexpr uint32_t kRawRing = 64u;     // raw index keys: only the open block is read again, so a ring per chat is enough
+constexpr uint32_t kMaxPrefill = 128u;
+// Preserve up to three keys from an open pool block across an unaligned chunk.
+constexpr uint32_t kRawRing = 256u;
 constexpr uint32_t kIdxDim = 128u;
 constexpr uint32_t kIdxPool = 4u;              // indexer_compress_ratio
+static_assert(!(kRawRing & (kRawRing - 1u)) && kRawRing >= kMaxPrefill + kIdxPool - 1u);
 constexpr uint32_t kIdxBudget = 2048u;         // 512 blocks * 4 tokens
 constexpr uint32_t kIdxMaxBlocks = kIdxBudget / kIdxPool; // 512
 
@@ -370,7 +373,7 @@ constexpr uint32_t kAttnParts = 32;
 constexpr uint32_t kQsaMaxBlocks = 131072; // indexed 4-token blocks; 524288 tokens
 #define VJ_Q4_QSA_SYMBOL(name) name##_qsa512k_v1
 #else
-constexpr uint32_t kQsaMaxBlocks = 32768;
+constexpr uint32_t kQsaMaxBlocks = 65536u; // ordinary 262144-token ABI
 #define VJ_Q4_QSA_SYMBOL(name) name
 #endif
 #define VJ_Q4_STRING_IMPL(name) #name

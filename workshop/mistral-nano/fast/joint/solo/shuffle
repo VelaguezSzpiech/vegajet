@@ -1,0 +1,22 @@
+from pathlib import Path
+p=Path('ops/kernels/m5n/vj_m5n_solo.hip')
+s=Path('old/original.hip').read_text()
+s=s.replace('A pair of half-waves covers slices j and j+4 for the S8 case.','The split tree fits in a wave so no scratch is needed.')
+a=s.index('    const unsigned n=(blockIdx.x-base)')
+b=s.index('    const auto wq=',a)
+s=s[:a]+'''    constexpr unsigned cols=64u/S;
+    const unsigned n=(blockIdx.x-base)*N+w*cols;
+    if(n>=g.rows)return;
+    const unsigned group=n&~31u;
+    const unsigned lane=(n&31u)+(l&(cols-1u));
+    const unsigned qoff=lane*16,doff=lane*2;
+    const unsigned count=(nb+S-1u)/S;
+    const unsigned first=(l/cols)*count;
+'''+s[b:]
+s=s.replace('n*K+u*1024u','group*K+u*1024u').replace('n*(K>>4)+u*64u','group*(K>>4)+u*64u')
+a=s.index('    if constexpr(S==8)acc')
+b=s.index('\n}',a)
+s=s[:a]+'''#pragma unroll
+    for(unsigned shift=32;shift>=cols;shift>>=1)acc+=__shfl_xor(acc,shift,64);
+    if(l<cols && n+l<g.rows)g.y[n+l]=acc;'''+s[b:]
+p.write_text(s)

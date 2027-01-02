@@ -1,0 +1,14 @@
+#!/bin/bash
+# Add the local delegation tool only to this Pi coordinator.
+set -eu
+here=$(dirname "$(readlink -f "$0")")
+unset NANO_SWARM_PROFILE
+case ${1:-} in
+  --turbo) export NANO_SWARM_PROFILE=turbo; shift ;;
+  --profile|--profile=*)
+    if [[ $1 == --profile ]]; then shift; selected=${1:-}; else selected=${1#*=}; fi
+    [[ $selected == fast || $selected == fast-turbo ]] || { echo 'Expected --profile fast|fast-turbo' >&2; exit 2; }
+    export NANO_SWARM_PROFILE=$selected; shift ;;
+esac
+case ${1:-} in --turbo|--profile|--profile=*) echo 'Choose one Nano profile.' >&2; exit 2 ;; esac
+exec pi -e "$here/nano-swarm.ts" "$@"

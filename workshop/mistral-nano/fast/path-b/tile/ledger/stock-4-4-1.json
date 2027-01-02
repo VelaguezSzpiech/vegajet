@@ -1,0 +1,38 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "/srv/dev-bulk/builds/m5n/fast/path-b/tile/sim",
+  "/srv/dev-bulk/builds/m5n/release/work",
+  "4",
+  "real",
+  "64",
+  "4",
+  "1",
+  "/srv/dev-bulk/builds/m5n/fast/production/q8/long20_open4.co",
+  "once_strip4",
+  "256",
+  "8192",
+  "1",
+  "/srv/dev-bulk/builds/m5n/fast/production/q8/long20_open4.co",
+  "once_strip4",
+  "256",
+  "8192",
+  "1"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "once_strip4 [1]@137": {
+   "runs": 1,
+   "us": 19.255
+  },
+  "once_strip4 [2]@137": {
+   "runs": 1,
+   "us": 19.255
+  }
+ }
+}

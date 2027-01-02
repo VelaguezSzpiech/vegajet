@@ -1,0 +1,7 @@
+set -eu -o pipefail
+cd "$B"
+bash path-c/reports >path-c/reports.log 2>&1 || { tail -7 path-c/reports.log;exit 1; }
+python3 -IB path-c/release-check |tee path-c/release-proof.log
+(cd path-c; python3 -IB entry >wave.table)
+cat path-c/wave.table
+bash protect 'Track 2 promotion'

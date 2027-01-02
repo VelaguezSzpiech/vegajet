@@ -2,9 +2,6 @@
 #include "ops/kernels/q4/q4_dev.hiph"
 #include "ops/kernels/q4/q4_abi_attn.hpp"
 using namespace vegajet::q4;
-#ifdef VJ_Q4_LONG_QSA
-#include "ops/kernels/q4/q4_long_select.hiph"
-#endif
 
 // Runs on submission, never on speculative recording. A zero position is a dense
 // row to both scan and select: neither kernel touches its private top list.
@@ -482,13 +479,15 @@ __device__ __forceinline__ uint32_t cut_scan(uint32_t count, uint32_t* waves) {
     }
     if (!(t & 63u)) waves[w] = count;
     __syncthreads();
-    // Each group of 16 lanes sums the preceding waves. Counts <= 32768
+    // Each group of 16 lanes sums the preceding waves. Counts <= 65536
     // are exact in fp32, so DPP can replace the serial LDS prefix loop.
     const uint32_t j = t & 15u;
     float x = vjred::sum8_dpp(j < w ? float(waves[j]) : 0.f);
     x += vjred::lane_xor<8>(x);
     return before + uint32_t(x);
 }
+
+#include "ops/kernels/q4/q4_qsa_emit.hiph"
 
 // A normal cut uses 11+11+6 bits after clipping the exponent range.
 // A clipped cutoff restarts at the full radix. When the complete cutoff
@@ -554,40 +553,8 @@ extern "C" __global__ __launch_bounds__(1024) void VJ_Q4_QSA_SYMBOL(vj_q4_select
         mask = ~0u << shift;
         if (!shift || all[pass]) break;
     }
-#ifdef VJ_Q4_LONG_QSA
-    if (nb > 32768u) {
-        q4_long_emit<1024>(sc, nb, prefix, rank, VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k,
-                           waves[4], waves[5], [](uint32_t n, uint32_t* w) { return cut_scan(n, w); });
-        return;
-    }
-#endif
-    uint32_t greater = 0, equal = 0;
-#pragma unroll
-    for (uint32_t i = 0; i < 32; i += 16) {
-        if (t * 32u + i >= nb) break;
-        uint4 q[4];
-#pragma unroll
-        for (uint32_t j = 0; j < 4; ++j)
-            q[j] = reinterpret_cast<const uint4*>(sc + t * 32u + i)[j];
-#pragma unroll
-        for (uint32_t j = 0; j < 4; ++j) {
-            const uint32_t v[4] = {q[j].x, q[j].y, q[j].z, q[j].w};
-#pragma unroll
-            for (uint32_t u = 0; u < 4; ++u) {
-                const uint32_t bit = i + j * 4u + u;
-                if (t * 32u + bit >= nb) continue;
-                greater |= uint32_t(v[u] > prefix) << bit;
-                equal |= uint32_t(v[u] == prefix) << bit;
-            }
-        }
-    }
-    uint32_t skip = cut_scan(__builtin_popcount(equal), waves[4]);
-    for (uint32_t e = equal; e && skip < rank; ++skip, e &= e - 1u)
-        greater |= e & -e;
-    uint32_t at = cut_scan(__builtin_popcount(greater), waves[5]);
-    uint32_t* dst = VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m * k;
-    for (uint32_t g = greater; g; g &= g - 1u)
-        dst[at++] = t * 32u + __builtin_ctz(g);
+    qsa_emit(sc, nb, prefix, mask, rank, VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k,
+             [](uint32_t n, uint32_t i) { return cut_scan(n, waves[4 + i]); });
 }
 
 // Keep exactly the multiply, round, then FMA of the original recurrence.

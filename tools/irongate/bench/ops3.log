@@ -1,0 +1,12 @@
+gpuq: chose card 0
+MEASURED b128_half      reach      1 KB  360: 1077.76 us  60: 184.64 us
+MEASURED b128_rand      reach      1 KB  360: 274.08 us  60: 51.20 us
+MEASURED w1_rand        reach      1 KB  360: 76.16 us  60: 20.00 us
+MEASURED w2pair         reach      1 KB  360: 140.16 us  60: 28.96 us
+MEASURED walk           reach      8 KB  1: 404.80 us  60: 402.56 us
+MEASURED walk           reach     64 KB  1: 871.52 us  60: 827.04 us
+MEASURED walk           reach    256 KB  1: 1414.88 us  60: 1358.88 us
+MEASURED walk           reach   2048 KB  1: 1414.72 us  60: 1358.75 us
+MEASURED walk           reach   8192 KB  1: 1416.19 us  60: 1347.71 us
+MEASURED walk           reach 524288 KB  1: 1415.07 us  60: 1308.83 us
+ALL PASS

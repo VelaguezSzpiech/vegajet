@@ -1,0 +1,34 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "./probe",
+  "sim",
+  "/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4-MTP.gguf",
+  "/srv/dev-bulk/builds/m5n/fast/bench/8192-prose.taps",
+  "10",
+  "10",
+  "6",
+  "1",
+  "0.125",
+  "-0.5"
+ ],
+ "rc": 1,
+ "stopped": false,
+ "failed": {
+  "vj_m5n_recur_lanes_large: instruction not known at 6692": 1,
+  "vj_m5n_recur_lanes_large: instruction not known at 7164": 1
+ },
+ "warnings": {},
+ "kernels": {
+  "vj_m5n_stage1_lanes_large@80": {
+   "runs": 2,
+   "us": 7.605
+  },
+  "?@0": {
+   "runs": 2,
+   "us": 0.0
+  }
+ }
+}

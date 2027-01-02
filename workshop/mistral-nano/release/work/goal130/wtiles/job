@@ -1,0 +1,6 @@
+set -eu
+gpuq verify
+K=$(dirname "$(realpath "$0")")
+cd "$K/../../ten100.xSt4H2"
+unset PMC
+exec "$K/tiles" ../wavesplit/group_*.bin

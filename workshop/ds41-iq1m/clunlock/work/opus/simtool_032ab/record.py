@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""record.py [--exec N] [--out FILE.jsonl] [--limit N] -- PROGRAM ARGS...
+Runs a program built on core/kfd_runtime.cpp without a card and forecasts every launch it makes (timing.py). Kernels with at most N work
+groups (default: all) are really executed, so that flags and small results are right; larger ones only get their time.
+The program sees the forecast as the time stamps of its launches. Environment variables for the program: as usual before the command."""
+import json
+import mmap
+import os
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isa      # noqa: E402
+import card     # noqa: E402
+
+WORKERS = int(os.environ.get('SIM_WORKERS', 12))
+PARAMS = json.loads(os.environ.get('SIM_PAR', '{}'))
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class Bank(isa.Memory):
+    """The program's memory: every allocation mapped from its file descriptor, host memory through /proc/PID/mem."""
+    def __init__(self, pid):
+        self.pid, self.seg, self.host, self.handle, self.big = pid, [], [], {}, []
+        self.pm, self.copies, self.changed = None, 0, {}
+
+    def alloc(self, handle, va, size, fd, hostptr):
+        if fd != 0xffffffff:
+            f = os.open(f'/proc/{self.pid}/fd/{fd}', os.O_RDWR)
+            m = np.frombuffer(mmap.mmap(f, size), np.uint8)
+            os.close(f)
+            self.handle[handle] = ('m', va, m)
+        else:
+            self.handle[handle] = ('h', va, size, hostptr)
+
+    def free(self, handle):
+        self.handle.pop(handle, None)
+
+    def segments(self):
+        return [(x[1], x[2]) for x in self.handle.values() if x[0] == 'm']
+
+    def find(self, va):
+        for x in reversed(self.handle.values()):
+            n = len(x[2]) if x[0] == 'm' else x[2]
+            if x[1] <= va < x[1]+n:
+                return x
+        return None
+
+    def bytes(self, va, n):
+        x = self.find(va)
+        if x is None:
+            return bytes(n)
+        if x[0] == 'm':
+            return x[2][va-x[1]:va-x[1]+n].tobytes()
+        if self.pm is None:
+            self.pm = os.open(f'/proc/{self.pid}/mem', os.O_RDWR)
+        return os.pread(self.pm, n, x[3]+va-x[1])
+
+    def _parts(self, addr):
+        """index of the allocation of each address"""
+        left = np.ones(len(addr), bool)
+        for x in reversed(list(self.handle.values())):
+            n = len(x[2]) if x[0] == 'm' else x[2]
+            ok = left & (addr >= x[1]) & (addr < x[1]+n)
+            if ok.any():
+                left &= ~ok
+                yield x, np.flatnonzero(ok)
+            if not left.any():
+                return
+
+    def read(self, addr, n):
+        out = np.zeros((len(addr), n), np.uint8)
+        for base, d in self.seg:
+            ok = (addr >= base) & (addr+n <= base+len(d))
+            if ok.any():
+                out[ok] = d[(addr[ok]-base).astype(np.int64)[:, None]+np.arange(n)]
+                if ok.all():
+                    return out
+        for x, i in self._parts(addr):
+            if x[0] == 'm':
+                p = (addr[i]-x[1]).astype(np.int64)
+                p = np.minimum(p, len(x[2])-n)
+                out[i] = x[2][p[:, None]+np.arange(n)]
+            else:
+                for k in i:
+                    b = self.bytes(int(addr[k]), n)
+                    out[k, :len(b)] = np.frombuffer(b, np.uint8)
+        return out
+
+    dry = True
+
+    def write(self, addr, b):
+        if self.dry:
+            return
+        n = b.shape[1]
+        for x, i in self._parts(addr):
+            if x[0] == 'm':
+                x[2][(addr[i]-x[1]).astype(np.int64)[:, None]+np.arange(n)] = b[i]
+            else:
+                self.bytes(int(addr[i[0]]), 1)
+                for k in i:
+                    os.pwrite(self.pm, b[k].tobytes(), x[3]+int(addr[k])-x[1])
+
+
+def main():
+    a = sys.argv[1:]
+    cut = a.index('--')
+    opt, cmd = a[:cut], a[cut+1:]
+    get = lambda k, d: opt[opt.index(k)+1] if k in opt else d
+    small, limit = int(get('--exec', 10**9)), int(get('--limit', 10**9))
+    out = open(get('--out', '/dev/stdout'), 'w')
+    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    os.set_inheritable(theirs.fileno(), True)
+    env = dict(os.environ, LD_PRELOAD=f'{HERE}/fakekfd.so', FAKEKFD_FD=str(theirs.fileno()))
+    p = subprocess.Popen(cmd, env=env, close_fds=False)
+    theirs.close()
+    bank, codes, known, launches = None, {}, {}, 0
+
+    def recv(n):
+        b = b''
+        while len(b) < n:
+            x = ours.recv(n-len(b))
+            if not x:
+                return None
+            b += x
+        return b
+    while True:
+        m = recv(80)
+        if m is None:
+            break
+        if bank is None:
+            bank = Bank(p.pid)
+        if m[:1] == b'A':
+            gpu, fd, flags = struct.unpack_from('<III', m, 4)
+            va, size, host, handle = struct.unpack_from('<QQQQ', m, 16)
+            bank.alloc(handle, va, size, fd, host)
+        elif m[:1] == b'F':
+            bank.free(struct.unpack_from('<Q', m, 40)[0])
+        elif m[:1] == b'C':
+            bank.copies += 1
+        elif m[:1] == b'Q':
+            va, = struct.unpack_from('<Q', m, 16)
+            name = recv(int(m[24:32].split(b'\0')[0])).decode()
+            if va not in codes:
+                codes[va] = isa.Code(image=bank.find(va)[2].tobytes())
+            c = codes[va]
+            if name not in c.kd:
+                ours.sendall(struct.pack('<qq', -1, 0))
+            else:
+                a = [x for x in c.meta()[name] if not x['.value_kind'].startswith('hidden')]
+                at = next(v for v, n in c.kd_at.items() if n == name)
+                ours.sendall(struct.pack('<qq', at, len(a))+b''.join(struct.pack('<II', x['.offset'], x['.size']) for x in a))
+        elif m[:1] == b'D':
+            t = time.time()
+            try:
+                r = launch(m, bank, codes, known, small)
+            except NotImplementedError as e:
+                r = dict(error=str(e), us=0.)
+            r['seconds'] = round(time.time()-t, 2)
+            if not r.pop('again', False) or 'error' in r:
+                out.write(json.dumps(r)+'\n')
+                out.flush()
+            launches += 1
+            try:
+                ours.sendall(struct.pack('<d', r['us']))
+            except BrokenPipeError:
+                break
+            if launches >= limit:
+                p.kill()
+                break
+    p.wait()
+    sys.exit(p.returncode if launches < limit else 0)
+
+
+def launch(m, bank, codes, known, small):
+    gpu, = struct.unpack_from('<I', m, 4)
+    k = m[16:]
+    wx, wy, wz, _, gx, gy, gz, priv, seg = struct.unpack_from('<HHHHIIIII', k, 4)
+    kobj, karg = struct.unpack_from('<QQ', k, 32)
+    x = bank.find(kobj)
+    if x is None:
+        raise NotImplementedError('kernel outside memory')
+    if x[1] not in codes:
+        codes[x[1]] = isa.Code(image=x[2].tobytes())
+    c = codes[x[1]]
+    name = c.kd_at[kobj-x[1]]
+    size = struct.unpack_from('<I', c.kd[name], 8)[0]
+    ka = bank.bytes(karg, max(size, 8))
+    ng = (-(-gx//wx), -(-gy//wy), -(-gz//wz))
+    n = ng[0]*ng[1]*ng[2]
+    r = dict(name=name, gpu=gpu, grid=[gx, gy, gz], block=[wx, wy, wz], groups=n, args=ka.hex())
+    if name.startswith('kfd_memcpy_u32'):
+        d, s, w = struct.unpack_from('<QQQ', ka)
+        q, e = bank.find(d), bank.find(s)
+        done = 0
+        bank.copies += 1
+        while done < 4*w:                          # may cross allocations
+            q, e = bank.find(d+done), bank.find(s+done)
+            lim = min(4*w-done, 1 << 26, *(y[1]+(len(y[2]) if y[0] == 'm' else y[2])-(o+done) for y, o in ((q, d), (e, s))))
+            b = bank.bytes(s+done, lim)
+            if q[0] == 'm':
+                q[2][d+done-q[1]:d+done-q[1]+lim] = np.frombuffer(b, np.uint8)
+            else:
+                bank.bytes(d+done, 1)
+                os.pwrite(bank.pm, b, q[3]+d+done-q[1])
+            done += lim
+        r.update(us=card.DEFAULT['launch']+8*w/card.DEFAULT['dram']/card.DEFAULT['clock'], again=True)
+        return r
+    segs = [(x[1], x[2]) if x[0] == 'm' else (x[1], x[2], x[3]) for x in bank.handle.values()]
+    key = (name, gx, gy, gz, wx, wy, wz, ka)
+    if bank.changed.get(key) == bank.copies and key in known:        # same launch on unchanged memory
+        r.update(known[key], again=True)
+        return r
+    timed = key not in known
+    f = card.launch(c, name, ka, (gx, gy, gz), (wx, wy, wz), segs, pid=bank.pid, dry=n > small, timed=timed, threads=WORKERS, lds_extra=seg, par=PARAMS, base=x[1], save=trace_file(r, ka, segs) if timed else None)
+    bank.changed[key] = bank.copies
+    if timed:
+        known[key] = {k: round(v, 3) for k, v in f.items()}
+    r.update(known[key], again=not timed)
+    return r
+
+
+stored = {}
+
+
+def trace_file(r, ka, segs):
+    """store one trace per kernel, grid and shape: addresses do not count"""
+    d = os.environ.get('SIM_TRACES')
+    if not d:
+        return None
+    where = sorted((x[0], x[0]+(len(x[1]) if len(x) == 2 else x[1])) for x in segs)
+    shape = tuple('p' if any(a <= q < b for a, b in where) else q for q, in struct.iter_unpack('<Q', ka.ljust(-(-len(ka)//8)*8, b'\0')))
+    key = (r['name'], str(r['grid']), str(r['block']), shape)
+    new = key not in stored
+    if new:
+        os.makedirs(d, exist_ok=True)
+        stored[key] = f'{d}/{len(stored):04d}-{r["name"]}.trc'
+    r['trace'] = stored[key]
+    return r['trace'] if new else None
+
+
+if __name__ == '__main__':
+    main()

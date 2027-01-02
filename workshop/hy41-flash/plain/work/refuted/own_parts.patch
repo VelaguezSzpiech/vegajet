@@ -1,0 +1,43 @@
+diff --git a/ops/kernels/vj_hy41_split_own.hip b/ops/kernels/vj_hy41_split_own.hip
+index 9992bdbb..6bf56e5f 100644
+--- a/ops/kernels/vj_hy41_split_own.hip
++++ b/ops/kernels/vj_hy41_split_own.hip
+@@ -5,6 +5,9 @@
+ #ifndef VJ_OWN_P
+ #define VJ_OWN_P 2u
+ #endif
++#ifndef VJ_OWN_GLU
++#define VJ_OWN_GLU 16u        // matrix rows a group of the shared product
++#endif
+ #ifndef VJ_HY_VGPR
+ #define VJ_HY_VGPR 40
+ #endif
+@@ -32,23 +35,23 @@ __device__ __forceinline__ SplitFirstKA own_args(const SplitFirstKA& k) {
+ }
+ __device__ __forceinline__ void own(const SplitFirstKA& ka) {
+     const SplitFirstKA a = own_args(ka);
+-    __shared__ float part[kOwnRows * 12u];
++    __shared__ float part[(VJ_OWN_GLU > kOwnRows ? VJ_OWN_GLU : kOwnRows) * 12u];
+     const uint32_t g = q8s::uniform(blockIdx.x), tid = threadIdx.x, p = q8s::uniform((tid >> 6) * 11u >> 5), e0 = a.s[0].wg_end;    // wave / 3
+     const uint32_t e1 = a.s[1].wg_end;
+     const bool in1 = g >= e0, glu = g >= e1;
+     const auto of = [&](auto x, auto y, auto z) { return glu ? z : in1 ? y : x; };               // from registers, field by field
+     const uint64_t w = of(a.s[0].w, a.s[1].w, a.s[2].w), y = of(a.s[0].y, a.s[1].y, a.s[2].y);
+-    const uint32_t shape = of(a.s[0].shape, a.s[1].shape, a.s[2].shape), fmt = shape >> 24, first = (g - of(0u, e0, e1)) * kOwnRows;   // matrix rows; the product has two a result
++    const uint32_t shape = of(a.s[0].shape, a.s[1].shape, a.s[2].shape), fmt = shape >> 24, n = glu ? VJ_OWN_GLU : kOwnRows, deep = n / VJ_OWN_P, first = (g - of(0u, e0, e1)) * n;   // matrix rows; the product has two a result
+     const uint32_t rows = of(a.s[0].rows, a.s[1].rows, a.s[2].rows * 2u);
+-    uint32_t bad = (a.abi ^ kQ8Abi) | (a.nseg ^ 3u) | ((shape & 0xffffffu) ^ (12u | 1u << 8 | (glu ? uint32_t(kQ8SwiGlu) : 0u) << 16)) | uint32_t(first + kOwnRows > rows) | uint32_t(fmt > 1u);
++    uint32_t bad = (a.abi ^ kQ8Abi) | (a.nseg ^ 3u) | ((shape & 0xffffffu) ^ (12u | 1u << 8 | (glu ? uint32_t(kQ8SwiGlu) : 0u) << 16)) | uint32_t(first + n > rows) | uint32_t(fmt > 1u);
+ #ifndef HY41_EMU
+     asm volatile("v_readfirstlane_b32 %0, %1" : "=s"(bad) : "v"(bad));
+ #endif
+     if (bad != 0u) return;
+-    walk<1u, 12u, 0u>(a.s[0].x, 0u, 0u, w + uint64_t(first + p * kOwnDeep) * dense_unit_bytes(12u, fmt), kOwnDeep, fmt, tid - p * 192u, part + p * kOwnDeep * 12u);
++    walk<1u, 12u, 0u>(a.s[0].x, 0u, 0u, w + uint64_t(first + p * deep) * dense_unit_bytes(12u, fmt), deep, fmt, tid - p * 192u, part + p * deep * 12u);
+     __syncthreads();
+     if (glu) {                                                                 // the first rows of the shared product, the others run beside the choice
+-        if (tid >= kOwnRows / 2u) return;
++        if (tid >= VJ_OWN_GLU / 2u) return;
+         const float v = sum12(part + tid * 24u);
+         gp<float>(y)[first / 2u + tid] = v / (1.f + expf1(-v)) * sum12(part + tid * 24u + 12u);
+         return;

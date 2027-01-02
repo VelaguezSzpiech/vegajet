@@ -1,0 +1,7 @@
+set -eu
+export TMPDIR="$PWD"
+S=$(realpath ../../src)
+R=/srv/dev/opt/therock-7.12
+cxx(){ "$R"/lib/llvm/bin/clang++ -fsyntax-only -std=c++20 -Ibank -I"$S" -I"$S/ops/kernels/m5n" -I"$R/include" -I"$S/tools/m5n" "$@" finish/tools/m5n/vj_m5n_engine.cpp; }
+cxx -DM5N_LONG_SWARM -DM5N_PACKED -mssse3 -DM5N_LOAD_SSE2 -DM5N_TEN -DM5N_WIDE30 -DM5N_RADIX -DM5N_WAVE_SPLIT
+cxx

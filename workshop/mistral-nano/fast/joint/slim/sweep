@@ -1,0 +1,8 @@
+set -eu
+cd "$B/joint/slim"
+for k in 1632 512 4096 1536 1280 1600;do 
+ for m in 4 8 12 2 3 5 6 7 9 10 11;do 
+  if [[ -s "$m-$k.log" ]] && grep -q '^slim_down4' "$m-$k.log";then continue;fi
+  echo "$m $k"
+ done
+done | xargs -P 3 -n 2 bash forecast

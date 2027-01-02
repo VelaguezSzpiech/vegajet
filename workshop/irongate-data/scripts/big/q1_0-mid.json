@@ -1,0 +1,58 @@
+{
+ "tool": "irongate-sim",
+ "model": "34ad460bf294",
+ "parameters": {},
+ "command": [
+  "mix/mix3",
+  "pre29/mod"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "kernels": {
+  "kfd_memcpy_u32@4096": {
+   "runs": 63,
+   "us": 9.954
+  },
+  "kfd_memcpy_u32@2904": {
+   "runs": 1,
+   "us": 7.426
+  },
+  "kfd_memcpy_u32@3072": {
+   "runs": 1,
+   "us": 7.783
+  },
+  "kfd_memcpy_u32@7": {
+   "runs": 1,
+   "us": 1.283
+  },
+  "kfd_memcpy_u32@4008": {
+   "runs": 8,
+   "us": 9.767
+  },
+  "vj_ds41_tile_gu_q1_0_k16@1920": {
+   "runs": 2,
+   "us": 2247.66
+  },
+  "vj_ds41_tile_gu_q1_0_k8@480": {
+   "runs": 2,
+   "us": 352.16
+  },
+  "vj_ds41_tile_gu_q1_0_k4@216": {
+   "runs": 2,
+   "us": 276.694
+  },
+  "vj_ds41_tile_gu_q1_0_k2@216": {
+   "runs": 2,
+   "us": 248.453
+  },
+  "vj_ds41_tile_gu_q1_0_k1@288": {
+   "runs": 2,
+   "us": 145.676
+  },
+  "vj_ds41_tile_gu_q1_0_mix@3120": {
+   "runs": 2,
+   "us": 2458.047
+  }
+ }
+}

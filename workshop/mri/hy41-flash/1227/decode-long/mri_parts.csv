@@ -1,0 +1,32 @@
+part,what,launches,card0_us,card1_us,card2_us,slowest_card_us,net_of_stamps_us,floor_us,before_us,us_a_launch,card_skew_us
+inputs,inputs,1,4.6,5.4,4.6,5.4,3.7,,5.5,5.44,0.9
+begin,start,1,3.9,4.1,4.0,4.1,2.4,,4.1,4.08,0.2
+close,exchange before Engram,4,94.4,89.4,91.8,94.5,87.7,,0,23.62,5.1
+engram_rows,Engram table rows,4,53.2,53.9,53.4,54.0,47.2,,163.3,13.5,1.2
+engram_kv,Engram weights,4,137.0,136.8,136.7,137.2,130.4,,19.9,34.3,0.8
+engram,Engram mixing,4,82.3,82.2,82.7,82.7,75.9,,0,20.68,0.5
+q_a+kv_a,"attention input, first half (window) + 32 gate blocks *",30,402.5,401.2,403.8,407.2,356.2,186.4,374.6,13.57,9.4
+q_a+kv_a+index_k,the same with the search index (12 sparse layers),12,161.7,162.0,161.1,163.4,143.0,74.6,153.5,13.61,3.8
+index_w,"attention input, second half, beside it: search query from its weights, new block stored (3 launches, one time)",12,885.4,886.6,884.2,889.1,868.6,,0,74.09,7.9
+index_query,"search: query scaled to 8 bits, beside it: new block packed",12,312.2,313.4,315.8,316.8,296.3,,0,26.4,5.0
+index_scan,search: every block of the card scored,12,2020.6,2042.1,2034.8,2042.9,2022.5,145.6,0,170.24,22.4
+index_merge,search: best 511 of all cards agreed on,12,402.1,384.6,388.0,402.1,381.7,,0,33.51,17.6
+far_gather,found blocks unpacked,12,126.6,127.4,126.1,127.7,107.3,,0,10.64,1.8
+q_b+k_b+norm,"attention input, second half",30,493.4,489.5,488.6,497.6,446.6,352,557.0,16.59,13.6
+attend+gate,attention itself (window) *,30,1071.7,1054.2,1051.5,1071.8,1020.7,,839.4,35.73,21.8
+attend+gate+index_store,attention itself (sparse layers),12,524.4,523.4,513.8,524.8,504.4,120,235.4,43.73,11.0
+values,attention values,42,342.0,343.0,335.8,347.0,275.5,128,280.4,8.26,12.7
+out,attention output matrix,42,953.3,939.3,930.7,955.4,884.0,768,957.2,22.75,27.2
+site_attn,mixing + exchange before attention / after ffn,42,645.2,638.8,652.0,653.0,581.5,17,628.1,15.55,17.0
+dense_gate,layer 0 gate,1,21.5,22.8,22.7,22.8,21.1,,22.4,22.81,1.3
+dense_up,layer 0 up,1,22.1,22.5,22.3,22.5,20.8,,26.7,22.47,0.3
+act,layer 0 activation,1,2.8,2.9,3.0,3.0,1.3,,3.1,2.99,0.2
+dense_down,layer 0 down,1,21.4,21.2,20.8,21.4,19.7,,21.1,21.35,0.5
+ffn_first,router and shared expert,82,949.2,955.9,955.9,959.2,819.7,289,743.0,11.7,10.4
+expert_gate/up,"16 experts, gate and up",41,920.1,926.9,921.5,929.4,859.7,489.7,893.1,22.67,12.3
+expert_down,"16 experts, down",41,618.3,623.2,618.0,624.5,554.8,286.5,625.7,15.23,8.5
+ffn_out,ffn output,41,540.1,545.1,544.0,550.5,480.7,318,487.6,13.43,14.5
+site_ffn,mixing + exchange before the ffn half,42,553.5,566.7,595.1,602.1,530.7,19,600.5,14.34,63.3
+site_head,exchange before the output,1,27.9,25.4,26.8,27.9,26.2,,26.4,27.88,2.4
+head,output matrix,2,158.6,157.8,157.9,158.6,155.2,,158.3,79.28,0.7
+argmax,pick the token,1,15.6,15.7,15.7,15.7,14.0,,11.5,15.74,0.1

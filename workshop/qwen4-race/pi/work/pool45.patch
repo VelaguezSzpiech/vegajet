@@ -1,0 +1,73 @@
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -967,5 +967,10 @@
+         }
+     }
+-    void dispatch_full_attn(RankState& R, const FullAttnKA& a, bool sparse) {
++    void dispatch_full_attn(RankState& R, const FullAttnKA& a, bool sparse, bool separate_pool) {
++        // A separate pool packet already waits for full_prep. Dense scores
++        // only read Q and K; the values barrier joins scores and pool.
++        // Sparse QSA needs pooled keys; fused prep still produces Q and K.
++        static const bool overlap = !std::getenv("VJ_Q4_OLD_POOL_ORDER");
++        const bool wait_scores = !overlap || !separate_pool || sparse;
+         if (sparse) R.q.dispatch(R.k.qsa_score, a, true, a.M, 1, 1, 256);
+         // One pair of kernels for every row count, so that all paths round alike. VJ_Q4_ATTN=old: the kernels before it.
+@@ -973,5 +978,5 @@
+         if (split && a.idx_budget <= kIdxBudget) {
+             AttnSplitKA ka{a, R.dense_scores, R.attn_partial, R.attn_done};
+-            R.q.dispatch(R.k.attn_scores, ka, true, a.q_heads, a.M, kDenseScoreGroups, 256);
++            R.q.dispatch(R.k.attn_scores, ka, wait_scores, a.q_heads, a.M, kDenseScoreGroups, 256);
+             static const bool ahead = !std::getenv("VJ_Q4_OLD_VALUES1");
+             R.q.dispatch(ahead && a.M == 1u ? R.k.values_first : R.k.attn_values, ka, true,
+@@ -981,5 +986,5 @@
+         if (!sparse && a.M >= 2 && a.M <= 4 && a.idx_budget <= kIdxBudget) {
+             DenseAttnKA ka{a, R.dense_scores};
+-            R.q.dispatch(R.k.dense_scores, ka, true, a.q_heads, a.M, kDenseScoreGroups, 256);
++            R.q.dispatch(R.k.dense_scores, ka, wait_scores, a.q_heads, a.M, kDenseScoreGroups, 256);
+             R.q.dispatch(R.k.dense_values, ka, true, 4u*a.q_heads, a.M, 1, 64);
+         } else R.q.dispatch(R.k.full_attn, a, true, a.q_heads, a.M, 1, 256);
+@@ -1063,5 +1068,6 @@
+                                     reinterpret_cast<uint64_t>(R.d_seq_ids), reinterpret_cast<uint64_t>(R.d_positions),
+                                     M, R.w.shard.full_q, max_seq, cfg.rms_eps};
+-                    if (single_tok_per_seq && !(multi & kMultiPrep)) {
++                    const bool fused_prep = single_tok_per_seq && !(multi & kMultiPrep);
++                    if (fused_prep) {
+                         // Fused full_prep + idx_pool in ONE launch (-10 launches/step!)
+                         R.q.dispatch(R.k.full_prep_fused, fpka, true, R.w.shard.full_q + 7u, M, 1, 256);
+@@ -1075,5 +1081,5 @@
+                                     reinterpret_cast<uint64_t>(R.d_seq_ids), reinterpret_cast<uint64_t>(R.d_positions),
+                                     M, R.w.shard.full_q, R.w.shard.full_q0, max_seq, cfg.idx_budget, 0};
+-                    dispatch_full_attn(R, faka, need_qsa_score);
++                    dispatch_full_attn(R, faka, need_qsa_score, !fused_prep);
+                     if (!merge_out) dispatch_gemv(R, L.full_o, 0, R.attn_xq, R.attn_xd, R.attn_xs, R.blk_out, M, R.w.shard.full_q * 256u, kD, true);
+                 }
+@@ -1335,5 +1341,5 @@
+                             reinterpret_cast<uint64_t>(R.d_seq_ids), reinterpret_cast<uint64_t>(R.d_positions),
+                             M, R.w.shard.full_q, R.w.shard.full_q0, max_seq, cfg.idx_budget, 0};
+-            dispatch_full_attn(R, faka, shape.qsa);
++            dispatch_full_attn(R, faka, shape.qsa, true);
+             if (!merge_out) dispatch_gemv(R, L.full_o, 0, R.attn_xq, R.attn_xd, R.attn_xs, R.blk_out, M, R.w.shard.full_q * 256u, kD, true);
+         }
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -584,5 +584,19 @@
+                        addr(&sid), addr(&p), 1, 16, max_seq, kRmsEps};
+         emu::launch(16 + 2 + 5, 1, 1, 256, [&] { vj_q4_full_prep(pka); });
+-        emu::launch(1, 1, 1, 128, [&] { vj_q4_idx_pool(pka); });
++        if (pos == 15u) {
++            // Last dense block: scoring before the new pooled key exists
++            // must agree with the serial order, including all 16 heads.
++            std::vector<float> early(16*kDenseScoreStride), serial(early);
++            AttnSplitKA ka{};
++            ka.attn = {addr(qg.data()), addr(iqk.data()), addr(k_cache.data()), addr(v_cache.data()),
++                       addr(idx_pool.data()), addr(top_b.data()), 0, 0, 0, addr(&sid), addr(&p),
++                       1, 16, 0, max_seq, cfg.idx_budget, 0};
++            ka.scores = addr(early.data());
++            emu::launch(16, 1, kDenseScoreGroups, 256, [&] { vj_q4_attn_scores(ka); });
++            emu::launch(1, 1, 1, 128, [&] { vj_q4_idx_pool(pka); });
++            ka.scores = addr(serial.data());
++            emu::launch(16, 1, kDenseScoreGroups, 256, [&] { vj_q4_attn_scores(ka); });
++            assert(!std::memcmp(early.data(), serial.data(), serial.size()*sizeof(float)));
++        } else emu::launch(1, 1, 1, 128, [&] { vj_q4_idx_pool(pka); });
+ 
+         // Check dense at pos=18 and sparse at pos=24!

@@ -1,0 +1,6 @@
+set -eu
+export VJ_ALLOW_GPU=0 TMPDIR="$B/wave-1"
+for t in fast_suffix fast_policy arena wide_sched heat; do
+ bash "$B/verified-build" "w1-$t" g++ -std=c++20 -Wall -O1 -I. -Iops/kernels/m5n -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DM5N_FAST_ARENA tests/test_m5n_$t.cpp core/suffix_trie.cpp -o "$B/wave-1/test-$t" -pthread -lcrypto
+ "$B/wave-1/test-$t"
+done

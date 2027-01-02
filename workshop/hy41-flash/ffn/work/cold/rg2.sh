@@ -1,0 +1,1 @@
+cd /srv/dev-bulk/builds/hy41/ffn/trips2; for p in dram=450,fetch=150 dram=450,fetch=250 dram=450,fetch=350 dram=450,fetch=450; do echo $p; PAR=$p python3 -B /srv/dev/projects/hy41-flash/ffn/work/cold/q.py vj_hy41_q8_row1_nb8 - /srv/dev-bulk/builds/hy41/draft2/eng14/mod/out.hsaco hand48/mod/vj_hy41_out_t.hsaco rg2.hsaco rg4.hsaco rg5.hsaco | sed 's/(start[^)]*)//g'; done
