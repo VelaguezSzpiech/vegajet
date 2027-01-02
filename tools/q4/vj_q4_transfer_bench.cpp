@@ -62,6 +62,14 @@ struct Owned {
     ~Owned(){vjhsa::release_cards=nullptr;active=nullptr;}
 };
 void run(const Args& a) {
+    // Exclude ambient debug/profiling/dispatch overrides and any stale
+    // production profile. The queue/thermal wrapper owns non-Q4 settings.
+    for (char** v=environ; *v; ++v) {
+        const std::string_view item(*v);
+        if (!item.starts_with("VJ_Q4_")) continue;
+        if (item!="VJ_Q4_PREFILL_CHUNK=128" && item!="VJ_Q4_CACHE_PACKED=1")
+            throw std::runtime_error("unexpected native profile variable; use the documented clean environment");
+    }
     const char* mask=std::getenv("VEGAJET_CARD_MASK");
     if (!mask || std::strcmp(mask,"0,1,2")) throw std::runtime_error("requires an exclusive three-card rig_queue lease");
     if (prefill_chunk != 128u || !transfer_enabled(std::getenv("VJ_Q4_CACHE_PACKED")))

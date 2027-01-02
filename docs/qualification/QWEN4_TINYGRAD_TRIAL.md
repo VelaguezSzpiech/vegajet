@@ -25,6 +25,7 @@ On [historical MI50 traces](https://github.com/VelaguezSzpiech/vegajet-workshop/
 **Without a GPU:** build CTest targets `test_q4_tg_conv`, `test_q4_tg_index`, `test_q4_prompt_readout`, `test_q4_tg_synthetic` (libcrypto development package required), and `test_card_memory`. The latter two validate the fixed token-and-timing protocol and per-card admission. Optionally pass the approved native GGUF tokenizer header alone to `test_q4_tg_synthetic` to reproduce all three pinned prompt digests. With AMDGPU-aware `llvm-objdump` selected via `IRONGATE_OBJDUMP`, run the compiled kernel comparisons offline:
 
 ```bash
+sh tools/q4/build_q4.sh "$B" --kernels-only  # cross-build and run all resource gates, no host or GPU
 python3 tests/check_q4_tg_conv_isa.py "$B/vj_q4_lin_attn.co" "$B/vj_q4_tg_conv.co"
 python3 tests/q4_tg_index_isa.py "$B/vj_q4_kquant.co" "$B/vj_q4_tg_index.co"
 ```
@@ -41,7 +42,7 @@ D=$(mktemp -d)
 T="$PWD/tools/q4/live/tinygrad_trial.py"
 python3 -B tests/test_vj_q4_tinygrad_trial.py -v
 # Build once, following docs/OFFLINE_TESTING.md for the toolchain.
-sh tools/q4/build_q4.sh "$B" && sh tools/q4/build_transfer_bench.sh "$B"
+sh tools/q4/build_q4.sh "$B" --kernels-only && sh tools/q4/build_transfer_bench.sh "$B"
 python3 "$T" identify --build "$B" --gguf "$G" --ple "$P" --out "$D/identity.json"
 ```
 

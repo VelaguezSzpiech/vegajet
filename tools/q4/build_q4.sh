@@ -3,7 +3,11 @@
 # and run tools/vj_strict_gate.py on every compiled .co code object.
 set -eu
 src=$(cd "$(dirname "$0")/../.." && pwd)
-out=${1:?usage: build_q4.sh OUTDIR}
+out=${1:?usage: build_q4.sh OUTDIR [--kernels-only]}
+case "$#:${2:-}" in
+  1:|2:--kernels-only) ;;
+  *) echo 'usage: build_q4.sh OUTDIR [--kernels-only]' >&2; exit 2 ;;
+esac
 rocm=${VEGAJET_ROCM_PATH:-/srv/dev/opt/therock-7.12}
 mkdir -p "$out"
 export src out rocm
@@ -31,6 +35,13 @@ xargs -P "${JOBS:-4}" -I{} sh -ec '
 for f in "$out"/*.co; do
   VEGAJET_ROCM_PATH="$rocm" python3 "$src/tools/vj_strict_gate.py" "$f"
 done
+
+# Cross-build and gate the real device objects independently of the optional
+# engine host. This arm does not weaken/bypass any device or thermal check.
+if [ "${2:-}" = "--kernels-only" ]; then
+  echo "BUILT AND GATED: native gfx906 modules"
+  exit 0
+fi
 
 nice -n 19 "$rocm/lib/llvm/bin/clang++" -O2 -std=c++20 -Wall -Wextra -Wno-unused-function \
     -I"$src" -I"$rocm/include" \
