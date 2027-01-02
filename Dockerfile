@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Multi-stage build.
-#   docker build --target cpu-ci .   -> CPU-only build + full ctest + privacy audit (no ROCm, no devices)
+#   docker build --target cpu-ci .   -> CPU-only build + full ctest + source-only privacy audit (no ROCm, no devices)
 #   docker build --target rocm .     -> build inside a ROCm development image for gfx906 hosts
 # UNQUALIFIED GPU build candidate, not a compiler match or a supported image.
 # Require full gfx906 HSACO/ISA and device qualification before publishing a digest.
@@ -9,17 +9,18 @@ ARG ROCM_IMAGE=rocm/dev-ubuntu-24.04:6.4.1
 FROM ubuntu:24.04 AS cpu-ci
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential cmake ninja-build git python3 ca-certificates && \
+        build-essential cmake ninja-build git python3 python3-numpy ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 RUN useradd --create-home --shell /bin/bash builder
 WORKDIR /src
 COPY --chown=builder:builder . .
 USER builder
+# Build context has no .git; full history must be audited separately in a checkout.
+RUN bash tools/privacy_audit.sh --source-only
 RUN cmake -S . -B build-cpu -G Ninja -DVEGAJET_CPU_ONLY=ON -DCMAKE_BUILD_TYPE=Release && \
     cmake --build build-cpu -j"$(nproc)" && \
     ctest --test-dir build-cpu --output-on-failure && \
-    python3 -m unittest discover -s tests -p 'test_tools*.py' && \
-    if [ -d .git ]; then tools/privacy_audit.sh; fi
+    python3 -m unittest discover -s tests -p 'test_tools*.py'
 
 FROM ${ROCM_IMAGE} AS rocm
 RUN apt-get update && apt-get install -y --no-install-recommends \

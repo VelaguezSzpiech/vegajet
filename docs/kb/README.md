@@ -7,6 +7,8 @@
 - [Local optimization loop](LOOP.md): `tools/vj_loop.py`, the per-spec entry point for spec selection, workers, review, knob sweeps and judging.
 - The judge writes `state/vj_opt.db` and regenerates the local `EXPERIMENT_LEDGER.tsv` (40 newest results) and `DEAD_ENDS.md` (seed plus 12 measured rejections). SQLite is the full history. These outputs and `runs/` are not tracked.
 
+- [Cross-harness run handoffs](HANDOFFS.md): short public evidence and next actions for reports. `python3 tools/kb/search.py TOPIC --include-handoffs` searches these alongside the curated historical KB. Read `docs/kb/handoffs/*.jsonl` or run `python3 tools/vj_handoff.py report` in a fresh checkout.
+
 ## Grade a change
 
 ```sh

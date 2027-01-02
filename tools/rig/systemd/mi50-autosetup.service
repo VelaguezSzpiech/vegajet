@@ -1,0 +1,13 @@
+[Unit]
+Description=Dynamic 2-to-3 AMD MI50 (gfx906) VBIOS Parity, ACS, UPP power-cap (gpu-power.conf)/1140MHz, HBM2 Timings & Topology Emitter
+After=systemd-modules-load.service local-fs.target
+Before=mi50-guard.service mi50-power-cap.service mi50-clock-lock.service vifted.service coolercontrold.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mi50-autosetup.sh
+RemainAfterExit=yes
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

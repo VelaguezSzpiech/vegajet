@@ -1,0 +1,13 @@
+[Unit]
+Description=One-shot Lever 6 Post-Reboot MI50 P2P Verification and Agent Auto-Resume
+After=mi50-autosetup.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/srv/dev/projects/mi50-clean/.post_reboot_p2p_pending
+
+[Service]
+Type=oneshot
+ExecStart=/srv/dev/projects/mi50-clean/scripts/p2p_unlock/postboot_verify_p2p.sh
+TimeoutStartSec=1200
+
+[Install]
+WantedBy=multi-user.target

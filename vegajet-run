@@ -165,6 +165,9 @@ def build(a):
         run(["sh", REPO / "tools/q4/build_q4.sh", out], env=env)
         run(["sh", REPO / "tools/q4/build_serve.sh", out], env=env)
     elif a.name == "hy41":
+        absent = [k for k in ("VEGAJET_HY41_PIN", "HY41_WATCH_UID") if not env.get(k)]
+        if absent:
+            die(f"set {' and '.join(absent)} first, see docs/models/HY41.md")
         run(["bash", REPO / "tools/hy41/build_hy41.sh", out], env=env)
     elif a.name == "mistral-nano":
         if a.long_swarm:
@@ -249,10 +252,12 @@ def command(a):
             die("hy41 context must be a multiple of 128 within 4096..1048576")
         if a.chats != 1 or a.turbo:
             die("hy41 backend supports one active session and native precision only")
+        if not (b / "runtime.sha256").is_file():
+            die(f"hy41 is not built in {b}. Run: ./vegajet-run build hy41 (docs/models/HY41.md)")
         if subprocess.call(["sha256sum", "-c", "--quiet", "runtime.sha256"], cwd=b):
             die("invalid HY41 runtime manifest")
         if subprocess.call([sys.executable, "-B", b / "resolve.py", d]):
-            die("invalid pinned HY41 assets")
+            die(f"invalid pinned HY41 assets. First use: python3 {b}/resolve.py --create {d}")
         hy41_decode_trial(a, b, env)
         if a.trace_committed or a.reset_far_padding:
             if (b / "diagnostic").read_text().strip() != "1":

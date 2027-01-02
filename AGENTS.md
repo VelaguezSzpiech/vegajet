@@ -13,6 +13,7 @@ When sources disagree, the higher one wins:
 ## Rules
 - Use the [agent skills index](.agents/skills/README.md) to choose a parent guide, then follow its links to the references for your task.
   Treat skills as guidance, not permission to override rig policy or your assigned scope.
+- For implementation and test work in **any harness**, start a [public-safe run handoff](docs/kb/HANDOFFS.md) before the first change, append measured wins, failures and blockers as they happen, and finish with the next action. Link the record from the PR/report. In a restricted worker worktree the **coordinator** records outside the judged diff.
 - Use [`docs/kb/`](docs/kb/) for measured ceilings, experiment history, and known dead ends.
 - Run optimization work through `tools/vj_loop.py` ([LOOP](docs/kb/LOOP.md)); grade changes with `tools/vj_judge.py --tier N`.
 - Keep execution model-agnostic: derive decisions from metadata and descriptors, not model names.
@@ -24,8 +25,10 @@ When sources disagree, the higher one wins:
 | Need | Path |
 |---|---|
 | Testing without an MI50 (cloud agents) | [`docs/OFFLINE_TESTING.md`](docs/OFFLINE_TESTING.md), `tools/irongate/selftest.py` |
+| Swarms, loops, Pi, Vibe, `vj`, `gpuq` | [`tools/AGENT_TOOLS.md`](tools/AGENT_TOOLS.md), setup: `tools/setup_agent_tools.sh` |
 | What was already tried | `python3 tools/kb/search.py WORDS` |
 | Working notes, logs and skills of the development machine | [vegajet-workshop](https://github.com/VelaguezSzpiech/vegajet-workshop), a separate repository |
+| Draft model training | [torchspec-vegajet](https://github.com/VelaguezSzpiech/torchspec-vegajet), a fork of TorchSpec |
 | Repository layout | [`REPO_MAP.md`](REPO_MAP.md) |
 | Build presets (CPU, ASan, gfx906/gfx908 GPU) | `CMakePresets.json` (`cpu-release`, `cpu-asan`, `gpu-gfx906`, ...) |
 | C++ tests | `tests/`, registered with `vj_test(...)` in `CMakeLists.txt`; run `ctest` in a build dir |

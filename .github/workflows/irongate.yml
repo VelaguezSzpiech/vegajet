@@ -3,27 +3,38 @@
 name: IronGate simulator
 on:
   push:
-    paths: ["tools/irongate/**", "tools/kb/**", ".github/workflows/irongate.yml"]
+    branches: [main]
+    paths: ["tools/irongate/**", "tools/kb/**", "tools/iron_rule/**", "tests/test_irongate_ci_gate.py", ".github/workflows/irongate.yml"]
   pull_request:
-    paths: ["tools/irongate/**", "tools/kb/**", ".github/workflows/irongate.yml"]
+    paths: ["tools/irongate/**", "tools/kb/**", "tools/iron_rule/**", "tests/test_irongate_ci_gate.py", ".github/workflows/irongate.yml"]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: irongate-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   selftest:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ llvm python3-numpy
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ llvm python3-numpy python3-msgpack
+      - name: Fail-closed gate regression checks
+        run: /usr/bin/python3 -m unittest tests.test_irongate_ci_gate
+      - name: Verify sealed static catalogs
+        run: /usr/bin/python3 tools/iron_rule/tests/test_sealed_catalog.py
       - name: Values and measured cases
         run: /usr/bin/python3 tools/irongate/selftest.py
       - name: One kernel from the command line
         run: /usr/bin/python3 tools/irongate/kernel.py tools/irongate/tests/values.hsaco flags --groups 1 --block 64 --args rnd:256,rnd:256,buf:4096
       - name: Knowledge base
         run: /usr/bin/python3 tools/kb/search.py activation staging -n 3
-      - name: Compile a gfx906 kernel without a GPU and run it
+      - name: Compile gfx906 kernels without a GPU and verify their results
         run: |
           sudo apt-get install -y hipcc libamdhip64-dev
-          HIP_PLATFORM=amd hipcc -O3 --offload-arch=gfx906 --cuda-device-only --no-gpu-bundle-output -o /tmp/b.hsaco tools/irongate/tests/barrier_early.hip
-          /usr/bin/python3 tools/irongate/kernel.py /tmp/b.hsaco
+          for test in values barrier_early; do
+            HIP_PLATFORM=amd hipcc -O3 --offload-arch=gfx906 --cuda-device-only --no-gpu-bundle-output -o "$RUNNER_TEMP/$test.hsaco" "tools/irongate/tests/$test.hip"
+            /usr/bin/python3 "tools/irongate/tests/test_$test.py" --code-object "$RUNNER_TEMP/$test.hsaco"
+          done

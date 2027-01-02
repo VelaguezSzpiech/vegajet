@@ -36,7 +36,7 @@ See [docs/SWARM.md](docs/SWARM.md) for the complete 4-tier local swarm architect
 
 Measured on one rig in December 2026; the linked guides give the conditions. All need exactly three MI50 32 GB cards with large BAR, forced airflow and 64 GB of host RAM. Compiled and tested with TheRock ROCm 7.12; set `VEGAJET_ROCM_PATH` to yours.
 
-**No MI50?** [Test ideas and kernels on any CPU](docs/OFFLINE_TESTING.md) with the [simulator](tools/irongate/README.md). Notes, logs, agent skills and MRI recordings from building these engines are in **[vegajet-workshop](https://github.com/VelaguezSzpiech/vegajet-workshop)**.
+**No MI50?** [Test ideas and kernels on any CPU](docs/OFFLINE_TESTING.md) with the [simulator](tools/irongate/README.md). Notes, logs, agent skills and MRI recordings from building these engines are in **[vegajet-workshop](https://github.com/VelaguezSzpiech/vegajet-workshop)**. Swarm, loop and GPU queue tools: [tools/AGENT_TOOLS.md](tools/AGENT_TOOLS.md). Draft model training: [torchspec-vegajet](https://github.com/VelaguezSzpiech/torchspec-vegajet).
 
 **Tune them further:** [Iron Rule](tools/iron_rule/README.md) (checks an idea offline, with specs for all four), [X-Ray](docs/VJ_XRAY.md) (finds the slowest phases), [MRI](tools/mri/README.md) (time per kernel), and the [tools map](docs/TOOLS_MAP.md).
 
@@ -144,7 +144,7 @@ Fitting the weights was the first problem. Keeping the cards busy while they exc
 |---|---|---|
 | DeepSeek development build | 3× MI50 32 GB, BAR0 peer access | Recipe E measured with `bench`; one GPU serving slot. GIGA experimental. |
 | Ornith `v0.1.x` | 2× MI50 32 GB | GPU serving. Three-card benchmarks from v0.1.1; not a three-card serving qualification. |
-| CPU tools | Linux, C++17 | Planning, tests and mock HTTP server |
+| CPU tools | Linux, modern C++ compiler (see prerequisites) | Planning, tests and mock HTTP server |
 
 No MI60 or 16 GB GPU qualification is implied.
 
@@ -173,7 +173,7 @@ Use `http://127.0.0.1:8080/v1` for OpenAI clients or omit `/v1` for Anthropic. U
 ## Hardware and host prerequisites
 
 - Linux `amdgpu`, KFD and render-node permissions. Each card needs a 32 GiB BAR0 and PCIe peer access.
-- CMake 3.18+, Ninja, C++17 and Python 3 for tests. GPU builds need Linux KFD headers and a `gfx906` toolchain with `hipcc`, `clang-offload-bundler` and `llvm-objdump`. The reference build used TheRock 7.12.
+- Use CMake 3.21+ (including presets), Ninja, and a compiler supporting C++23 and `_Float16` for the default Linux build and test suite (GCC 13+ or Clang 15+). Core code defaults to C++17; the spine and selected tests use C++20 or C++23. Python 3 and NumPy are required for the full CPU test suite (on Ubuntu, install `python3-numpy`). GPU builds additionally need Linux KFD headers and a `gfx906` toolchain with `hipcc`, `clang-offload-bundler` and `llvm-objdump`. The reference build used TheRock 7.12.
 - DeepSeek needs fast storage for the pack and original Engram shards. See the [memory budget](docs/DEEPSEEK-V41-MI50-RECIPE.md).
 
 ## Models

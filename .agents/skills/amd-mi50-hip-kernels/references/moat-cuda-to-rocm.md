@@ -20,7 +20,7 @@ description: "Port CUDA projects to ROCm/HIP and keep the port mergeable: strate
 - Shared code must be correct for both wave32 and wave64: guard lane masks, shuffles, reductions, `__ballot`, `__activemask`, and any hardcoded 32. Keep arch-specific fixes behind feature/arch guards.
 - Memory and streams: do not assume HIP zeroes allocations or that async copies synchronize implicitly. Check stream ordering, host callbacks, pinned/host-coherent memory, and peer-access semantics. See [memory and stream faults](moat/references/faults-memory-streams.md).
 - Numerics and textures: match NaN/min/max semantics, precision, rounding, coordinate/filtering behavior, and texture copy-vs-alias expectations. See [numerics](moat/references/faults-numerics.md) and [texture interop](moat/references/faults-textures-interop.md).
-- Build/link: keep the CUDA build a pure passthrough; guard headers/macros, compiler flags, runtime selection, and exported symbols. Windows and clang-cl cases live in [Windows](moat/references/windows.md) and [CMake linking](moat/references/build-cmake-link.md).
+- Build/link: keep the CUDA build a pure passthrough; guard headers/macros, compiler flags, runtime selection, and exported symbols. Windows and clang-cl cases live in [Windows](moat/references/windows.md) and [CMake strategy and linking](moat/references/strategy-a-cmake.md).
 
 ## Validation and Mergeability
 - Compile both backends; the CUDA build must still build unchanged. For shared fixes, test both wavefront sizes and both vendor paths where possible.
@@ -29,5 +29,5 @@ description: "Port CUDA projects to ROCm/HIP and keep the port mergeable: strate
 - Write up the strategy, known limitations, validation commands, and any library workarounds.
 
 ## More porting references
-- Build: [headers and macros](moat/references/build-headers-macros.md), [CMake and linking](moat/references/build-cmake-link.md), [Linux setup](moat/references/linux-host-setup.md), [build helpers](moat/assets/).
+- Build: [compatibility headers, macros, and CMake linking](moat/references/strategy-a-cmake.md), [Linux setup](moat/references/linux-host-setup.md), [build helpers](moat/assets/).
 - Review: [diagnosis](moat/references/diagnosis.md), [wavefront faults](moat/references/faults-wavefront.md), [platform limits](moat/references/platform-limits.md), [naming](moat/references/naming.md), [evaluation cases](moat/evals/).
