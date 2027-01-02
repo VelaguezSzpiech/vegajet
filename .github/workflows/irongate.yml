@@ -3,12 +3,17 @@
 name: IronGate simulator
 on:
   push:
+    branches: [main]
     paths: ["tools/irongate/**", "tools/kb/**", "tools/iron_rule/**", "tests/test_irongate_ci_gate.py", ".github/workflows/irongate.yml"]
   pull_request:
     paths: ["tools/irongate/**", "tools/kb/**", "tools/iron_rule/**", "tests/test_irongate_ci_gate.py", ".github/workflows/irongate.yml"]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: irongate-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   selftest:
     runs-on: ubuntu-24.04

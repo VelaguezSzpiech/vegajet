@@ -1097,6 +1097,90 @@ int main() {
         std::printf("[spec_cascade] %-6s sweep:%s\n", st.name, line.c_str());
     }
 
+    // Measured smart-v2 must recover from a stale slow-verify table without
+    // repeatedly forcing expensive probes when the slow regime is genuine.
+    {
+        DepthCostConfig cfg;
+        cfg.enabled = cfg.k0_verify_row = cfg.k0_m1 = cfg.smart_v2 = true;
+        cfg.reprobe_every = 8;
+        cfg.probe_k = 1;
+        const float high[5] = {.95f, .90f, .85f, .80f, .75f};
+        const float low[5] = {.30f, .20f, .10f, .05f, .01f};
+        auto poison = [](CostAwareDepthGovernor& gov) {
+            gov.observe_verify(1, 10.0);
+            for (unsigned m = 2; m <= 6; ++m) gov.observe_verify(m, 600.0);
+            gov.observe_accept(5, 0);
+            gov.observe_accept(5, 0);
+        };
+        auto tick = [&](CostAwareDepthGovernor& gov, const float* p, bool slow) {
+            const auto d = gov.wants_dspark_proposal() ? gov.choose(5, p, 5) : gov.choose_raw();
+            if (d.k) gov.observe_cycle(false, d.k, slow ? 0u : d.k, slow ? 600.0 : 11.0, 2.0);
+            else gov.observe_verify(1, 10.0);
+            return d;
+        };
+        CostAwareDepthGovernor disabled(cfg);
+        poison(disabled);
+        for (int i = 0; i < 128; ++i) VJ_CHECK(tick(disabled, high, false).k == 0u);
+        cfg.recover_stale = true;
+        CostAwareDepthGovernor warm(cfg);
+        poison(warm);
+        unsigned first = 0, profitable = 0;
+        for (unsigned i = 1; i <= 128; ++i) {
+            const auto d = tick(warm, high, false);
+            if (d.k) { if (!first) first = i; ++profitable; }
+        }
+        VJ_CHECK(first >= 8u && first <= 12u && profitable > 100u);
+        VJ_CHECK(warm.verify_ms(2) < 12.0);
+        CostAwareDepthGovernor sustained(cfg);
+        poison(sustained);
+        unsigned probes = 0;
+        for (unsigned i = 0; i < 128; ++i) {
+            const auto d = tick(sustained, high, true);
+            if (d.k) { VJ_CHECK(d.k == 1u && d.probe); ++probes; }
+        }
+        VJ_CHECK(probes > 0u && probes <= 4u);
+        // After the slow phase actually ends, a bounded real probe refreshes
+        // the stale cost even though the earlier high estimates stayed high.
+        first = 0;
+        for (unsigned i = 1; i <= 256; ++i) {
+            if (tick(sustained, high, false).k && !first) first = i;
+        }
+        VJ_CHECK(first > 0u && first <= 256u && sustained.verify_ms(2) < 12.0);
+        CostAwareDepthGovernor uncertain(cfg);
+        poison(uncertain);
+        for (int i = 0; i < 128; ++i) VJ_CHECK(tick(uncertain, low, false).k == 0u);
+        // An ordinary paid probe must not count as a recovery. A shortened prefix, serial
+        // fallback or missing draft clock may commit tokens, but cannot refresh either cost bin.
+        VJ_CHECK(!disabled.recovery_attempts() && !disabled.recovery_measured());
+        VJ_CHECK(warm.recovery_measured() > 0 && warm.recovery_profitable() == warm.recovery_measured());
+        for (unsigned mode = 0; mode != 5; ++mode) {
+            auto wide = cfg; wide.probe_k = mode == 0 ? 3 : 1;
+            CostAwareDepthGovernor g(wide);
+            poison(g);
+            for (unsigned n = 0; n < 128; ++n) {
+                auto d = g.wants_dspark_proposal() ? g.choose(5, high, 5) : g.choose_raw();
+                if (d.recovery) {
+                    VJ_CHECK(d.probe && d.k == wide.probe_k);
+                    g.observe_cycle(false, mode == 0 ? 1u : d.k, 0, mode == 4 ? NAN : 11.0,
+                                    mode == 2 ? 0.0 : mode == 3 ? NAN : 2.0, 0u, mode != 1);
+                } else if (!d.k) { g.observe_verify(1, 10.0); }
+            }
+            VJ_CHECK(g.recovery_attempts() > 0 && g.recovery_attempts() <= 4 && !g.recovery_measured());
+            VJ_CHECK(!g.recovery_profitable() && g.verify_ms(2) == 600.0 && g.verify_ms(4) == 600.0);
+            g.reset(); VJ_CHECK(!g.recovery_attempts() && !g.recovery_measured() && !g.recovery_profitable());
+        }
+        cfg.fixed_cost = true;
+        VJ_CHECK(!CostAwareDepthGovernor(cfg).config().recover_stale);
+        cfg.fixed_cost = false;
+        cfg.smart_v2 = false;
+        VJ_CHECK(!CostAwareDepthGovernor(cfg).config().recover_stale);
+        cfg.smart_v2 = true;
+        CostAwareDepthGovernor capped(cfg);
+        poison(capped);
+        for (int i = 0; i < 16; ++i) VJ_CHECK(capped.choose(0, high, 5).k == 0u);
+        checks += 30;
+    }
+
     // --- throughput-aware dynamic draft depth (cost-aware k*, k=0 raw M=1 fallback, hysteresis/re-probe) ---
     {
         // Seed table: C(0)=9.37 ms raw M=1 (no DSpark launch), ver(3..6) = 19.8/21.6/24.3/25.4, ds=2.7 ms.
@@ -1285,6 +1369,7 @@ int main() {
             unsetenv(kDepthGovHystEnv);
             unsetenv(kDepthGovProbeEnv);
             unsetenv(kDepthGovProbeKEnv);
+            unsetenv(kDepthGovRecoveryEnv);
             unsetenv(kDepthGovRawMsEnv);
             unsetenv("VJ_DS41_DSPARK");
         };
@@ -1302,6 +1387,11 @@ int main() {
         VJ_CHECK(setenv(kDepthGovHystEnv, "0.10", 1) == 0 && std::fabs(depth_gov_from_env().hysteresis - 0.10) < 1e-12);
         VJ_CHECK(setenv(kDepthGovProbeEnv, "1", 1) == 0 && depth_gov_from_env().force_probe);
         VJ_CHECK(setenv(kDepthGovProbeKEnv, "3", 1) == 0 && depth_gov_from_env().probe_k == 3u);
+        VJ_CHECK(!depth_gov_from_env().recover_stale);
+        VJ_CHECK(setenv(kDepthGovRecoveryEnv, "1", 1) == 0 && depth_gov_from_env().recover_stale);
+        VJ_CHECK(setenv(kDepthGovRecoveryEnv, "0", 1) == 0 && !depth_gov_from_env().recover_stale);
+        VJ_CHECK(setenv(kDepthGovRecoveryEnv, "bad", 1) == 0 && !depth_gov_from_env({}, &dgnote).recover_stale && !dgnote.empty());
+        VJ_CHECK(unsetenv(kDepthGovRecoveryEnv) == 0);
         VJ_CHECK(setenv(kDepthGovRawMsEnv, "9.5", 1) == 0 && std::fabs(depth_gov_from_env().raw_ms - 9.5) < 1e-12);
         VJ_CHECK(setenv(kDepthGovProbeKEnv, "99", 1) == 0 && depth_gov_from_env({}, &dgnote).probe_k == 1u && !dgnote.empty());
         clear_dg();

@@ -30,6 +30,10 @@ def connect():
     root = Path(os.environ.get('SWARM_STATE_DIR') or base/'swarm-work'/('metrics-'+str(os.getuid())))
     root.mkdir(mode=0o700,parents=True,exist_ok=True)
     db = sqlite3.connect(root/'admission.sqlite',timeout=10)
+    # Every call commits three times. WAL keeps the file consistent without a disk flush per commit, which on a
+    # busy disk took longer than the calls and let only one run at a time.
+    db.execute('pragma journal_mode=wal')
+    db.execute('pragma synchronous=normal')
     db.executescript("""
         create table if not exists jobs(id text primary key, engine text, pid int, birth text,
             queued real, started real, size int, prefix text);

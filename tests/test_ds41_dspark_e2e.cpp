@@ -1832,6 +1832,30 @@ int main(int argc, char** argv) {
         REQUIRE(std::abs(p.argmax_logp() + std::log1p(std::exp(-1.))) < 1e-14);
         return run(true, argv[2], true, nullptr, true, argv[1]);
     }
+    if (argc == 3 && std::strcmp(argv[1], "--recovery-linear") == 0) {
+        std::string why;
+        // Use the real generate/verify/commit entry, never fake elapsed host timings here.
+        // Recovery activation and backoff with controlled clocks are tested in test_spec_cascade.
+        setenv("VJ_DS41_VERIFY_TREE", "0", 1);
+        setenv("VEGAJET_SPEC_CASCADE", "0", 1);
+        setenv("VEGAJET_PREFIX_CACHE", "0", 1);
+        setenv("VJ_DS41_ROUND_POLICY_V2", "0", 1);
+        setenv("VJ_DS41_DSPARK_SMART_EXIT", "1", 1);
+        setenv("VJ_DS41_SMART_EXIT_V2", "1", 1);
+        setenv("VJ_DS41_DEPTH_GOV", "1", 1);
+        setenv("VJ_DS41_VERIFY_M1_K0", "1", 1);
+        setenv("VJ_DS41_DEPTH_GOV_RAW_STEP", "0", 1);
+        setenv("VJ_DS41_DEPTH_GOV_FIXED_COST", "0", 1);
+        std::vector<int32_t> control, trial;
+        setenv("VJ_DS41_DEPTH_GOV_RECOVERY", "0", 1);
+        REQUIRE(!run(true, argv[2], true, nullptr, true, "--tree-off", &control));
+        setenv("VJ_DS41_DEPTH_GOV_RECOVERY", "1", 1);
+        REQUIRE(!run(true, argv[2], true, nullptr, true, "--tree-off", &trial));
+        REQUIRE(trial == control && trial.size() == size_t(ve::kTreeTokens) && trial.front() == 5103);
+        for (size_t j = 1; j < trial.size(); ++j) REQUIRE(trial[j] == ve::DsparkMock::truth(uint32_t(j + 1)));
+        std::printf("Recovery mock: %zu token IDs identical (off == on == greedy oracle)\n", trial.size());
+        return 0;
+    }
     if (argc == 3 && std::strcmp(argv[1], "--smart-v2") == 0) {
         std::string why;
         std::vector<int32_t> baseline, trial;

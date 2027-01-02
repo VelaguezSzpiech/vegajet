@@ -91,7 +91,7 @@ GPU validation in this alpha means the supported two-card configuration. If you 
 
 ## Style
 
-- C++17 (the CMake standard), 4-space indent, 120 columns, `#pragma once`.
+- C++17 by default (selected spine and test targets use C++20 or C++23), 4-space indent, 120 columns, `#pragma once`.
 - For new project-owned C++ sources use `// SPDX-License-Identifier: AGPL-3.0-only`.
 - Headers say what a component does and what it guarantees. Comments explain why, not what.
 - Validate bad input with errors, not asserts. Never put work with side effects inside `assert()`.
