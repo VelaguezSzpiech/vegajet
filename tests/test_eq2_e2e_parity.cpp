@@ -148,12 +148,12 @@ void write_row(Plane& p, uint32_t row, const QRow& global, uint32_t col_offset) 
         uint8_t* block = code_row + (c / 32u) * (q4 ? 16u : 12u);
         if (q4) {
             // Column c is byte c % 16: columns 0..15 hold the low nibbles, 16..31 the high nibbles.
-            const uint8_t u = static_cast<uint8_t>(code + 8) & 0x0Fu;
+            const uint8_t u = static_cast<uint8_t>(code) & 0x0Fu;  // two's complement, as the repacker and the kernel
             uint8_t& byte = block[in_group % 16u];
             if (in_group >= 16u) byte = static_cast<uint8_t>((byte & 0x0Fu) | (u << 4));
             else byte = static_cast<uint8_t>((byte & 0xF0u) | u);
         } else {
-            const uint32_t u8 = static_cast<uint8_t>(code + 4) & 0x7u;
+            const uint32_t u8 = static_cast<uint8_t>(code) & 0x7u;
             const uint32_t lw = (in_group / 16u) * 4u + ((in_group % 16u) / 4u);
             const uint32_t ls = 2u * (in_group % 4u);
             block[lw] = static_cast<uint8_t>((block[lw] & ~(0x3u << ls)) | ((u8 & 0x3u) << ls));
@@ -176,12 +176,12 @@ float dot_row(const Plane& p, uint32_t row, const Q8Vec& act) {
             int32_t w;
             if (q4) {
                 const uint8_t byte = block[c % 16u];
-                w = (c >= 16u) ? (byte >> 4) - 8 : (byte & 0x0Fu) - 8;
+                w = static_cast<int32_t>(((c >= 16u) ? (byte >> 4) : (byte & 0x0Fu)) ^ 8u) - 8;
             } else {
                 const uint32_t lw = (c / 16u) * 4u + ((c % 16u) / 4u);
                 uint32_t u = (block[lw] >> (2u * (c % 4u))) & 0x3u;
                 if (block[8u + c / 8u] & (1u << (c % 8u))) u |= 0x4u;
-                w = static_cast<int32_t>(u) - 4;
+                w = static_cast<int32_t>(u ^ 4u) - 4;
             }
             d += w * static_cast<int32_t>(act.q[g * 32u + c]);
         }

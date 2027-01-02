@@ -24,7 +24,7 @@ SCHEMA = 'lifted_math.schema.json'
 HOST_SPEC_ID = 'host_cpu_ram_pcie'
 SAFE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]*')
 # Review changes to this trust anchor separately from generated specs.
-LOCK_SHA256 = 'c2820e1bb974bc88378277790bff198475419bbcff21ff902665114d92e0bc00'
+LOCK_SHA256 = '3f63875cc05292db319383baf9bc5c3f02373e9c4dd904d2e0a5e26db1ccb978'
 
 
 class SpecNotFoundError(FileNotFoundError):

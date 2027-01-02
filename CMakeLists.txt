@@ -1654,6 +1654,11 @@ vj_test(test_ds41_prefill_m256_oracle)
 vj_test(test_ds41_ep3_moe_cpu)
 vj_test(test_ds41_ep3_fitq_packets)
 vj_test(test_ds41_kapatch_contract)
+# The host oracle uses standard assert; retain every check in Release builds.
+target_compile_options(test_ds41_kapatch_contract PRIVATE -UNDEBUG)
+set_tests_properties(test_ds41_kapatch_contract PROPERTIES ENVIRONMENT "VJ_DS41_GPU_KAPATCH=0")
+add_test(NAME test_ds41_kapatch_contract_enabled COMMAND test_ds41_kapatch_contract)
+set_tests_properties(test_ds41_kapatch_contract_enabled PROPERTIES TIMEOUT 600 ENVIRONMENT "VJ_DS41_GPU_KAPATCH=1")
 vj_test(test_ds41_fitq_gu_cpu)
 vj_test(test_ds41_fitq_down_h128_cpu)
 vj_test(test_ds41_raw_down_h128_cpu)
@@ -2405,6 +2410,9 @@ target_compile_options(test_ds41_dspark_smart_exit PRIVATE -UNDEBUG)
 add_test(NAME test_ds41_smart_exit_v2_mock COMMAND test_ds41_dspark_e2e --smart-v2
          "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/dspark_shortlist_32k.bin")
 set_tests_properties(test_ds41_smart_exit_v2_mock PROPERTIES TIMEOUT 600)
+add_test(NAME test_ds41_recovery_linear_mock COMMAND test_ds41_dspark_e2e --recovery-linear
+         "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/dspark_shortlist_32k.bin")
+set_tests_properties(test_ds41_recovery_linear_mock PROPERTIES TIMEOUT 600)
 vj_test(test_ds41_prose_tree)
 vj_test(test_ds41_round_policy_cpu)
 add_test(NAME test_ds41_round_policy_mock COMMAND test_ds41_dspark_e2e --round-v2
@@ -2511,6 +2519,10 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p "test_swarm_router*.py"
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(test_swarm_router PROPERTIES ENVIRONMENT "VJ_MOCK_SERVE=$<TARGET_FILE:vj_mock_serve>")
+    if(UNIX)
+        add_test(NAME test_swarm_plan COMMAND ${Python3_EXECUTABLE} -B -m unittest tests.test_vj_swarm_plan
+                 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    endif()
     add_test(NAME test_regression_gate
              COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p "test_regression_gate*.py"
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
@@ -2519,6 +2531,11 @@ if(Python3_FOUND)
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(test_cli_e2e PROPERTIES
              ENVIRONMENT "VEGAJET_BIN=$<TARGET_FILE:vegajet>;VJ_MINI_GGUF=$<TARGET_FILE:vj_mini_gguf>")
+    # Also run public handoff/KB interoperability in the standard offline CTest path.
+    add_test(NAME test_vj_handoff
+             COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -s tests -p test_vj_handoff.py
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    set_tests_properties(test_vj_handoff PROPERTIES LABELS "offline;tooling")
     add_test(NAME test_cli_reference
              COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p "test_cli_reference*.py"
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

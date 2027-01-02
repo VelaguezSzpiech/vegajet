@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import sqlite3
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workload
+import swarm_plan
 from swarm_delegate import detect_model
 from effort import VALID_EFFORTS, normalize_effort
 
@@ -168,10 +170,20 @@ def call_pi_rpc(prompt, cwd, env, model_spec=None, effort="max", timeout=600):
             for blk in ev["message"].get("content") or []:
                 if isinstance(blk, dict) and blk.get("type") == "text":
                     text_parts.append(blk.get("text", ""))
-    return {"text": "\n".join(text_parts).strip(), "rc": proc.returncode, "stderr": err[-300:]}
+    reply = {"text": "\n".join(text_parts).strip(), "rc": proc.returncode, "stderr": err[-300:]}
+    if proc.returncode:
+        reply["error"] = err[-300:].strip() or f"pi exit {proc.returncode}"
+    return reply
 
 
 def cmd_fanout(a):
+    plan = getattr(a, "handoff_plan", None)
+    if plan is not None:
+        try:
+            swarm_plan.check_existing(plan)
+        except (ValueError, OSError, sqlite3.Error):
+            print("handoff plan unavailable; init it before starting workers", file=sys.stderr)
+            return 2
     run_id = f"fanout-{uuid.uuid4().hex[:8]}"
     out_dir = Path(a.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -184,6 +196,13 @@ def cmd_fanout(a):
     def run_one(idx):
         with IsolatedWorkspace(run_id, f"w{idx}", repo=a.repo) as ws:
             env = {**os.environ, "SCCACHE_DIR": str(SCCACHE_DIR), "SCCACHE_BASEDIRS": str(ws)}
+            for capability in ("VJ_SWARM_PLAN", "VJ_SWARM_WORKER", "VJ_SWARM_PLAN_CLI"):
+                env.pop(capability, None)  # a nested fanout must opt in afresh
+            if plan is not None:
+                # Explicit capability for local shell/Pi workers and verification gates.
+                # Do not place scratchpad text in any prompt, request, or telemetry.
+                env.update(VJ_SWARM_PLAN=plan, VJ_SWARM_WORKER=str(idx),
+                           VJ_SWARM_PLAN_CLI=str(Path(__file__).resolve().parents[2] / "vegajet-run"))
             if a.runner == "cmd":
                 r = subprocess.run(
                     ["bash", "-c", a.worker_cmd.replace("{}", str(idx))],
@@ -218,9 +237,18 @@ def cmd_fanout(a):
     failures = [dict(id=r["worker"],task=goal,reproducer=r["notes"]) for r in results if not r["ok"]]
     (out_dir/"failures.jsonl").write_text("".join(json.dumps(r)+"\n" for r in failures))
     summary = {"performance": perf, "run_id": run_id, "model": a.model, "effort": eff, "winner": winner, "results": results}
+    plan_ok = True
+    if plan is not None:
+        ok = sum(r["ok"] for r in results)
+        status = "passed verification" if a.verify else "completed (no verification requested)"
+        try:
+            summary["plan_receipt"] = swarm_plan.append_receipt(plan, f"{run_id}: {ok}/{len(results)} workers {status}.")
+        except (ValueError, OSError, sqlite3.Error):
+            plan_ok = False
+            summary["plan_error"] = "receipt not saved; worker artifacts are retained"
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2))
-    return 0 if winner else 1
+    return 0 if winner and plan_ok else 1
 
 
 def cmd_relay(a):
@@ -312,6 +340,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="swarm", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
 
+    swarm_plan.register(sub)
+
     metrics = sub.add_parser("metrics",help="local aggregate timing and usage counters")
     metrics.add_argument("--seconds",type=int,default=300)
     metrics.set_defaults(func=lambda a: print(json.dumps(workload.report(a.seconds),indent=2)))
@@ -330,6 +360,7 @@ def main(argv=None):
     f.add_argument("--runner", choices=("delegate", "pi-rpc", "cmd"), default="delegate")
     f.add_argument("--pi-model", help="model id for --runner pi-rpc")
     f.add_argument("--worker-cmd", help="shell command for --runner cmd (testing/custom)")
+    f.add_argument("--handoff-plan", metavar="NAME", help="private existing plan for local workers + count-only completion receipt")
     f.set_defaults(func=cmd_fanout)
 
     r = sub.add_parser("relay", help="clean-room iterative loop wiping scratch/context between legs")

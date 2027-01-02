@@ -1,16 +1,18 @@
 """test_barrier_early.py: a wave that ends early must wake the rest of its group already parked at a barrier.
 Set SIM_DIR to test another simulator copy (default: the parent of this tests folder)."""
-import os, struct, subprocess, sys
+import os, struct, sys
 import numpy as np
 H = os.path.dirname(os.path.abspath(__file__))
 SIM = os.environ.get('SIM_DIR', os.path.dirname(H))
 sys.path.insert(0, SIM)
 os.environ['SIM_NOPAUSE'] = '1'
 import card, isa
-so = f'{H}/barrier_early.hsaco'
-if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(H + '/barrier_early.hip'):
-    subprocess.run(['hipcc', '-O3', '--offload-arch=gfx906', '--cuda-device-only', '--no-gpu-bundle-output', '-o', so, H + '/barrier_early.hip'], check=True)
-code = isa.Code(so)
+# A fresh checkout's mtimes do not identify stale checked-in fixtures. CI also
+# compiles and verifies source in a separate step, passing that exact object here.
+import argparse
+parser = argparse.ArgumentParser()
+parser.add_argument('--code-object', default=f'{H}/barrier_early.hsaco')
+code = isa.Code(parser.parse_args().code_object)
 O = 0x100000200000
 bad = 0
 

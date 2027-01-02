@@ -33,7 +33,7 @@ commands: `vegajet` on `PATH`, `VEGAJET_API_KEY`, and `MODEL` pointing at a mini
 | Kernel | Linux 7.0 on the reference rig; 4.19 or newer has the KFD GPU-memory ioctls. The kernel must be built with `CONFIG_HSA_AMD`. |
 | Driver | `amdgpu` loaded with KFD (`/sys/class/kfd/kfd/topology` exists). |
 | Device access | Read and write on `/dev/kfd` and `/dev/dri/renderD*` — usually membership in `render` and `video`. |
-| CPU build | CMake 3.21 or newer (the presets declare it; the raw build needs 3.18), Ninja, a C++17 compiler, Python 3. |
+| CPU build | CMake 3.21 or newer, Ninja, a compiler with C++23 and `_Float16` support for the default Linux tests (GCC 13+ or Clang 15+), Python 3 and NumPy (`python3-numpy` on Ubuntu). Core code defaults to C++17; selected targets use C++20 or C++23. |
 | GPU build | Additionally a ROCm or TheRock tree with `hipcc`, `clang-offload-bundler` and `llvm-objdump` (qualified on TheRock / ROCm 7.12.0), passed as `-DVEGAJET_ROCM_PATH=<prefix>`. |
 | Model | An Ornith GGUF (`qwen35moe` / `qwen3_5_moe` / `ornith`). The qualified model is Ornith-122B with a Q4_K dense trunk (UD-Q4_K_XL class, 70–74 GiB placed); VegaJet does not ship weights. |
 

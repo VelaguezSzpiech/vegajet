@@ -5,18 +5,23 @@ DATA = os.environ.get('IRONGATE_DATA', os.path.join(os.path.dirname(os.path.absp
 TABLE, T = DATA+'/cases.tsv', DATA+'/traces/'
 
 
-def load(check=True):
+def load(check=True, *, strict=False):
     out = []
     if not os.path.isfile(TABLE):
+        if strict:
+            raise FileNotFoundError('missing IronGate case table: ' + TABLE)
         return out
-    for l in open(TABLE, encoding='utf-8'):
-        l = l.rstrip('\n')
-        if not l or l.startswith('#'):
-            continue
-        n, fam, us, extra, tr = l.split('\t')
-        paths = [t if os.path.isabs(t) else T + t for t in tr.split(',') if t]
-        if paths and all(os.path.exists(p) for p in paths):
-            out.append((n, fam, float(us), float(extra), paths))
+    with open(TABLE, encoding='utf-8') as rows:
+        for l in rows:
+            l = l.rstrip('\n')
+            if not l or l.startswith('#'):
+                continue
+            n, fam, us, extra, tr = l.split('\t')
+            paths = [t if os.path.isabs(t) else T + t for t in tr.split(',') if t]
+            if paths and all(os.path.exists(p) for p in paths):
+                out.append((n, fam, float(us), float(extra), paths))
+            elif strict:
+                raise ValueError(f'{n}: missing required trace(s)')
     return out
 
 

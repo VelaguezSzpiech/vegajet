@@ -9,6 +9,6 @@
 # be moved by a rebase of a local side branch. Bump this line (to the new merge commit on main) when
 # main gains reviewed history; the commits above the new baseline are then no longer re-scanned.
 #
-# If the baseline commit is absent (shallow clone, single-commit tarball), the audit prints a note and
-# scans the working tree only instead of failing.
+# The release audit requires complete Git history and an ancestor baseline. For a source export or
+# intentional shallow checkout, explicitly run tools/privacy_audit.sh --source-only; that is not a history pass.
 baseline 8bc6001a7b881306f4a261dec0a385ec95ec78b8

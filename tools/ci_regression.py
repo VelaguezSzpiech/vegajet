@@ -187,16 +187,19 @@ def stage_build(a, rep, mode):
 def stage_selftests(a, rep):
     t0 = time.monotonic()
     bad = []
+    ran = 0
     for cmd in SELFTESTS:
         if a.self_test_inner and cmd[0].endswith("ci_regression.py"):
             continue
-        if not (a.source / cmd[0]).exists():
+        if not (a.source / cmd[0]).is_file():
+            bad.append("%s: required self-test missing" % cmd[0])
             continue
+        ran += 1
         rc, _, out = run([sys.executable, str(a.source / cmd[0])] + cmd[1:], cwd=a.source, dry=a.dry_run,
                          env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         if rc != 0:
             bad.append("%s: %s" % (cmd[0], out.strip()[-300:]))
-    rep.add("selftests", not bad, time.monotonic() - t0, "; ".join(bad) or "%d tool self-tests" % len(SELFTESTS))
+    rep.add("selftests", not bad, time.monotonic() - t0, "; ".join(bad) or "%d tool self-tests" % ran)
 
 
 def stage_privacy(a, rep):
@@ -271,6 +274,18 @@ def gpu_spec(n, selection=None):
     return "0" if n == 1 else "0-%d" % (n - 1)
 
 
+def tp_identity(metrics, n, gate_mod):
+    """Use actual execution width where available; legacy scorecards may omit identity."""
+    for key in ("meta.actual_tp", "meta.tp"):
+        if key in metrics:
+            vals = metrics[key]
+            nums = gate_mod.numeric(vals)
+            if not nums or len(nums) != len(vals) or any(v != n for v in nums):
+                return False, "%s=%s does not match TP%d" % (key, vals, n)
+            return True, "%s=%d" % (key, n)
+    return True, "TP identity not reported (legacy scorecard)"
+
+
 def evaluate(card_path, n, gate_mod, baseline=None, max_drop=2.0, parity_required=(32, 129)):
     """Gates of one scorecard -> list of {gate, ok, detail}."""
     out = []
@@ -278,6 +293,9 @@ def evaluate(card_path, n, gate_mod, baseline=None, max_drop=2.0, parity_require
         m = gate_mod.load(str(card_path))
     except (OSError, ValueError) as e:
         return [{"gate": "scorecard", "ok": False, "detail": "unreadable: %s" % e}]
+    identity_ok, identity_detail = tp_identity(m, n, gate_mod)
+    if not identity_ok:
+        return [{"gate": "scorecard", "ok": False, "detail": identity_detail, "tp": n}]
     kinds = {}
     for name, vals in m.items():
         k = gate_mod.classify(name)
@@ -308,19 +326,26 @@ def evaluate(card_path, n, gate_mod, baseline=None, max_drop=2.0, parity_require
     out.append({"gate": "parity", "ok": bool(par) and complete and not missing,
                 "detail": (", ".join("%s=%d/%d" % (nm, a_, b_) for nm, (a_, b_) in par) or "not reported") +
                           ("; informational (DEC-010, TP>=3): " + ", ".join("%s=%d/%d" % (nm, a_, b_) for nm, (a_, b_) in info)
-                           if info else "") +
+                           if info else "") + "; " + identity_detail +
                           ("; missing complete %s" % ", ".join("%d/%d" % (t, t) for t in missing) if missing else "")})
     if baseline is not None:
         if not Path(baseline).exists():
             out.append({"gate": "baseline", "ok": False, "detail": "baseline %s missing" % Path(baseline).name})
         else:
-            checks, failed = gate_mod.gate(gate_mod.load(str(baseline)), m, max_drop, tp=n)
-            bad = [c for c in checks if c["status"] == "FAIL"]
-            thr = [c for c in checks if c["kind"] == "throughput"]
-            out.append({"gate": "baseline", "ok": not failed and bool(thr),
-                        "detail": ("; ".join("%s %s" % (c["metric"], c["detail"]) for c in bad) or
-                                   "%d throughput metrics within %.1f %%" % (len(thr), max_drop)) +
-                                  ("" if thr else "; no throughput metric to compare")})
+            base_metrics = gate_mod.load(str(baseline))
+            base_ok, base_detail = tp_identity(base_metrics, n, gate_mod)
+            if not base_ok:
+                out.append({"gate": "baseline", "ok": False, "detail": base_detail})
+            else:
+                checks, failed = gate_mod.gate(base_metrics, m, max_drop, tp=n)
+                bad = [c for c in checks if c["status"] == "FAIL"]
+                thr = [c for c in checks if c["kind"] == "throughput" and c["status"] == "PASS"]
+                detail = "; ".join("%s %s" % (c["metric"], c["detail"]) for c in bad)
+                if not thr:
+                    detail = (detail + "; " if detail else "") + "no matched positive-baseline throughput metric passed"
+                elif not detail:
+                    detail = "%d throughput metrics within %.1f %%" % (len(thr), max_drop)
+                out.append({"gate": "baseline", "ok": not failed and bool(thr), "detail": detail + "; " + base_detail})
     for g in out:
         g["tp"] = n
     return out

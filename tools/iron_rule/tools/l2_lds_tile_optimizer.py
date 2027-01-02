@@ -17,9 +17,9 @@ SPECS = Path(__file__).resolve().parents[1] / 'specs'
 HW = SPECS / 'hw/3x_mi50_gfx906.json'
 MODEL = SPECS / 'models/ds41_giga_fitq_tp3.json'
 CATALOG = SPECS / 'baselines/lifted_w33_hot_catalog.json'
-LOCK = {'hw': '455c7149a06e41d752d1b1fdd102624cb3a45e8acc156db5dfff2f69bf946b56',
+LOCK = {'hw': '58921ed0f040771cfc26b0c5c3528371746b8a5cb311edb282f8998e49d144a7',
         'model': '082c5808d3bb0e8019ee71c5d41940f73bbf8e216bdcdb76da86ecf5eb7d042f',
-        'catalog': '019783558db021c1f3c7c3ce43ff5159699ee75dfa51fc472e28afae68828bf4'}
+        'catalog': '8958bee4c4d8854a61e89c0c72a5fc9ecd73ca1f518ff34aa5239bde54a21468'}
 TARGETS = {'vj_ds41_fitq_w4_gu': (11264, 8192),
            'vj_verify_dense_v5_m12_q8': (13824, 10752),
            'vj_verify_dense_v5_m12_w4a8': (13824, 10752),

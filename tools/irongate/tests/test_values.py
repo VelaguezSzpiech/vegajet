@@ -1,14 +1,16 @@
-"""test_values.py: values that earlier versions got wrong, checked against numpy. Needs hipcc for the kernels (built once)."""
-import os, struct, subprocess, sys, time
+"""test_values.py: values that earlier versions got wrong, checked against numpy. Uses the checked-in object, or --code-object PATH."""
+import os, struct, sys, time
 import numpy as np
 H = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(H))
 os.environ['SIM_NOPAUSE'] = '1'
 import card, isa
-so = f'{H}/values.hsaco'
-if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(H+'/values.hip'):
-    subprocess.run(['hipcc', '-O3', '--offload-arch=gfx906', '--cuda-device-only', '--no-gpu-bundle-output', '-o', so, H+'/values.hip'], check=True)
-code = isa.Code(so)
+# A fresh checkout's mtimes do not identify stale checked-in fixtures. CI also
+# compiles and verifies source in a separate step, passing that exact object here.
+import argparse
+parser = argparse.ArgumentParser()
+parser.add_argument('--code-object', default=f'{H}/values.hsaco')
+code = isa.Code(parser.parse_args().code_object)
 rng = np.random.default_rng(1)
 A, Bv, O = 0x100000000000, 0x100000100000, 0x100000200000
 bad = 0
