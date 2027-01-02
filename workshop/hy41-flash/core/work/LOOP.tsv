@@ -1,3 +1,0 @@
-12-25 13:08:36	1	RESULT	acc4_plain	0	0	reference dumps at 200000 and 1000000, both seeds with and without one-bit nudge, written; 623500 launches passed the address check
-12-25 13:24:24	1	RESULT	acc5_multi	0	0	start-up fault before any kernel, card 0 CPF read 0x26dc400000, no accuracy result; both missing modules gu16 and gu22 are in, slide added as 79397d42
-12-25 13:28:07	1	RESULT	acc6_multi	0	0	with slide no start-up fault; 120 given tokens at 200000 and 1000000, two seeds: 0 best tokens changed in both arms; fused arm over 3x nudge at 1 of 120 positions, full arm (+beside) at 10 of 120, largest logit difference 0.0007

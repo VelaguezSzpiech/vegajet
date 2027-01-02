@@ -1,7 +1,0 @@
-#!/bin/bash
-set -euo pipefail
-input=$(realpath "${1:?need capture blocks.bin}")
-cd "$(dirname "$0")"
-python3 -B model.py "$input" | tee realmodel.log
-./bench --cpu "$input" | tee cpureal.log
-sha256sum "$input" > captured.sha256

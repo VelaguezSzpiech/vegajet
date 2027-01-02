@@ -1,1 +1,0 @@
-bash /srv/dev/projects/hy41-flash/ffn/work/trips2/crit2.sh u48 -DVJ_HY_TWO; echo "dram 450"; export LS_PAR='{"dram": 450.0}'; bash /srv/dev/projects/hy41-flash/ffn/work/trips2/crit2.sh u48d -DVJ_HY_TWO; echo "fetch 100"; export LS_PAR='{"fetch": 100}'; bash /srv/dev/projects/hy41-flash/ffn/work/trips2/crit2.sh u48f -DVJ_HY_TWO

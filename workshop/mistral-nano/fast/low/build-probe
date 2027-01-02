@@ -1,3 +1,0 @@
-set -eu
-export TMPDIR="$B/low"
-/srv/dev/opt/therock-7.12/bin/hipcc --offload-arch=gfx906 -fuse-cuid=none -O3 -std=c++17 -I. -Iops/kernels/m5n "$B/low/probe.hip" -o "$B/low/probe" > "$B/low/probe-$1.log" 2>&1 || { tail -12 "$B/low/probe-$1.log"; exit 1; }

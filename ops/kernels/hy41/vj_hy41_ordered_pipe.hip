@@ -2,4 +2,4 @@
 // Additional value grid. Scores come from the standard split module.
 #define HY41_PIPE_ONLY
 #define HY41_TEST_PIPE
-#include "ops/kernels/vj_hy41_ordered_split.hip"
+#include "ops/kernels/hy41/vj_hy41_ordered_split.hip"

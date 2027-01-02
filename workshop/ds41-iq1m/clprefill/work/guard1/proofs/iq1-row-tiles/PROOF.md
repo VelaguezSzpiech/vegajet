@@ -1,9 +1,0 @@
-# Row tiling, not a new reduction
-
-Iron Rule `ram-prove --model ds41_iq1m_tp3 --proposal p.json`: PROVED, modeled overhead bound 27463.77 → 27107.77 us. This is not a measured step or a forecast against the nonplanar path. The current trace names the original routed blocks; this experiment is incremental to planar only. No credit at M>1.
-
-MEASURED `clunlock/work/cards/eng-inline.txt`, six resident, nsub=4 ahead: GU 29.93+10.25 us, Down 20.81+6.19. DERIVED: 6×768×5120×50/256 = 4,608,000 B Down; twice this for GU. Per eight weights one random table lookup and accumulation. The 40 GU and 36 Down groups occupy at most 40/60 and 36/60 CUs. Ideal linear fill saves 14×9.977 + 26×8.324 = 356 us. Extra table builds, two waves of workgroups and cold launches can erase it. No credit for the 64-thread sum layout.
-
-Correction after inspecting the real format pairs: layer 9 has IQ2_XXS Down, so the default OneRowM1 pair does not dispatch GU tables. Use 13×9.9767 + 26×8.324 = 346.12 us; the impact averages over all 14 GU layers. Corrected Iron Rule forecast 27117.65 us. The pre-probe receipt remains in work/row. CPU: 6,000 plans, 317,338,690 addresses checked, zero bounds failures. Real weights: 486 matrices, 1,911,029,760 weights bit-equal after permutation. Strict gate: 29/46 VGPR GU/Down, 32768 B LDS each, 3332/4252 text, no scratch. Compiler gate 13/13 launch cases VERIFIED_1TO1, including baseline. Require bitwise comparison, no spill and >120 us step gain at both positions, else reject.
-
-GU uses 12 chunks per pass instead of 36 (3 accumulators/thread), Down two disjoint 2560-row tiles. Unchanged 128-column parts, task order, FP32 evaluation and four-term tree. Four launches. A single ordinary group cannot consume the complete activation until all column groups finish. No grid spin. Do not combine launches by reordering the reduction.

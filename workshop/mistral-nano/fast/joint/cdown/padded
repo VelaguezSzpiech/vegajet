@@ -1,9 +1,0 @@
-set -eu
-cd "$B/joint/cdown"
-export VJ_ALLOW_GPU=0 TMPDIR="$PWD/tmp"
-model=(/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4/*.gguf); cap="$R/work/ten100.xSt4H2/blk10.bin"
-for m in 4 8 12; do
-for h in row plain;do
- n="padded-$m-$h"; SUMMARY="$n.json" /srv/dev/projects/irongate/sim/forecast ./probe sim "${model[0]}" "$cap" "$m" 6 0 "$h" > "$n.log" 2>&1 || true
- printf "%s " "$n"; grep -E 'expected|bitwise PASS|FAIL' "$n.log" |head -2 ||true
-done;done

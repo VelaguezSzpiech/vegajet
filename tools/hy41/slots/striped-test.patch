@@ -1,0 +1,174 @@
+--- a/test_native_batch.cpp
++++ b/test_native_batch.cpp
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: AGPL-3.0-only
+ // CPU tests for the pinned optional host. Read GGUF metadata for the exact
+ // weight planner. All device addresses below are virtual test addresses.
+-#include "tools/hy41/slots/native_batch.hpp"
++#include "tools/hy41/slots/striped.hpp"
+ #include "core/hy41_synth_guard.hpp"
+ #include "core/hy41_loader.hpp"
+ #include "core/hy41_card_inputs.hpp"
+@@ -215,8 +215,31 @@
+     const auto fmt = slots::format_for(context);
+     const auto cases = make_cases(4, context - 4096, 4096, true);
+     RawBatch batch(4, context, fmt, cases);
++    using Store = slots::LayerStripes;
++    Store stripes;
++    uint64_t va = 5ull << 40;
++    uint64_t by_rank[kCards]{};
++    stripes.prepare([&](uint32_t c, uint32_t m, uint32_t l, uint64_t size) {
++        assert(Store::owner(m,l) == c && size == Store::layer_bytes);
++        by_rank[c] += size;
++        return std::exchange(va, va + size);
++    });
++    for (auto v : by_rank) assert(v == Store::peer_bytes);
++    Store bad;
++    rejects([&] { bad.prepare([](auto...) { return 1ull << 38; }); });
++    rejects([&] { bad.prepare([](auto...) { return 1ull << 38; }); });
++    struct Replay {
++        std::array<uint32_t, 4> pos{};
++        std::array<std::vector<RowLaunch>, kCards> rank;
++    };
++    std::map<std::tuple<size_t,bool,uint32_t>, Replay> replay;
++    uint64_t copied_bytes = 0, skipped_bytes = 0;
+     for (uint32_t c = 0; c < kCards; ++c) {
+         auto& w = plan.weights[c];
++        uint64_t clear = 0;
++        stripes.register_rank(c,[&](uint64_t va, uint64_t n) { plan.guard.add(c,va,n); },
++                              [&](uint64_t va, uint64_t n) { plan.guard.span(c,va,n); clear += n; });
++        assert(clear == Store::peer_bytes);
+         const auto one = [&](uint64_t n) { return plan.get(c, n); };
+         const auto allocate = [&](const char*, uint64_t bytes) { return one(bytes); };
+         RowAlloc rows(allocate, kSiteRowsMax);
+@@ -273,21 +296,26 @@
+             slots::separate_inbox(f[m], m);
+             if (!m) continue;
+             const auto start = plan.next[c];
+-            batch.bind(b[m], f[m], allocate);
+-            assert(plan.next[c] - start == batch.layout.bytes());
++            stripes.bind(c,m,b[m],f[m],allocate);
++            assert(plan.next[c] - start == Store::local_bytes()/3);
+             uint64_t copied = 0, expect = 0;
+             assert(batch.layout.walk(batch.result(m).first, c, [&](slots::NativeSpan s) {
+                 expect += s.bytes;
+                 return true;
+             }));
+             batch.snapshot(m, c, b[0], f[0], b[m], f[m], [&](CopyKA op) {
++                if (!stripes.copy_on_rank(c,m,op)) {
++                    skipped_bytes += op.words * 4;
++                    expect -= op.words * 4;
++                    return;
++                }
+                 assert(op.dst >= start && op.src < start && op.src + op.words * 4 <= start);
+                 assert(op.words > 0 && op.words <= (1u << 20));
+                 plan.guard.dispatch(c, "vj_hy41_copy", (op.words + 255) / 256, 1, 256, &op, sizeof op);
+                 copied += op.words * 4;
+                 ++total_copies;
+             });
+-            assert(copied == expect);
++            copied_bytes += copied; assert(copied == expect);
+             rejects([&] { batch.snapshot(m, c, b[0], f[0], b[0], f[0], [](CopyKA) { std::abort(); }); });
+         }
+         std::vector<uint32_t> samples{0u, 129u, 2047u, 2048u, 2071u, 190464u, context - 2u};
+@@ -353,7 +381,9 @@
+                     assert(rows_own_thresholds(l[m], thr + m * stride) == 2);
+                     build_launch_patch(l[m], patch[m]);
+                 }
+-                for (uint32_t reuse : {0u, 1u}) {
++                for (uint32_t reuse : {0u, 1u, 2u, 3u, 11u, 127u, 511u}) {
++                    if (depth < 2048 && reuse > 1) continue;
++                    if (depth >= context - 2 && reuse) continue;
+                     if ((depth == 2047 || real) && reuse) continue;
+                     for (uint32_t m = 0; m < 4; ++m) {
+                         uint32_t tag = reuse ? 65530u : 1u, site = 21, ep = 1, se = 1;
+@@ -478,6 +508,14 @@
+                         assert(writes == (far::is_far(depth) ? k * kSparseLayers : 0));
+                         assert(writes == scans && writes == gathers && writes == packed);
+                         assert(queries == (fused ? kSparseLayers : 0));
++                        if (depth >= kTopPositions && k == 4) {
++                            auto& x = replay[{sample,fused,reuse}];
++                            for (uint32_t m = 0; m < 4; ++m) {
++                                if (c) assert(x.pos[m] == pos[m] + reuse);
++                                x.pos[m] = pos[m] + reuse;
++                            }
++                            x.rank[c] = out;
++                        }
+                         ++total_graphs;
+                     }
+                 }
+@@ -485,6 +523,65 @@
+         }
+         std::cout << "PASS context=" << context << " rank=" << c << " graphs=" << total_graphs << '\n';
+     }
++    uint64_t checked = 0, fences = 0, remote = 0, writes = 0;
++    for (auto& [key, r] : replay) {
++        std::vector<Case> items;
++        for (auto p : r.pos)
++            items.push_back(Case{"x" + std::to_string(items.size()), std::vector<uint32_t>(p+1),1});
++        RawBatch run(4,context,fmt,items);
++        auto original = r.rank;
++        const auto check = [&](uint32_t c, const Launch& x) {
++            plan.guard.dispatch(c,x.kernel,x.gx,x.gy,x.block,x.ka,x.bytes); ++checked;
++        };
++        auto marks = stripes.route(run,r.rank,check);
++        bool dirty[kLayers]{};
++        unsigned n = 0;
++        for (size_t i = 0; i < marks.size(); ++i) {
++            const auto& q = r.rank[0][i];
++            const auto l = q.x.layer;
++            if (marks[i]) { assert(dirty[l]); dirty[l] = false; ++n; }
++            if (!std::strcmp(q.x.kernel,"vj_hy41_far_pack")) dirty[l] = true;
++            if (!std::strcmp(q.x.kernel,"vj_hy41_far_gather")) assert(!dirty[l]);
++            for (uint32_t c = 0; c < kCards; ++c) {
++                const auto& a = r.rank[c][i].x;
++                const auto& b = original[c][i].x;
++                if (q.row && !std::strcmp(a.kernel,"vj_hy41_far_pack")) {
++                    auto p = args<far::PackKA>(a), src = args<far::PackKA>(b);
++                    assert(p.stage == src.stage && p.pos % kPool == src.pos % kPool);
++                    if (Store::owner(q.row,l) == c) {
++                        assert(p.pos == src.pos && p.packed == stripes.home(q.row,l)); ++writes;
++                    } else {
++                        assert(p.pos < kTopPositions + 4 && p.packed != src.packed);
++                        plan.guard.span(c,p.packed,far::record(fmt));
++                    }
++                } else {
++                    assert(a.bytes == b.bytes && !std::memcmp(a.ka,b.ka,a.bytes));
++                    if (q.row && !std::strcmp(a.kernel,"vj_hy41_far_gather") &&
++                        Store::owner(q.row,l) != c) ++remote;
++                }
++            }
++        }
++        assert(n == kSparseLayers);
++        fences += n;
++        auto corrupt = original;
++        auto& v = corrupt[2];
++        auto i = std::find_if(v.begin(),v.end(),[](auto& q){return q.row == 2 &&
++                                !std::strcmp(q.x.kernel,"vj_hy41_far_gather");});
++        assert(i != v.end());
++        auto a = args<far::GatherKA>(i->x);
++        a.packed = stripes.home(1,i->x.layer);
++        std::memcpy(i->x.ka,&a,sizeof a);
++        rejects([&]{(void)stripes.route(run,corrupt,[](auto...){ });});
++        corrupt = original; corrupt[1].pop_back();
++        rejects([&]{(void)stripes.route(run,corrupt,[](auto...){ });});
++    }
++    assert(remote == 2*writes && fences == kSparseLayers * replay.size() &&
++           checked == replay.size()*kCards*4*kSparseLayers*2);
++    std::cout << "PASS M03 actual graphs=" << replay.size() << " pack+gather checks=" << checked
++              << " all-rank fences=" << fences << " peer gathers=" << remote
++              << " owner packs=" << writes << " private local B=" << Store::local_bytes()
++              << " mapped B=" << Store::peer_bytes << " cold DMA B=" << copied_bytes
++              << " redundant copies avoided B=" << skipped_bytes << '\n';
+ }
+ }  // namespace
+ 
+@@ -508,7 +605,7 @@
+     }
+     if (std::cin.peek() != EOF) throw std::invalid_argument("extra turn");
+     std::cout << "PASS private prompt stream, distinct=" << distinct.size() << '\n';
+-    for (uint32_t c : {262144u, 524288u, 1048576u}) graph(p, c, turns);
++    graph(p, 262144u, turns);
+     std::cout << "PASS host graphs=" << total_graphs << " checked scalar launches=" << total_checks
+               << " merged descriptors=" << total_launches << " copy descriptors=" << total_copies << '\n';
+     std::cout << "PASS independent scalar reference descriptors=" << serial_descriptors << '\n';

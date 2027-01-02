@@ -1,6 +1,0 @@
-set -eu
-gpuq verify
-K=$(dirname "$(realpath "$0")")
-cd "$K/../../ten100.xSt4H2"
-unset PMC
-exec "$K/bench" ../wavesplit/group_*x3072.bin

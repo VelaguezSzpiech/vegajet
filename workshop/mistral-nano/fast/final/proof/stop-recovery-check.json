@@ -1,5 +1,0 @@
-{
-  "verdict": "clearable",
-  "detail": "would clear transient latch",
-  "reason": "stale or invalid heartbeat"
-}

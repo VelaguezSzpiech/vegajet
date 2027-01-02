@@ -1,5 +1,0 @@
-12-25 13:04:49	1	MEASURE	synth/work/blocks/real24-1090.txt	S2 weight kernels: expert down 648 of 286 floor, ffn_first 524 of 289, q_a+kv_a(+index_k) 464 of 261, ffn_in 293, out 917 of 768
-12-25 13:04:49	1	RANK	q_a+kv_a+index_k	464	300	read completely on every card: 3 x the bytes needed; exchange can hide behind gate rows that are due anyway
-12-25 13:04:49	1	LOOKUP	split_q (split, 11:46) -126 us MEASURED bit-equal but excludes lin; joined1 and join lost because groups waited with nothing else running; early gate rows (beside early_win) exist, never used as filler for an exchange; core timeline 11:50: small groups starve behind gate reads, so own blocks go first
-12-25 13:05:09	1	PROVE	attn-split-lin
-12-25 14:06:50	1	CPU	attn-split-lin

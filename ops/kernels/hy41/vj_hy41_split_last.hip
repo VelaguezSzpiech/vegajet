@@ -11,7 +11,7 @@
 #define VJ_HY_VGPR 40
 #endif
 #ifdef VJ_HY_FLAT                   // vj_hy41_split_last_t (@trips2): the rows of a group are asked for ahead (vj_hy41_flat.hiph), the grid of core/hy41_split_last.hpp only
-#include "ops/kernels/vj_hy41_flat.hiph"
+#include "ops/kernels/hy41/vj_hy41_flat.hiph"
 #ifndef VJ_HY_DEPTH
 #define VJ_HY_DEPTH 2u
 #endif
@@ -29,12 +29,12 @@
 #endif
 #define VJ_HY_LAST vj_hy41_split_last_t
 #else
-#include "ops/kernels/vj_hy41_walk.hiph"
+#include "ops/kernels/hy41/vj_hy41_walk.hiph"
 #define VJ_HY_LAST vj_hy41_split_last
 #endif
 #include "core/hy41_split_last_abi.hpp"
-#include "ops/kernels/vj_hy41_cells.hiph"
-#include "ops/kernels/vj_hy41_choice512.hiph"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_choice512.hiph"
 #ifndef HY41_EMU
 #include "ops/kernels/vj_ds41_lane_dpp.hiph"
 #endif

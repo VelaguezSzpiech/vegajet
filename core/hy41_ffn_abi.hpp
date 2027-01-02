@@ -3,7 +3,7 @@
 #pragma once
 #include "core/hy41_layout.hpp"
 #include <cstddef>
-#include "ops/kernels/vj_hy41_q8_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8_abi.hpp"
 
 namespace vegajet::hy41 {
 // All products of the normed ffn input in one launch: shared gate/up with SwiGLU, routed_down, router. The last group that finishes router rows

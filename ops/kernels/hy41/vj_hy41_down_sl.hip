@@ -5,9 +5,9 @@
 // Uses pure lgkmcnt(0) s_barrier (no vmcnt(0) before s_barrier), single-burst kernarg load, and 64B-padded per-tile k.sync.
 // Bit-for-bit equal to vj_hy41_exp_row1 (VJ_HY_DOWN) and vj_hy41_down_x64.
 // Compile with -ffp-contract=off -DVJ_HY_FMT={23,21,18} -DVJ_SL_G={768,384} -DVJ_HY_VGPR=32.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #include "core/ggml_iq_tables.hpp"
-#include "ops/kernels/vj_hy41_down_sl_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_down_sl_abi.hpp"
 
 #ifndef VJ_HY_NAME
 #define VJ_HY_NAME vj_hy41_down_sl

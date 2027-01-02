@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Far decode only. One group owns a complete head, so the two projections
 // meet in LDS, not in a global counter. No scan or exchange changes.
-#include "ops/kernels/vj_hy41_attn_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_attn_common.hiph"
 #include "core/hy41_far.hpp"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::attn;

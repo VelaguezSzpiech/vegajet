@@ -1,6 +1,0 @@
-set -eu
-export VJ_ALLOW_GPU=0 LD_LIBRARY_PATH=/srv/dev/opt/therock-7.12/lib TMPDIR="$PWD/tmp"
-ulimit -c 0
-SUMMARY=$PWD/stage.json nice -n16 /srv/dev/projects/irongate/sim/forecast ./probe sim >stage.log 2>&1 || { head -10 stage.log; exit 1; }
-grep 'byte-wise PASS' stage.log
-sha256sum probe *.co >screen.sha256

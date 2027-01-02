@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Packed sparse cache of Hy4.1 Flash from position 2048 on (core/hy41_far.hpp): pack fresh rows, unpack the chosen pools for the attention core.
-#include "ops/kernels/vj_hy41_attn_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_attn_common.hiph"
 #include "core/hy41_far.hpp"
-#include "ops/kernels/vj_hy41_far_screen.hiph"
+#include "ops/kernels/hy41/vj_hy41_far_screen.hiph"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::attn;
 namespace {

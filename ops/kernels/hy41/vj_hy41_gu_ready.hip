@@ -3,8 +3,8 @@
 // (vj_hy41_down_sets_abi.hpp).
 #define VJ_HY_EXP_ROLE hy41_gu_ready_role
 #define VJ_HY_DOWN 0
-#include "ops/kernels/vj_hy41_exp_row1.hip"
-#include "ops/kernels/vj_hy41_down_sets_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_exp_row1.hip"
+#include "ops/kernels/hy41/vj_hy41_down_sets_abi.hpp"
 
 extern "C" __global__ __launch_bounds__(hy41_gu_ready_role::kThreads, 1) __attribute__((amdgpu_num_vgpr(VJ_HY_VGPR)))
 void VJ_HY_NAME(vegajet::hy41::GuReadyArgs k) {

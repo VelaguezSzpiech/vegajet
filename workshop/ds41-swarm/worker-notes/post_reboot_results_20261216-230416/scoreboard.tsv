@@ -1,2 +1,0 @@
-Stage	Arm	Prompt	TokPerSec	MsPerTok	Parity	Coherent	Status	Promoted	Log
-S1	v10_baseline	prose	0.0	ERR	N/A	NO	FAIL(rc=3)	NO	/srv/dev-bulk/vj-ds41-swarm/post_reboot_results_20261216-230416/S1_v10_baseline.log

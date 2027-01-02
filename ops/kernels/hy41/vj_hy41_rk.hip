@@ -5,8 +5,8 @@
 // VJ_RK_STEP and VJ_RK_ENGRAM (therock 7.12), without it VJ_RK_SITE and VJ_RK_HEAD (ROCm 6.4.1).
 #define VJ_HY_NO_ENTRY
 #if defined(VJ_RK_SITE) || defined(VJ_RK_HEAD)
-#include "ops/kernels/vj_hy41_simd.hiph"
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
 #elif defined(HY41_EMU)
 #include "tests/hy41_emu.hpp"
 #else
@@ -27,16 +27,16 @@ static __device__ __forceinline__ RkIdx rk_group() { return {blockIdx.y, 0u}; }
     RK_ARGS(vegajet::hy41::RkKA<KA>, args); body(rk_row(rk_k, rk_who())); }
 #define blockIdx rk_group()
 #ifdef VJ_RK_STEP
-#include "ops/kernels/vj_hy41_step.hip"
+#include "ops/kernels/hy41/vj_hy41_step.hip"
 #endif
 #ifdef VJ_RK_SITE
-#include "ops/kernels/vj_hy41_site.hip"
+#include "ops/kernels/hy41/vj_hy41_site.hip"
 #endif
 #ifdef VJ_RK_ENGRAM
-#include "ops/kernels/vj_hy41_engram.hip"
+#include "ops/kernels/hy41/vj_hy41_engram.hip"
 #endif
 #ifdef VJ_RK_HEAD
-#include "ops/kernels/vj_hy41_head_screen.hip"
+#include "ops/kernels/hy41/vj_hy41_head_screen.hip"
 #endif
 #undef blockIdx
 #ifdef VJ_RK_STEP
@@ -57,7 +57,7 @@ RK_K(vj_hy41_rk_engram, 1024, EngramKA, vj_hy41_engram_parallel)
 #endif
 #ifdef VJ_RK_HEAD
 RK_K(vj_hy41_rk_pick, 64, HeadArgs, vj_hy41_head_pick)
-#include "ops/kernels/vj_hy41_rows_q8s.hiph"
+#include "ops/kernels/hy41/vj_hy41_rows_q8s.hiph"
 namespace {
 template <class P> __device__ __forceinline__ uint4 four_at(P p) { uint4 c; __builtin_memcpy(&c, p, 16); return c; }
 // 64 columns without a scale: d of every row runs on through all records of the wave, as in rec64. Loads as in record() of vj_hy41_rows_q8s.hiph.

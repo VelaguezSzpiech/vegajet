@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This card's part of a striped sparse attention (core/hy41_stripe_core.hpp). Compile with -ffp-contract=off.
-#include "ops/kernels/vj_hy41_core_tile.hiph"
+#include "ops/kernels/hy41/vj_hy41_core_tile.hiph"
 #include "core/hy41_stripe_core.hpp"
 namespace {
 __device__ __forceinline__ void post4(uint64_t dst, uint32_t x, uint32_t y, uint32_t z, uint32_t c) {

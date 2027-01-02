@@ -1,8 +1,0 @@
-# simulator versions whose results may back a card run (they report bad addresses). clrule adds a line with every published version.
-b7528db12e72  published 2026-12-25 10:06
-0fe5a0f709ec  clprefill's compact trace, same address check, times equal to the full one on the middle Q1_0 wave
-a890e46bd983  published 2026-12-25 10:52, clrule: value fixes, bounded memory, bounds inside the last page; forecasts equal to b7528db12e72
-# b7528db12e72 and 0fe5a0f709ec compute WRONG VALUES in the kernels listed in COMMON.md UPDATE 145 (sign flags, clamp, DPP masks). They stay listed for all other kernels only.
-3d90b9a1ce3b  published 2026-12-25 11:44, clrule: finds missing s_waitcnt (page fault of 11:01); values and times equal to a890e46bd983
-# 3d90b9a1ce3b and older: times TOO LOW for kernels in which waves end before the last barrier; WRONG VALUES for a partial bank_mask. Copy kept in irongate/sim-3d90b9a1ce3b.
-d6476e8ccf61  published 2026-12-26 01:58, Qwen4 session (fix, tests) and DeepSeek session (bank_mask, install), approved by the owner: early wave exit, bank_mask, TIME INVALID; 243 stored measurements unchanged

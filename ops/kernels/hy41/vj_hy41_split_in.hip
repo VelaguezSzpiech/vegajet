@@ -4,9 +4,9 @@
 // memory bandwidth by the requests they have on their way, so a stack wave keeps four records in flight and a gate wave two, and the stack
 // waves go first in their SIMD. Every sum has the order of vj_hy41_q8s_in4: four waves of twelve records, added 0..3: the same bits.
 // No group waits for anything but its own waves. Compile with -ffp-contract=off.
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
 #include "core/hy41_split_abi.hpp"
-#include "ops/kernels/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
 
 using namespace vegajet::hy41;
 namespace {

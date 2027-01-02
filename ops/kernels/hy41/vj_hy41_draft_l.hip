@@ -3,7 +3,7 @@
 // Same addressing, weight order and FMA order as vj_hy41_draft_mm7 (bit-identical sums):
 // four waves of 64 lanes split the columns into quarters; each wave walks 64-column chunks,
 // stores x[0..6][chunk] in its own LDS slice (7*64 floats) and computes 7x8 BF16 dots per 16 B row step.
-#include "ops/kernels/vj_hy41_draft_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_draft_common.hiph"
 #include "core/hy41_draft.hpp"
 
 using namespace vegajet::hy41;
