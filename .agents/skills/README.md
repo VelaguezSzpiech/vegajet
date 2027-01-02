@@ -11,6 +11,24 @@ Open a parent guide for the routing table, or go straight to a reference. Delega
 | [amd-rocprof-compute](amd-rocprof-compute/SKILL.md) | [Kernel bottlenecks](amd-rocprof-compute/references/kernel-bottleneck.md) · [Roofline](amd-rocprof-compute/references/roofline.md) |
 | [llm-inference-optimization](llm-inference-optimization/SKILL.md) | [Inference experiments](llm-inference-optimization/references/inference-optimisation.md) · [Techniques library](llm-inference-optimization/references/inference-optimization-library.md) |
 
+Skills for the development workstation and its swarms ([setup](../../tools/AGENT_TOOLS.md)):
+
+| Skill | Use it for |
+|---|---|
+| [vegajet](vegajet/SKILL.md) | Where each engine, its orders and its results live |
+| [irongate-loop](irongate-loop/SKILL.md) | The speed loop: simulator first, GPU second |
+| [hillclimb](hillclimb/SKILL.md) | Improving a measured number with subagents and CLI lanes |
+| [nano-loop](nano-loop/SKILL.md) | Loops of local workers that check their own work |
+| [nano-swarm](nano-swarm/SKILL.md) | One to ten parallel Mistral 5 Nano workers |
+| [local-swarm](local-swarm/SKILL.md) | Routing, fanout, relay and escalation across local models |
+| [agent-cli](agent-cli/SKILL.md) | Starting Pi, Vibe, Claude, Codex and other CLI agents |
+| [mi50-lead](mi50-lead/SKILL.md) | Leading several workers on one GPU machine |
+| [agent-audit-loop](agent-audit-loop/SKILL.md) | Independent review of finished worker output |
+| [vibe-panel-audit](vibe-panel-audit/SKILL.md) | Five-worker code or release audit |
+| [mri-export](mri-export/SKILL.md) | Exporting a full time breakdown of an engine |
+| [torchspec-vegajet](torchspec-vegajet/SKILL.md) | Training speculative drafts offline |
+| [moat-cuda-to-rocm](moat-cuda-to-rocm/SKILL.md) | Porting CUDA projects to ROCm |
+
 `$VJ_REPO` is the checkout root. `$VJ_WORK_ROOT` holds persistent, isolated builds and worktrees.
 
 ## How the 5 Skills Interconnect

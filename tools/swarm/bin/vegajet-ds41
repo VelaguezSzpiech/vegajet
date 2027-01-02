@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""vegajet-ds41: start the live DeepSeek (http://127.0.0.1:8080/v1, model ds41) and keep it in the foreground. Ctrl-C stops it.
+The previous launcher is kept next to this file as vegajet-ds41.before-20261222."""
+import argparse, json, signal, socket, subprocess, sys, threading, time, urllib.request
+L = '/srv/dev-bulk/vj-ds41-swarm/live_ds41/08c4a71e-thermal90'
+p = argparse.ArgumentParser(prog='vegajet-ds41', allow_abbrev=False)
+p.add_argument('--port', type=int, default=8080); p.add_argument('--ctx', type=int, default=1048576)
+p.add_argument('--hours', type=float, default=6, help='longest run, at most 6'); p.add_argument('--timeout', type=int, default=600, help='seconds for loading')
+p.add_argument('--wait', type=int, default=0, help='seconds to wait for the cards'); p.add_argument('--dry-run', action='store_true', help='check everything, open no card')
+a = p.parse_args()
+if not (1 <= a.port <= 65535 and 8192 <= a.ctx <= 1048576 and 0 < a.hours <= 6): p.error('port 1..65535, ctx 8192..1048576, hours up to 6')
+if a.dry_run: sys.exit(subprocess.call([L + '/serve.sh', 'check', str(a.ctx)]))
+with socket.socket() as s:
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try: s.bind(('127.0.0.1', a.port))
+    except OSError: sys.exit(f'REFUSE: port {a.port} is in use, is DeepSeek already running?')
+cmd = ['gpuq', 'run', '--exclusive', '--wait', str(a.wait), '--max-sec', str(int(a.hours * 3600)), '--stop-on-disconnect', '--campaign', '--reason', 'ds41-live',
+       '--purpose', 'ds41-live', '--', 'python3', '-B', L + '/guarded.py', L + '/serve.sh', str(a.port), str(a.ctx)]
+stopping = False; notes = []
+def start():
+    notes.clear(); c = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors='replace', start_new_session=True)
+    def copy():
+        for l in c.stderr:
+            if 'not drained' in l: notes.append(l)
+            sys.stderr.write(l); sys.stderr.flush()
+    c.reader = threading.Thread(target=copy, daemon=True); c.reader.start(); return c
+c = start()
+def stop(*_):
+    global stopping; stopping = True
+    if c.poll() is None: c.send_signal(signal.SIGINT)
+for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP): signal.signal(s, stop)
+t = time.monotonic(); ready = False; tries = 0
+while True:
+    if c.poll() is not None:
+        c.reader.join(2)
+        if notes and not ready and not stopping and tries < 30:   # the job before has only just left the cards: nothing was started, ask again
+            tries += 1; time.sleep(2); c = start(); continue
+        break
+    if not ready:
+        try:
+            with urllib.request.urlopen(f'http://127.0.0.1:{a.port}/v1/status', timeout=2) as r: ready = json.load(r).get('ready', True) is True
+        except (OSError, ValueError): pass
+        if ready: print(f'READY after {time.monotonic() - t:.0f} s: http://127.0.0.1:{a.port}/v1  (pi --offline --provider vegajet-local --model ds41)', flush=True)
+        elif time.monotonic() - t > a.timeout + a.wait: print('STOP: not ready in time', flush=True); stop(); c.wait(); break
+    time.sleep(.5)
+sys.exit(c.returncode)

@@ -1,0 +1,13 @@
+[Unit]
+Description=MI50 hidden VrMem1 fix: Tvr_memLimit 135 + VR-hot off (RAM-only; local-ai FINDINGS Addendum 4)
+After=systemd-modules-load.service
+Before=mi50-power-cap.service mi50-guard.service coolercontrold.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mi50-vrmem-fix 150
+RemainAfterExit=yes
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

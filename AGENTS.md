@@ -24,6 +24,7 @@ When sources disagree, the higher one wins:
 | Need | Path |
 |---|---|
 | Testing without an MI50 (cloud agents) | [`docs/OFFLINE_TESTING.md`](docs/OFFLINE_TESTING.md), `tools/irongate/selftest.py` |
+| Swarms, loops, Pi, Vibe, `vj`, `gpuq` | [`tools/AGENT_TOOLS.md`](tools/AGENT_TOOLS.md), setup: `tools/setup_agent_tools.sh` |
 | What was already tried | `python3 tools/kb/search.py WORDS` |
 | Working notes, logs and skills of the development machine | [vegajet-workshop](https://github.com/VelaguezSzpiech/vegajet-workshop), a separate repository |
 | Repository layout | [`REPO_MAP.md`](REPO_MAP.md) |
