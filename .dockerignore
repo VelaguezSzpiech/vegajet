@@ -11,3 +11,9 @@ logs/
 rig-results/
 .grant_prep/
 .venv/
+
+# Defense in depth: private trace storage belongs outside any checkout/build context.
+**/vegajet-traces.local.json
+**/vegajet-trace-outbox/
+**/vegajet-trace-vault-v1/
+**/vegajet-trace-restore/

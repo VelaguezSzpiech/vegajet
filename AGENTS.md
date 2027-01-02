@@ -20,6 +20,11 @@ When sources disagree, the higher one wins:
 - Keep `.hsaco` changes within the manifest VGPR limits, below 24,576 bytes per kernel, and free of private/SGPR spills and LDS-direct dword loads.
 - Stop and report environment or hardware blockers as soon as they are found.
 
+## Private session traces
+- [Trace retention and local backup](docs/TRACE_RETENTION.md) applies to all harnesses. Preserve authorized completed exports, including failed runs. Never prune originals or change a provider’s retention settings automatically.
+- When the owner configures a lane, use only its designated private outbox and run the documented `finish --lane … --id …` hook. Mark a trace backed up only after both verified receipts. If storage is unavailable, preserve the original and report backup pending; if export is not authorized or supported, report not captured.
+- Raw sessions, mount paths, receipts and private exports never go in Git, the workshop, CI, Docker, external services, or public handoffs. Continue recording sanitized outcomes through the existing KB/judge workflow.
+
 ## Where to find X
 | Need | Path |
 |---|---|

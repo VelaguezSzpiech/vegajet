@@ -59,6 +59,7 @@ SELFTESTS = [
     ["tools/regression_gate.py", "--self-test"],
     ["tools/bench_diff.py", "--self-test"],
     ["tools/hsaco_audit.py", "--self-test"],
+    ["tests/test_vj_trace_vault.py"],  # Synthetic exports only; never reads installed harnesses or real volumes.
     ["tools/ci_regression.py", "--self-test"],
     # Gate B jobs (docs/release/GATES.md rows B6/B7): the TP=1 preflight refusal and the advisor tolerance.
     ["tools/gate_gpu_matrix.py", "--self-test"],

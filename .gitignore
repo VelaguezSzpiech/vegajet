@@ -38,3 +38,9 @@ rig-results/
 
 # Hermes cooperative writer lock (inode is the lock; never commit or delete it)
 .hermes/repo.lock
+
+# Defense in depth: private trace storage belongs outside any checkout/build context.
+vegajet-traces.local.json
+vegajet-trace-outbox/
+vegajet-trace-vault-v1/
+vegajet-trace-restore/

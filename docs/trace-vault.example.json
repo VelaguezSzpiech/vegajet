@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "outbox": null,
+  "lanes": [],
+  "primary": {
+    "mount": null,
+    "uuid": null
+  },
+  "backup": {
+    "mount": null,
+    "uuid": null
+  },
+  "reserve_mib": 1024
+}
