@@ -4,7 +4,7 @@
 // shared across tokens, KV and all reduction buffers are not. As for RMC,
 // compile with -ffp-contract=off -mllvm -disable-machine-licm.
 #define VJ_HY_RMC_BODY_ONLY
-#include "ops/kernels/vj_hy41_rmc.hip"
+#include "ops/kernels/hy41/vj_hy41_rmc.hip"
 #include "core/hy41_far.hpp"
 using namespace vegajet::hy41;
 

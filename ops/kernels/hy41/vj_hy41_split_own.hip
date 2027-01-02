@@ -8,9 +8,9 @@
 #ifndef VJ_HY_VGPR
 #define VJ_HY_VGPR 40
 #endif
-#include "ops/kernels/vj_hy41_walk.hiph"
+#include "ops/kernels/hy41/vj_hy41_walk.hiph"
 #include "core/hy41_split_abi.hpp"
-#include "ops/kernels/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
 namespace {
 constexpr uint32_t kOwnRows = kSplitBlockRows, kOwnDeep = kOwnRows / VJ_OWN_P;
 static_assert(kOwnRows == 8u && kOwnDeep * VJ_OWN_P == kOwnRows);

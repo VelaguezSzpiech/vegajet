@@ -7,7 +7,7 @@
 // ready: u32[16][4] tiles ended (0..2) of each quarter of an expert's activations, then [64] = ended tiles of down. The last of the 24 sets all 65 to zero: at that point
 // every down group has read its inputs. Zero before the first step.
 #pragma once
-#include "ops/kernels/vj_hy41_down_x64_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_down_x64_abi.hpp"
 namespace vegajet::hy41 {
 constexpr uint32_t kJoinAbi = 0x4a4f494eu, kJoinGuGroups = 768u, kJoinGroups = kJoinGuGroups + kDownX64Groups, kJoinThreads = 128u, kJoinReadyWords = 65u, kJoinReadyBytes = 512u;
 struct alignas(8) JoinKA {

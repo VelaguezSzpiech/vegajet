@@ -5,7 +5,7 @@
 // product was written before the experts, whose weights push it out of level 2, and the weights of ffn_out itself (6.7 MB) push out the rest while it runs: each
 // line that is gone is a trip to card memory, behind the weights asked for before, in the middle of the products.
 #define VJ_HY_PARTS_ONLY
-#include "ops/kernels/vj_hy41_rows.hip"
+#include "ops/kernels/hy41/vj_hy41_rows.hip"
 #ifndef VJ_HY_K
 #error "one object per k: -DVJ_HY_K=1..4"
 #endif

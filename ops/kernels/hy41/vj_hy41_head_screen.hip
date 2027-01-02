@@ -2,8 +2,8 @@
 // Hy4.1 Flash: best token by an int8 screen and exact BF16 rows (gfx906). Bounds and layout: vj_hy41_head_abi.hpp.
 //   vj_hy41_head_screen  one group per tile of 64 rows: A + E|x| of every row, and the threshold T
 //   vj_hy41_head_pick    a.groups groups of one wave share the rows: those at or above T are computed exactly
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
-#include "ops/kernels/vj_hy41_head_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_head_abi.hpp"
 #ifdef HY41_EMU
 struct float4 { float x, y, z, w; };
 #endif

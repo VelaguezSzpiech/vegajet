@@ -2,8 +2,8 @@
 // Dense products of k = 1..4 rows of a verify step in one launch, k fixed per kernel. Weights lie in memory exactly as for the one-row kernels.
 // Every sum keeps the order and the split of the one-row kernel, so row m has the bits of a one-row launch on activation vector m.
 #pragma once
-#include "ops/kernels/vj_hy41_q8_abi.hpp"
-#include "ops/kernels/vj_hy41_q8s_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_abi.hpp"
 namespace vegajet::hy41 {
 constexpr uint32_t kMaxRowsK = 4u;
 // q8s layout, one to four matrices with the same input: out (one matrix), attn_gate, q_a | kv_a (| index_k). A group is a tile of 64 matrix rows,

@@ -4,8 +4,8 @@
 //   2. vj_hy41_q8s_val_out_s{2,3,4,6} : 1 launch replacing values + out (-42 launches/step)
 // Zero spin-waits (wait-free last-man-standing atomic counters, self-resetting to 0),
 // zero extra weight VRAM (standard q8s weights), explicit L2-coherent glc stores/loads.
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
-#include "ops/kernels/vj_hy41_q8s_struct_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_struct_abi.hpp"
 
 namespace {
 using namespace vegajet::hy41;

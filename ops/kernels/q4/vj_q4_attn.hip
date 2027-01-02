@@ -479,7 +479,7 @@ __device__ __forceinline__ uint32_t cut_scan(uint32_t count, uint32_t* waves) {
     }
     if (!(t & 63u)) waves[w] = count;
     __syncthreads();
-    // Each group of 16 lanes sums the preceding waves. Counts <= 32768
+    // Each group of 16 lanes sums the preceding waves. Counts <= 65536
     // are exact in fp32, so DPP can replace the serial LDS prefix loop.
     const uint32_t j = t & 15u;
     float x = vjred::sum8_dpp(j < w ? float(waves[j]) : 0.f);
@@ -487,11 +487,12 @@ __device__ __forceinline__ uint32_t cut_scan(uint32_t count, uint32_t* waves) {
     return before + uint32_t(x);
 }
 
+#include "ops/kernels/q4/q4_qsa_emit.hiph"
+
 // A normal cut uses 11+11+6 bits after clipping the exponent range.
 // A clipped cutoff restarts at the full radix. When the complete cutoff
 // bin fits, the remaining bits cannot change the selected set.
 extern "C" __global__ __launch_bounds__(1024) void vj_q4_select_cut(const AttnSplitKA ka) {
-    static_assert(kQsaMaxBlocks <= 1024u * 32u);
     __shared__ uint32_t hist[2048], waves[6][16], cut[4], left[4], all[4];
     const auto& a = ka.attn;
     const uint32_t m = blockIdx.x, t = threadIdx.x, k = a.idx_budget >> 2;
@@ -551,33 +552,8 @@ extern "C" __global__ __launch_bounds__(1024) void vj_q4_select_cut(const AttnSp
         mask = ~0u << shift;
         if (!shift || all[pass]) break;
     }
-    uint32_t greater = 0, equal = 0;
-#pragma unroll
-    for (uint32_t i = 0; i < 32; i += 16) {
-        if (t * 32u + i >= nb) break;
-        uint4 q[4];
-#pragma unroll
-        for (uint32_t j = 0; j < 4; ++j)
-            q[j] = reinterpret_cast<const uint4*>(sc + t * 32u + i)[j];
-#pragma unroll
-        for (uint32_t j = 0; j < 4; ++j) {
-            const uint32_t v[4] = {q[j].x, q[j].y, q[j].z, q[j].w};
-#pragma unroll
-            for (uint32_t u = 0; u < 4; ++u) {
-                const uint32_t bit = i + j * 4u + u;
-                if (t * 32u + bit >= nb) continue;
-                greater |= uint32_t(v[u] > prefix) << bit;
-                equal |= uint32_t(v[u] == prefix) << bit;
-            }
-        }
-    }
-    uint32_t skip = cut_scan(__builtin_popcount(equal), waves[4]);
-    for (uint32_t e = equal; e && skip < rank; ++skip, e &= e - 1u)
-        greater |= e & -e;
-    uint32_t at = cut_scan(__builtin_popcount(greater), waves[5]);
-    uint32_t* dst = VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m * k;
-    for (uint32_t g = greater; g; g &= g - 1u)
-        dst[at++] = t * 32u + __builtin_ctz(g);
+    qsa_emit(sc, nb, prefix, mask, rank, VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k,
+             [](uint32_t n, uint32_t i) { return cut_scan(n, waves[4 + i]); });
 }
 
 // Keep exactly the multiply, round, then FMA of the original recurrence.

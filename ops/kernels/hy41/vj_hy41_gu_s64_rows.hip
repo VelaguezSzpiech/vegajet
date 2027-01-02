@@ -9,9 +9,9 @@
 //   - Fused DownRowsKA epilogue: computes exact SwiGLU, optionally writes f32 a[k][16][512], and directly
 //     computes a * router_wt + 16-col peak boost + split2 (v_cvt_pkrtz_f16_f32) into x[64][32][16] + boost[64]
 //     via stateless self-resetting winner-of-6 (chunks) and winner-of-8 (tiles) counters.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #include "core/ggml_iq_tables.hpp"
-#include "ops/kernels/vj_hy41_gu_s64_rows_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_gu_s64_rows_abi.hpp"
 
 #ifndef VJ_HY_FMT
 #define VJ_HY_FMT 23

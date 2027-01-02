@@ -17,9 +17,14 @@ VegaJet combines a shared **Layer 1+2 C++20 Spine** (`core/spine/`, `ops/kernels
 ./vegajet-run onboard <model.gguf> --name <id>  # Day-0 architecture map + profile scaffolding
 ./vegajet-run verify --input <report.json> # parity (>=630/640), KL (<0.002), recall & tool-JSON gate
 ./vegajet-run router --port 8080           # single-endpoint localhost proxy with auto model switching
+./vegajet-run router --swarm --port 8150 --auto-switch  # 4-tier sticky wave router (HY4.1/Qwen4/Nano/DS4.1 IQ1_M)
+./vegajet-run swarm fanout --model auto --workers 4 --task task.md --verify 'pytest -q {}' --out /tmp/f1
+./vegajet-run delegate --status            # probe all local swarm tiers & router
 ./vegajet-run download qwen4 && ./vegajet-run build qwen4
 ./vegajet-run serve qwen4 --profile coding-single
 ```
+
+See [docs/SWARM.md](docs/SWARM.md) for the complete 4-tier local swarm architecture (reload-calibrated MEWDs, unrestricted `max` effort default with zero-restart live toggles, sub-profile routing, and clean-room `fanout`/`relay`/`escalate`).
 
 | Name | Model | One chat, tok/s | Several chats, together | Context | State |
 |---|---|---:|---|---:|---|
@@ -30,6 +35,8 @@ VegaJet combines a shared **Layer 1+2 C++20 Spine** (`core/spine/`, `ops/kernels
 | `deepseek-iq1m` | [DeepSeek with all experts](docs/models/DEEPSEEK_IQ1M.md), part in host RAM | 38 without drafts | — | 1,048,576 | experimental |
 
 Measured on one rig in December 2026; the linked guides give the conditions. All need exactly three MI50 32 GB cards with large BAR, forced airflow and 64 GB of host RAM. Compiled and tested with TheRock ROCm 7.12; set `VEGAJET_ROCM_PATH` to yours.
+
+**No MI50?** [Test ideas and kernels on any CPU](docs/OFFLINE_TESTING.md) with the [simulator](tools/irongate/README.md). Notes, logs, agent skills and MRI recordings from building these engines are in **[vegajet-workshop](https://github.com/VelaguezSzpiech/vegajet-workshop)**.
 
 **Tune them further:** [Iron Rule](tools/iron_rule/README.md) (checks an idea offline, with specs for all four), [X-Ray](docs/VJ_XRAY.md) (finds the slowest phases), [MRI](tools/mri/README.md) (time per kernel), and the [tools map](docs/TOOLS_MAP.md).
 

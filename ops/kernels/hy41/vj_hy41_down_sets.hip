@@ -3,10 +3,10 @@
 // Decoding, products and the order of every addition are those of vj_hy41_exp_row1.hip: same output bits.
 // With VJ_HY_DOT4: weights as signed bytes, activations as three byte planes (vj_hy41_exp_dot4.hiph): not the same bits, same accuracy.
 #define VJ_HY_EXP_ROLE hy41_down_dec
-#include "ops/kernels/vj_hy41_exp_row1.hip"
-#include "ops/kernels/vj_hy41_down_sets_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_exp_row1.hip"
+#include "ops/kernels/hy41/vj_hy41_down_sets_abi.hpp"
 #ifdef VJ_HY_DOT4
-#include "ops/kernels/vj_hy41_exp_dot4.hiph"
+#include "ops/kernels/hy41/vj_hy41_exp_dot4.hiph"
 #endif
 
 namespace hy41_down_sets {
