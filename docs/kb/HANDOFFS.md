@@ -2,7 +2,7 @@
 
 Before starting, use `python3 tools/kb/search.py TOPIC --include-handoffs` from the checkout being reviewed. It searches both the curated historical KB and this checkout's validated public run records. `--kind handoff` searches only those records; omit both switches for the original curated-only search. Handoffs have no inferred model tag (engine is `repo`). Inspect the linked JSONL or `report` for the full event sequence, including failures; do not copy the rows into `tools/kb/kb.jsonl`. Draft records become visible to other checkouts only after a push and checkout of that branch or after merge.
 
-Use [the CPU-only qualification guide](../OFFLINE_TESTING.md) to choose tests; the [workshop snapshot](../../workshop/README.md) provides historical evidence, not a second API. Cite a public tool, test name or artifact and whether it passed, failed or was blocked. Do not copy raw trace payloads, local locations or prompts from workshop records into a handoff.
+Use [the CPU-only qualification guide](../OFFLINE_TESTING.md) to choose tests; the [workshop snapshot](https://github.com/VelaguezSzpiech/vegajet-workshop) provides historical evidence, not a second API. Cite a public tool, test name or artifact and whether it passed, failed or was blocked. Do not copy raw trace payloads, local locations or prompts from workshop records into a handoff.
 
 The judge's local SQLite history is the source of detailed optimization evidence.
 This is its **public handoff**, not another judge. Use it for model, kernel,

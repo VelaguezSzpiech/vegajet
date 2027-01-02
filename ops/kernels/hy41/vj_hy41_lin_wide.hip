@@ -16,7 +16,7 @@
 #ifndef VJ_HY_NAME
 #define VJ_HY_NAME vj_hy41_lin_in4_w8
 #endif
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
 #include "core/hy41_lin.hpp"
 #ifndef HY41_EMU
 #include "ops/kernels/vj_ds41_lane_dpp.hiph"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared target output matrix in ordinary BF16 row order, not draft tiles.
 // DenseKA: M=7, cols=x_stride=3072, y_stride=rows. Grid rows/(16*R) x 256.
-#include "ops/kernels/vj_hy41_draft_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_draft_common.hiph"
 #include "core/hy41_draft.hpp"
 using namespace vegajet::hy41;
 

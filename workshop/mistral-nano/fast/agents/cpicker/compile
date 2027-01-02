@@ -1,6 +1,0 @@
-set -eu
-source /srv/dev-bulk/builds/m5n/fast/unified/env
-cd "$B/agents/cpicker"
-export TMPDIR="$PWD/tmp"
-echo 'vj_m5n_direct_route=72' > abi
-bash "$B/unified/compile" "$PWD/tail.hip" "$PWD/tail.hsaco" --max-vgpr 40 --kernarg-map "$PWD/abi" -- -DM5N_PACKED -DM5N_LONG_SWARM -DM5N_TEN -DM5N_WIDE30 -DM5N_GROUP=4 -DM5N_DIRECT_ONLY -DM5N_DIRECT_GROUPED12=1 -DM5N_ROUTE_WAVES=16 -std=gnu++17

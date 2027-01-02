@@ -1,7 +1,0 @@
-exec(open('thincount').read().split("for m in")[0].replace('thinp','gridp'))
-vs=[int(l.split()[5])for l in open('gadensepm1.log') if l.startswith('PASS ')]
-ms=[int(l.split()[2])for l in open('gadensepm1.log') if l.startswith('PASS ')]
-assert len(p)==len(vs)*4
-for u,(j,m) in enumerate(zip(vs,ms)):
- b=p[4*u:4*u+4]
- print(m,j,*[round(st.median(x[k] for x in b),2)for k in 'vg us SQ_WAVES SQ_LDS_BANK_CONFLICT TCC_HIT TCC_MISS SQ_INSTS_VALU'.split()])

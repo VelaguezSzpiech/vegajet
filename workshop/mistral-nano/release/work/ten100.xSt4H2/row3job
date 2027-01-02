@@ -1,4 +1,0 @@
-set -eu
-gpuq verify
-export PICK=2
-exec ./rowtest ../wavesplit/group_3072x1632.bin ../wavesplit/group_3072x4096.bin

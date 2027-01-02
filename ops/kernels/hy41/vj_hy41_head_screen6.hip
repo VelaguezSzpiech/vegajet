@@ -7,8 +7,8 @@
 //   vj_hy41_head_pick6    60 WGs x 256 threads (4 waves/WG = 1 WG/CU): 3-wave collaborative exact h1-order seed
 //                         once per WG, skips seed row during replay, coalesced hi scan over strided tiles,
 //                         4-wave LDS survivor queue with overflow fallback.
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
-#include "ops/kernels/vj_hy41_head_abi6.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_head_abi6.hpp"
 #ifdef HY41_EMU
 struct float4 { float x, y, z, w; };
 #endif

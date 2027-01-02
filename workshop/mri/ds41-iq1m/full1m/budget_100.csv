@@ -1,6 +1,0 @@
-case (simulated),tok/s at 1M,hard novel alone,what it assumes
-today,76.5,67.6,"three clean places, the novel counted twice"
-10% of wrong drafts fixed,78.7,70.0,pass mark of the stopped training test
-20% fixed,81.5,73.0,in between
-25% fixed,83.0,74.6,upper end of our guess for full training
-50% fixed,92.7,85.5,far above anything we have seen

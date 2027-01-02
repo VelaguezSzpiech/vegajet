@@ -1,1 +1,0 @@
-export LS_PAR='{"fetch": 100}'; bash /srv/dev/projects/hy41-flash/ffn/work/trips2/crit.sh f48 -DVJ_HY_FLAT -DVJ_HY_VGPR=48; cd /srv/dev-bulk/builds/hy41/ffn/trips2; PAR=fetch=100 python3 -B /srv/dev/projects/hy41-flash/ffn/work/trips2/q.py vj_hy41_q8_row1_nb8 - /srv/dev-bulk/builds/hy41/draft2/eng14/mod/out.hsaco /srv/dev-bulk/builds/hy41/ffn/trips2/hand48/mod/vj_hy41_out_t.hsaco

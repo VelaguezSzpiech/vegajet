@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// R02. Insert after the audited v7 definitions. A two-token tile stays
+// two-token even when the next tile borrows the same packed weight row.
+// No new task class, no shared scratch, no cross-block synchronization.
+#pragma once
+
+// A plan_keep T=2 run contains at most two tasks per expert. If a future
+// plan emits a longer run, combine the first two and leave all others alone.
+VJ_FI uint32_t vj_r02_width(const __attribute__((address_space(4))) uint32_t* ids,
+                           uint32_t t, uint32_t count) {
+    const uint32_t e=ids[t];
+    if (t && ids[t-1]==e)
+        return t==1 || ids[t-2]!=e ? 0u : 1u;
+    return t+1<count && ids[t+1]==e ? 2u : 1u;
+}
+
+typedef const __attribute__((address_space(4))) VjF4* VjR02F4Ptr;
+template<bool PAIR>
+VJ_FI void vj_r02_quad(float* p, float* q, uint32_t codes, VjR02F4Ptr xp, VjR02F4Ptr yp) {
+#pragma unroll
+    for (int pair=0;pair<2;++pair) {
+        const VjF4 x=xp[pair];
+        const VjF4 y=PAIR ? yp[pair] : x;
+#ifndef VJ_EMU
+        __builtin_amdgcn_sched_barrier(0);
+#endif
+#pragma unroll
+        for (int j=0;j<2;++j) {
+            const int pos=pair*2+j;
+            const float w = pos==0 ? vj_i8<0>(codes) : pos==1 ? vj_i8<1>(codes)
+                                : pos==2 ? vj_i8<2>(codes) : vj_i8<3>(codes);
+#pragma unroll
+            for (int k=0;k<2;++k) {
+                p[k]=__builtin_fmaf(w,x[2*j+k],p[k]);
+                if constexpr (PAIR) q[k]=__builtin_fmaf(w,y[2*j+k],q[k]);
+            }
+        }
+    }
+}
+
+// One scale and four packs of 4 low/4 high values per 32 weights.
+// Interleave the nibbles in the original T=2 order. The stock T=4 kernel
+// has different rounding for this format, so it cannot stand in here.
+template<bool PAIR>
+VJ_FI void vj_r02_half(uint32_t r0, uint32_t r1, const uint32_t* q, uint64_t x,
+                       uint64_t stride, float* a, float* b) {
+    const float d=vj_h2f(r0);
+#pragma unroll
+    for (int i=0;i<4;++i) {
+        const uint32_t s=((r1>>(4*i))&15u) | (((r0>>(16+2*i))&3u)<<4);
+        const float scale=d*float(int(s)-32);
+        const auto xp=(VjR02F4Ptr)(x+uint64_t(i)*32u*2u*4u);
+        const auto yp=PAIR ? (VjR02F4Ptr)(x+stride+uint64_t(i)*32u*2u*4u) : xp;
+        float p[2]{}, r[2]{};
+#pragma unroll
+        for (int h=0;h<4;++h) {
+            const uint32_t word=q[4*i+h];
+            vj_r02_quad<PAIR>(p,r,vj_iq4_nib4_v7(word,0),xp+2*h,yp+2*h);
+            vj_r02_quad<PAIR>(p,r,vj_iq4_nib4_v7(word,4),xp+8+2*h,yp+8+2*h);
+        }
+#pragma unroll
+        for (int k=0;k<2;++k) {
+            a[k]=__builtin_fmaf(scale,p[k],a[k]);
+            if constexpr (PAIR) b[k]=__builtin_fmaf(scale,r[k],b[k]);
+        }
+    }
+}
+
+template<int BLOCKS,bool PAIR>
+VJ_FI void vj_r02_pair(uint64_t w, float* a, float* b, uint64_t x) {
+    constexpr uint64_t stride=uint64_t(BLOCKS)*256u*2u*4u;
+    a[0]=a[1]=b[0]=b[1]=0.f;
+#pragma nounroll
+    for (int i=0;i<BLOCKS;++i) {
+        const uint64_t bp=w+uint64_t(i)*136u;
+        const uint64_t base=x+uint64_t(i)*256u*2u*4u;
+        const VjU2 hd=vj_ld<VjU2>(bp);
+        uint32_t q[16];
+        vj_words<16>(bp+8u,q);
+        vj_r02_half<PAIR>(hd.x,hd.y,q,base,stride,a,b);
+        vj_words<16>(bp+72u,q);
+        vj_r02_half<PAIR>((hd.x&0xffffu)|((hd.x>>8)&0x00ff0000u),hd.y>>16,q,
+                    base+128u*2u*4u,stride,a,b);
+    }
+}
+
+template<bool DOWN>
+VJ_FI void vj_r02_expert(VjHy41ExpertArgs a) {
+    constexpr uint32_t blocks=DOWN ? 2u : 6u;
+    constexpr uint64_t width=blocks*256u*2u*4u;
+    typedef const __attribute__((address_space(4))) uint32_t* U32;
+    const auto ids=(U32)a.tasks;
+    const uint32_t n=a.count ? *((U32)a.count) : a.n_tasks;
+    const uint32_t per=DOWN ? 6u : a.up ? 4u : 2u;
+    for (uint32_t group=blockIdx.x;group<n*per;group+=a.pad) {
+        const uint32_t t=group/per, tile=group%per;
+        const uint32_t count=vj_r02_width(ids,t,n);
+        if (!count) continue;
+        const uint32_t e=ids[t];
+        const bool upper=!DOWN && tile>=2;
+        const uint32_t row=(DOWN ? tile : tile&1u)*256u+threadIdx.x;
+        const uint64_t weight=(upper ? a.up+uint64_t(e)*a.up_stride
+                                     : a.gate+uint64_t(e)*a.gate_stride)
+                              +uint64_t(row)*blocks*136u;
+        const uint64_t x=a.x+uint64_t(t)*width;
+        float p[2],q[2];
+        if (count==2) vj_r02_pair<blocks,true>(weight,p,q,x);
+        else vj_r02_pair<blocks,false>(weight,p,q,x);
+        if constexpr (DOWN) {
+#pragma unroll
+            for (int k=0;k<2;++k) {
+                const uint64_t y=a.y+((uint64_t(t)*2u+k)*1536u+row)*4u;
+                vj_st<float>(y,p[k]);
+                if (count==2) vj_st<float>(y+2u*1536u*4u,q[k]);
+            }
+        } else {
+            const uint64_t y=(upper ? a.y2 : a.y)+(uint64_t(t)*512u+row)*2u*4u;
+            vj_store<2>(y,p);
+            if (count==2) vj_store<2>(y+2u*512u*4u,q);
+        }
+    }
+#ifndef VJ_EMU
+    // Include output stores and any outstanding scalar reads in the
+    // terminal drain, including waves whose task was fused by a neighbor.
+    __builtin_amdgcn_s_waitcnt(0);
+#endif
+}

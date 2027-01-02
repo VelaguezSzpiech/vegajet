@@ -1,2 +1,0 @@
-cd /srv/dev/projects/irongate/simdev; export CAP=12000000; J=/srv/dev-bulk/irongate/judge
-/srv/dev-bulk/irongate/scripts/run.sh python3 -B judge_model.py "[{},{'fair':1},{'sm_port':10,'sm_map':1,'sm_miss':4},{'fair':1,'sm_port':10,'sm_map':1,'sm_miss':4},{'fair':1,'sm_port':10,'sm_map':1,'sm_miss':4,'sm_bytes':16},{'fair':1,'sm_port':10,'sm_map':1,'sm_miss':4,'sm_bytes':4}]" > $J/sm2.log 2>&1; echo done >> $J/sm2.log

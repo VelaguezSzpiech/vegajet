@@ -1,1 +1,0 @@
-S=/tmp/claude-1000/s/004247853335/scratchpad; d=$(mktemp -d); timeout 60 /opt/helium/chrome --headless --disable-gpu --user-data-dir=$d --window-size=1240,${1:-6500} --enable-logging=stderr --screenshot=$S/mri-page.png "file://$PWD/mri.html" 2>&1 | grep -i "console\|error" | grep -vi "dbus\|gcm\|vaapi\|gpu" | head; rm -rf $d; ls -la $S/mri-page.png

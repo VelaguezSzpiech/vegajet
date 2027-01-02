@@ -1,5 +1,0 @@
-set -eu
-cd /srv/dev-bulk/builds/m5n/fast
-test "$(wc -l < PROTECTED.sha256)" -eq 1737
-sha256sum --quiet -c PROTECTED.sha256
-printf '%s\t1737/1737\t%s\n' "$(date -u +%FT%TZ)" "$*" | tee -a protected-checks.tsv

@@ -1,55 +1,0 @@
-[q4gpu] 3 GPU(s); layers per GPU: gpu0=L0..L12 (11.47 GiB) gpu1=L13..L26 (12.31 GiB) gpu2=L27..L39 (11.92 GiB)
-[q4gpu] TP rank 0: GDN K 0..5 (V 6 + 6), Q heads 0..5 (KV 0..0), FF 0..191, vocab 0..82943
-[q4gpu] TP rank 1: GDN K 6..10 (V 5 + 5), Q heads 6..10 (KV 0..1), FF 192..351, vocab 82944..165887
-[q4gpu] TP rank 2: GDN K 11..15 (V 5 + 5), Q heads 11..15 (KV 1..1), FF 352..511, vocab 165888..248319
-[q4gpu] PLE table rank 0: rows 0..53334527 (6.76 GiB)
-[q4gpu] PLE table rank 1: rows 53334528..106669055 (6.76 GiB)
-[q4gpu] PLE table rank 2: rows 106669056..160003583 (6.76 GiB)
-[q4gpu] PLE table in VRAM in 13.1s (1.66 GB/s)
-[q4gpu] uploaded TP L1/41 (21.1 GiB)[q4gpu] uploaded TP L2/41 (22.1 GiB)[q4gpu] uploaded TP L3/41 (22.9 GiB)[q4gpu] uploaded TP L4/41 (23.8 GiB)[q4gpu] uploaded TP L5/41 (24.6 GiB)[q4gpu] uploaded TP L6/41 (25.5 GiB)[q4gpu] uploaded TP L7/41 (26.4 GiB)[q4gpu] uploaded TP L8/41 (27.2 GiB)[q4gpu] uploaded TP L9/41 (28.1 GiB)[q4gpu] uploaded TP L10/41 (29.0 GiB)[q4gpu] uploaded TP L11/41 (29.8 GiB)[q4gpu] uploaded TP L12/41 (30.7 GiB)[q4gpu] uploaded TP L13/41 (31.6 GiB)[q4gpu] uploaded TP L14/41 (32.4 GiB)[q4gpu] uploaded TP L15/41 (33.3 GiB)[q4gpu] uploaded TP L16/41 (34.1 GiB)[q4gpu] uploaded TP L17/41 (35.0 GiB)[q4gpu] uploaded TP L18/41 (35.9 GiB)[q4gpu] uploaded TP L19/41 (36.7 GiB)[q4gpu] uploaded TP L20/41 (37.6 GiB)[q4gpu] uploaded TP L21/41 (38.5 GiB)[q4gpu] uploaded TP L22/41 (39.3 GiB)[q4gpu] uploaded TP L23/41 (40.2 GiB)[q4gpu] uploaded TP L24/41 (41.1 GiB)[q4gpu] uploaded TP L25/41 (41.9 GiB)[q4gpu] uploaded TP L26/41 (42.8 GiB)[q4gpu] uploaded TP L27/41 (43.6 GiB)[q4gpu] uploaded TP L28/41 (44.5 GiB)[q4gpu] uploaded TP L29/41 (45.4 GiB)[q4gpu] uploaded TP L30/41 (46.2 GiB)[q4gpu] uploaded TP L31/41 (47.1 GiB)[q4gpu] uploaded TP L32/41 (48.0 GiB)[q4gpu] uploaded TP L33/41 (48.8 GiB)[q4gpu] uploaded TP L34/41 (49.7 GiB)[q4gpu] uploaded TP L35/41 (50.6 GiB)[q4gpu] uploaded TP L36/41 (51.4 GiB)[q4gpu] uploaded TP L37/41 (52.3 GiB)[q4gpu] uploaded TP L38/41 (53.1 GiB)[q4gpu] uploaded TP L39/41 (54.0 GiB)[q4gpu] uploaded TP L40/41 (54.9 GiB)[q4gpu] uploaded L41/41 (55.7 GiB)
-[q4gpu] MTP draft head: 65536 of 248320 vocab rows (VJ_Q4_DRAFT_VOCAB), device embed 136.0 MiB
-
-[q4gpu] upload 56.7 GiB in 118.9s (incl. MTP block)
-[q4sweep] run 0: K=0 gdn_split=0
-[q4gpu] prompt 90 tok in 0.56s (162.1 tok/s), 128 gen in 1.44s (88.04 tok/s), 150 trunk passes
-[q4sweep] run 1: K=0 gdn_split=1
-[q4gpu] prompt 90 tok in 0.42s (212.9 tok/s), 128 gen in 1.37s (92.55 tok/s), 150 trunk passes
-[q4sweep] run 1 (K=0 gdn_split=0) vs run 0: first_diff=0 DIFF
-[q4sweep] run 2: K=1 gdn_split=0
-[q4gpu] prompt 90 tok in 0.58s (154.9 tok/s), 128 gen in 1.09s (116.12 tok/s), 88 trunk passes
-[q4gpu] MTP K=1 batched verify: draft accept 62/65 (95.4 %), mean_accept 0.954 drafts/pass, 1.954 tokens/pass; accept histogram a=0:3 a=1:62
-[q4sweep] run 2 (K=1 gdn_split=0) vs run 0: first_diff=-1 IDENTICAL
-[q4sweep] run 3: K=1 gdn_split=1
-[q4gpu] prompt 90 tok in 0.45s (200.0 tok/s), 128 gen in 1.15s (110.45 tok/s), 102 trunk passes
-[q4gpu] MTP K=1 batched verify: draft accept 48/79 (60.8 %), mean_accept 0.608 drafts/pass, 1.608 tokens/pass; accept histogram a=0:31 a=1:48
-[q4sweep] run 3 (K=1 gdn_split=0) vs run 0: first_diff=0 DIFF
-[q4sweep] run 4: K=2 gdn_split=0
-[q4gpu] prompt 90 tok in 0.58s (154.3 tok/s), 128 gen in 1.13s (111.96 tok/s), 74 trunk passes
-[q4gpu] MTP K=2 batched verify: draft accept 78/102 (76.5 %), mean_accept 1.529 drafts/pass, 2.529 tokens/pass; accept histogram a=0:3 a=1:18 a=2:30
-[q4sweep] run 4 (K=2 gdn_split=0) vs run 0: first_diff=-1 IDENTICAL
-[q4sweep] run 5: K=2 gdn_split=1
-[q4gpu] prompt 90 tok in 0.79s (113.3 tok/s), 128 gen in 2.07s (61.32 tok/s), 84 trunk passes
-[q4gpu] MTP K=2 batched verify: draft accept 66/122 (54.1 %), mean_accept 1.082 drafts/pass, 2.082 tokens/pass; accept histogram a=0:18 a=1:20 a=2:23
-[q4sweep] run 5 (K=2 gdn_split=0) vs run 0: first_diff=0 DIFF
-[q4sweep] run 6: K=0 gdn_split=0
-[q4gpu] prompt 90 tok in 1.09s (82.6 tok/s), 128 gen in 2.84s (44.69 tok/s), 150 trunk passes
-[q4sweep] run 6 (K=0 gdn_split=0) vs run 0: first_diff=-1 IDENTICAL
-[q4sweep] run 7: K=0 gdn_split=1
-[q4gpu] prompt 90 tok in 0.84s (106.9 tok/s), 128 gen in 2.68s (47.34 tok/s), 150 trunk passes
-[q4sweep] run 7 (K=0 gdn_split=0) vs run 0: first_diff=0 DIFF
-[q4sweep] run 8: K=1 gdn_split=0
-[q4gpu] prompt 90 tok in 1.12s (80.4 tok/s), 128 gen in 2.07s (61.42 tok/s), 88 trunk passes
-[q4gpu] MTP K=1 batched verify: draft accept 62/65 (95.4 %), mean_accept 0.954 drafts/pass, 1.954 tokens/pass; accept histogram a=0:3 a=1:62
-[q4sweep] run 8 (K=1 gdn_split=0) vs run 0: first_diff=-1 IDENTICAL
-[q4sweep] run 9: K=1 gdn_split=1
-[q4gpu] prompt 90 tok in 0.87s (103.8 tok/s), 128 gen in 2.15s (59.20 tok/s), 102 trunk passes
-[q4gpu] MTP K=1 batched verify: draft accept 48/79 (60.8 %), mean_accept 0.608 drafts/pass, 1.608 tokens/pass; accept histogram a=0:31 a=1:48
-[q4sweep] run 9 (K=1 gdn_split=0) vs run 0: first_diff=0 DIFF
-[q4sweep] run 10: K=2 gdn_split=0
-[q4gpu] prompt 90 tok in 1.11s (80.8 tok/s), 128 gen in 2.13s (59.51 tok/s), 74 trunk passes
-[q4gpu] MTP K=2 batched verify: draft accept 78/102 (76.5 %), mean_accept 1.529 drafts/pass, 2.529 tokens/pass; accept histogram a=0:3 a=1:18 a=2:30
-[q4sweep] run 10 (K=2 gdn_split=0) vs run 0: first_diff=-1 IDENTICAL
-[q4sweep] run 11: K=2 gdn_split=1
-[q4gpu] prompt 90 tok in 0.87s (103.5 tok/s), 128 gen in 2.07s (61.38 tok/s), 84 trunk passes
-[q4gpu] MTP K=2 batched verify: draft accept 66/122 (54.1 %), mean_accept 1.082 drafts/pass, 2.082 tokens/pass; accept histogram a=0:18 a=1:20 a=2:23
-[q4sweep] run 11 (K=2 gdn_split=0) vs run 0: first_diff=0 DIFF

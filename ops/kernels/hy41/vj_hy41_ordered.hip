@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // One token. Issue independent scores and value reads together without changing
 // the nine FMAs, XOR tree, denominator partitions or chronological value order.
-#include "ops/kernels/vj_hy41_attn_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_attn_common.hiph"
 #include "core/hy41_step_abi.hpp"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::attn;

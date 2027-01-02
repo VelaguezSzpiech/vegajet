@@ -1,7 +1,0 @@
-set -eu
-gpuq verify
-B=/srv/dev-bulk/builds/m5n/fast
-cd "$B/joint/chunk"
-export VJ_ALLOW_GPU=1
-sha256sum --quiet -c screen.sha256
-exec ./bench --screen "$B/bench-j2/long20_vj_m5n_full_chunk.co"

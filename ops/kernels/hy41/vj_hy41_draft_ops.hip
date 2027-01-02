@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DFly2.1: norms with residual add, SwiGLU product, block fusion, low-rank head correction with local argmax, confidence.
-#include "ops/kernels/vj_hy41_draft_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_draft_common.hiph"
 #include "core/hy41_draft.hpp"
 
 using namespace vegajet::hy41;

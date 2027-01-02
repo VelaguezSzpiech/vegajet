@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Expert gate/up and expert down of one row in one launch: the two kernels as they are, joined by counters. Rules, order of groups and failure path: vj_hy41_join_abi.hpp.
 // VJ_HY_GFMT, VJ_HY_UFMT: gate and up; VJ_HY_FMT: down. Compile with -ffp-contract=off.
-#include "ops/kernels/vj_hy41_join_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_join_abi.hpp"
 namespace join_args {
 struct Gu : vegajet::hy41::GuLutArgs { uint64_t ready; };
 struct Down : vegajet::hy41::DownX64Args { uint64_t ready, status; };
@@ -17,7 +17,7 @@ struct Down : vegajet::hy41::DownX64Args { uint64_t ready, status; };
 #define VJ_X64_ARGS join_args::Down
 #define VJ_X64_READY_AT(place, quarter) wait_ready(k.ready + ((place) * 4u + (quarter)) * 4ull, k.status)
 #define VJ_X64_LANE() lane_again()
-#include "ops/kernels/vj_hy41_gu_s64.hip"
+#include "ops/kernels/hy41/vj_hy41_gu_s64.hip"
 namespace {
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::simd;
@@ -39,7 +39,7 @@ __device__ __forceinline__ void wait_ready(uint64_t counter, uint64_t status) {
         stored(); uint32_t all = 0u; \
         if (lane == 0u && count(gp<uint32_t>(k.ready) + 64u) == kDownX64Tiles - 1u) all = 1u; \
         if (uni(all) != 0u) { gp<uint32_t>(k.ready)[lane] = 0u; if (lane == 0u) gp<uint32_t>(k.ready)[64] = 0u; } } while (0)
-#include "ops/kernels/vj_hy41_down_x64.hip"
+#include "ops/kernels/hy41/vj_hy41_down_x64.hip"
 union alignas(16) Both { join_gu::Shared g; join_down::Shared d; };
 extern "C" __global__ __launch_bounds__(vegajet::hy41::kJoinThreads, 1) __attribute__((amdgpu_num_vgpr(VJ_HY_VGPR))) void VJ_HY_NAME(const vegajet::hy41::JoinKA k) {
     __shared__ Both m;

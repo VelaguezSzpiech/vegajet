@@ -1,7 +1,0 @@
-# Single-launch M1 planar projection screen
-
-Iron Rule `ram-prove --model ds41_iq1m_tp3 --proposal p.json`: PROVED, modeled 27463.774 → 27169.584 us. Use mega5-p16 arm 0 at 11.071 ms as the current short baseline, **not** the modeled absolute value. The probe reference is incremental to the still unconfirmed planar layout, not a measured improvement over mega5.
-
-Give one group 64 contiguous output rows (72 groups GU, 80 Down). Each wave computes four original 128-column parts per output, forms `(p0+p1)+(p2+p3)` and uses LDS to exchange the resulting subtree. The final wave sums subtrees sequentially. Ten waves for GU with two accumulators, up to twelve for Down. Use the same FP32 mix order and original scale locations; store no global parts. With 32 KiB of packed FP16 trits, random ds_read_b128 at 16 cycles per wave implies about 14.25 us of GU reads or 7.12 us Down before table build and reduction.
-
-MEASURED in clunlock/work/cards/eng-inline.txt 6 resident nsub4 ahead: GU 29.93 + 10.25 us and Down 20.81 + 6.19 us. Assume producer time does not improve: the old file-layout tab16 attempt took 37.21 us vs 34.07 v11 (xdown/work/cards/row1-v3-ab1.log). DERIVED optimistic deletion 13×10.25 + 26×6.19 = 294.19 us. Layer 9 does not dispatch GU tables. Q1_0 file-layout row1 is already 18.68 us vs 20.76 planar (experts/work/cards/q1_lut_v4.log); do not claim its launches. No CPU or card work if the history price misses the gate.

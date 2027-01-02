@@ -1,5 +1,0 @@
-#!/bin/bash
-# lanesens.sh   ffn_out and out at k = 4: which hardware part limits
-cd /srv/dev/projects/hy41-flash/draft2/work; mkdir -p rmsens; export TMPDIR=/srv/dev-bulk/builds/hy41/draft2/down
-r() { SIM_PAR="$2" KS=4 ITERS=1 SIM_TRACES=$TMPDIR/tr/lane SIM_WORKERS=4 VJ_CODE_VRAM=1 VJ_VRAM_KERNARG=1 timeout 600 /srv/dev/projects/irongate/sim/forecast /srv/dev-bulk/builds/hy41/ffn/rows/probe /srv/dev-bulk/builds/hy41/ffn/join/mod-next /srv/dev-bulk/builds/hy41/ffn/rows/walk/mod /srv/dev-bulk/builds/hy41/ffn/rows/real14.bin > rmsens/lane.log 2>&1; printf '%-22s %s\n' "$1" "$(grep -E '^vj_hy41_rows_(lane8|q8s16|q8s8)_k4' rmsens/lane.log | sort | awk '{printf "%s %s  ", $1,$4}')"; }
-r base '{}'; tail -n 2 rmsens/lane.log | cut -c1-200; r 'pages 48' '{"tlb":48}'; r 'pages 64' '{"tlb":64}'; r 'pages 48, miss 10' '{"tlb":48,"tlb_miss":10}'; r 'level 2 x10' '{"l2":12000}'; r 'card memory x10' '{"dram":5600}'; r 'arith half' '{"valu_cost":0.5,"valu_gap":0}'; r 'latency memory low' '{"lat_dram":60,"lat_l2":50,"lat_l1":40}'; r 'latency scalar low' '{"lat_sm":4,"lat_sm_miss":8}'

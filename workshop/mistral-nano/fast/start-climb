@@ -1,7 +1,0 @@
-set -eu
-cd "$B"
-export FAST_WAVE="$B/$1" PYTHONDONTWRITEBYTECODE=1 TMPDIR="$B/tmp"
-climb=$HOME/.agents/skills/hillclimb/scripts/climb.py
-sha256sum --quiet -c scorer.sha256
-base=$(python3 -B -c "import json;print(json.load(open('$FAST_WAVE/wave.json'))['base'])")
-python3 -B "$climb" init "$B/$2" --score "python3 -B $P/tools/m5n/fast_score.py" --base "$base" --reps 1 --timeout 3300

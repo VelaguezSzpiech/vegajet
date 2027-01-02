@@ -1,9 +1,0 @@
-set -eu
-cd "$B/index"
-[[ ! -e $1.log && ! -e $1.jsonl ]]
-grep -q 'PASS 286720' cpu-dyn.log
-for n in 8 16 32; do grep -q '4 of 4' ir-dyn$n.log; done
-[[ $(grep -c 'PASS(' gate-dynamic.log) == 9 ]]
-sha256sum job watch.py bench bench.cpp long.hip dynamic/v*.hsaco ../scores.bin ../bench-a/long20_vj_m5n_attn.co > "$1.sha256"
-gpuq explain --cards 0 > "$1.queue" || exit 75
-exec gpuq run --cards 0 --wait 30 --max-sec 300 --power-cap 175 --stop-on-disconnect --purpose nano-fast-index --desc "Pair nine Nano long-index selector shapes with the current kernel on recorded Q8 matrices. Check ordered positions and guard words." -- bash "$PWD/job" "$1" > "$1.log" 2>&1

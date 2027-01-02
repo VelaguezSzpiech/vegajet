@@ -3,7 +3,7 @@
 // Layout, winner of a tile and buffers: idea of lane balance (vj_hy41_down_s64). Here the products stay v_dot2 on two FP16 parts of the input, and the sums
 // follow the old tree: 16 columns a term, 16 terms a block of 256 (pairs), 4 blocks in sequence (two experts), then the pairs of experts as a tree.
 #pragma once
-#include "ops/kernels/vj_hy41_gu_lut_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_gu_lut_abi.hpp"
 namespace vegajet::hy41 {
 constexpr uint32_t kDownX64Abi = 0x58363444u, kDownX64Tiles = 24u, kDownX64Groups = 768u, kDownX64Threads = 128u;     // group: tile + 24 * (block + 2 * place)
 constexpr uint32_t kDownX64PartBytes = kDownX64Tiles * 32u * 64u * 4u, kDownX64SyncBytes = 256u;                      // sync: zero before the first step, zero after every launch

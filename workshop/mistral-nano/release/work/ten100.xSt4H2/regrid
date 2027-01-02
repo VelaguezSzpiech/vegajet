@@ -1,4 +1,0 @@
-set -eu
-python3 -B gridtail
-clang-format-18 -i --style=file:"$(realpath ../../src/.clang-format)" staged/ops/kernels/m5n/vj_m5n_grid.hip
-printf '%s\n' grid6 grid8 gridf6 gridf8|xargs -P2 -n1 bash buildbank

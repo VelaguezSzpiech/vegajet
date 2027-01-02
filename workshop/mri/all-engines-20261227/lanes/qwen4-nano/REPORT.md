@@ -1,3 +1,0 @@
-Delivered `qwen4/` and `nano/` under `/srv/ai/mri-2026-12-27/`: interactive MRI, data ZIP, CSVs, static ISA and summaries. Qwen4 covers current 8b0dc9d6, swarm_final and original live ccb80696 (42 steps). Nano r7 covers 10 steps. Verified 101,932 launches, both pages and archives, step sums, and all 208 unstamped replays against stamped IDs. No mismatches.
-
-The original Qwen4 server caps at eight chats. Its eligible exchanges yielded 30,720 internal wave records. New split exchanges and Nano expose no equivalent clocks or counters. Floors model identified weights, not actual traffic. These are isolated engine steps, not sustained HTTP speeds. No lane processes remain.

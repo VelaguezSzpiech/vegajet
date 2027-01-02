@@ -1,7 +1,0 @@
-#!/bin/bash
-# walk8-replay.sh K   both bases (with and without @downrt), each with @walk and @walk8, in one load: arms of walk8-arms.sh on the CPU, slide K: flow, launches, addresses, kept lists against merged ones; no kernel is computed. Log walk8-replay-K.log
-R=/srv/dev/projects/hy41-flash; O=/srv/dev-bulk/builds/hy41/decode3/walk8; W=$R/decode3/work/verify; export ALL=1; L=$W/walk8-replay-$1.log; date > $L; (cd /srv/dev-bulk/builds/hy41/decode3/w-early && git log --oneline -1) >> $L; sha256sum $O/obj/hy41_engine.o $O/replay >> $L
-G=$R/ref/work/golden; M0=/srv/ai/work/hy4.1-flash-iq3_s-xylolabs; T=$(mktemp -p $O/tmp); grep -E '^(C|H|P|M|T|Y|F|D)=|KO=' $R/draft2/work/climb7-run.sh > $T; . $T; . $W/walk8-arms.sh; export TMPDIR=$O/tmp; echo "ARMS $A8" >> $L
-VJ_HY41_LOAD=fast VJ_HY41_RAM_MAP=1 VJ_HY41_EARLY_CHECK=1 SLIDE_K=$1 CWSR=20930560 MODINDEX=$R/split/work/dt/index-rt.txt VJ_VA_SLIDE=1 VJ_ALLOW_GPU=1 VJ_CODE_VRAM=1 VJ_VRAM_KERNARG=1 $R/heavy.sh timeout 1500 $O/replay --model $M0/Hy4.1-flash-IQ3_S-00001-of-00002.gguf --table $M0/Hy4.1-flash-IQ3_S-00002-of-00002.gguf \
-  --table-copy /srv/ai/work/hy41-engram-half/layer1-prefix.bin --mod $O/mod --context 2048 --router-bf16 --code-list $O/one-base.txt,$O/k-attn.txt,$O/k-en3.txt,$O/k-walk.txt,$O/k-en3-rt.txt "${D[@]}" --arm $A8 --case code:$G/code.i32:${STEPS:-240}: --case en:$G/en.i32:${STEPS:-240}: >> $L 2>&1; echo "rc=$?" >> $L
-grep -aE "EXACT|address check|NOTE|refused|FAULT|FATAL|^rc|rror" $L | sed 's/ffn+dense[^ ,]*\(@site[0-9]\)[^ ,]*/ARM\1/g' | cut -c1-220 | tail -30; tail -2 $L | cut -c1-300

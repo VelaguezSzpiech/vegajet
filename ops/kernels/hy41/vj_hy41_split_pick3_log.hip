@@ -7,4 +7,4 @@
 #ifndef VJ_PICK2_NAME
 #define VJ_PICK2_NAME vj_hy41_split_pick3_log
 #endif
-#include "ops/kernels/vj_hy41_split_pick2.hip"
+#include "ops/kernels/hy41/vj_hy41_split_pick2.hip"

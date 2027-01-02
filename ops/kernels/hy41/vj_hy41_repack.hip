@@ -2,7 +2,7 @@
 // Experts of one card between the order of the file and the 64-row tiles of the decode engine (rule: vj_hy41_repack_abi.hpp). One wave = 64 rows, two blocks of 256 columns. No wait, no shared memory, no floating point.
 // Always from the weights into scratch, then vj_hy41_repack_copy back to the same place.
 #include <hip/hip_runtime.h>
-#include "ops/kernels/vj_hy41_repack_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_repack_abi.hpp"
 using namespace vegajet::hy41::repack;
 #define VJ_RP(name, groups, call) extern "C" __global__ __launch_bounds__(64, 1) void name(RepackKA a) { if (a.abi != kAbi || blockIdx.x >= groups(a.experts)) return; call(a, blockIdx.x, threadIdx.x); }
 #define VJ_RG(G, U) VJ_RP(vj_hy41_repack_gu_##G##_##U, gu_groups, (gu_lane<G, U>))

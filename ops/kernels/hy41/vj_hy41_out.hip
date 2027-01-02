@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Hy4.1 Flash: attn_output of one card with the output gate, FP32 x Q8. A lane keeps 16 inputs and walks down the rows
 // (inner loop of lane kexp, vj_hy41_q8_row1.hip); rows come in the order r, r + 1024, r + 2048, so a workgroup can send whole cells.
-#include "ops/kernels/vj_hy41_attn_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_attn_common.hiph"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::attn;
 namespace {

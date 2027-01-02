@@ -1,2 +1,0 @@
-new-s315	12-25 00:07	At N=1200 the inherited pause of 6 seconds hit the 45 second minimum before KFD. g3 CPU dry reproduced rc=2 with reason at 6 and passed at 45; real.sh now fixes 45.
-new-s315all	12-25 00:07	Cancelled own waiter before allocation: same 6 second pause rejected before KFD. Confirmed g3 dry on S315_all at 6 refused and 45 passed.

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Sixteen groups each publish eight triples. Only the last producer in each
 // 128-cell tile continues as a mixing group; no full-grid rendezvous.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #ifdef HY41_EMU
 #include "tests/hy41_emu_amd.hpp"
 #endif
 #include "core/hy41_out_site_abi.hpp"
-#include "ops/kernels/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
 namespace vegajet::hy41 {
 static __device__ __forceinline__ bool out_site_publish(const OutSiteKA& args,unsigned g,float* scratch) {
     using namespace simd;
@@ -66,4 +66,4 @@ static __device__ __forceinline__ bool out_site_publish(const OutSiteKA& args,un
 }
 #define VJ_HY_OUT_SITE 1
 #define VJ_HY_SITE4 1
-#include "ops/kernels/vj_hy41_site.hip"
+#include "ops/kernels/hy41/vj_hy41_site.hip"

@@ -2,15 +2,15 @@
 // k rows in one launch, attention half (core/hy41_rm.hpp): the bodies of vj_hy41_lin.hip, vj_hy41_beside.hip and vj_hy41_q8s_attn.hip, included, not
 // copied. Group (row, g) does what group g of the one-row launch of that row does. Compile with -ffp-contract=off.
 #define VJ_HY_NO_ENTRY
-#include "ops/kernels/vj_hy41_simd.hiph"
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
 #include "core/hy41_rm.hpp"
 struct RmIdx { uint32_t x; };
 static __device__ __forceinline__ uint32_t rm_who() { return vegajet::hy41::q8s::uniform(blockIdx.x); }
 static __device__ __forceinline__ RmIdx rm_group() { return {blockIdx.y}; }
 #define blockIdx rm_group()
-#include "ops/kernels/vj_hy41_lin.hip"
-#include "ops/kernels/vj_hy41_q8s_attn.hip"
+#include "ops/kernels/hy41/vj_hy41_lin.hip"
+#include "ops/kernels/hy41/vj_hy41_q8s_attn.hip"
 #undef blockIdx
 namespace {
 #ifdef HY41_EMU

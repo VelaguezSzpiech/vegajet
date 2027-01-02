@@ -1,7 +1,0 @@
-# Coordinator: wide check and load controller
-Host-only commits 1b4d9a28, 618c8b63, 2e9518d2. Same kernels. Set **VJ_Q4_MAX_ROWS=96 before process startup**, not via --plan. 64 also supported; omitted/invalid = 32. Keep production split packed cache, separate packed exchange, existing safety/heat limits, and 32 prompt chunks. Never use VJ_Q4_AR_SHARED_CELLS.
-
-1. Exact screen using benchmark --audit 1 with shared prefix and mixed/repetitive prompts. --plan "$ON 16:0 30:0 16:3 30:3 env:VJ_Q4_DRAFT_LOAD=1 16:3 30:3 env:VJ_Q4_COPY_ONLY=1 30:3". Check score/input mismatches as well as EXACT, and that M>32 actually occurred. First two K3 runs use the old heuristic with extra room. Stop on mismatch. The last variant disables MTP for the whole BatchChats instance, never resumes from missing K/V.
-2. If exact, 118K, 30 slots, no audit, --plan "$ON 16:0 20:0 30:0 env:VJ_Q4_DRAFT_LOAD=1 16:3 20:3 24:3 30:3 env:VJ_Q4_COPY_ONLY=1 30:3 env:VJ_Q4_COPY_ONLY= 30:0 16:0". Log mean/slowest net tok/s, drafts held, actual rows and step times. K3 enables up to 3 learned drafts and 7 copied in controlled mode. Do not mix with other new kernels.
-
-Decision: do high-confidence drafts beat plain at 16/20, and can copies avoid refresh overhead at 30? DERIVED at synthetic p=.8: 16 plain 20.05 vs load 18.73 ms per emitted token (1.32 ms saving); 20 plain 23.32 vs 22.45; 30 plain 30.90 vs load 31.94 (loss). No forecast of actual text copy rate. Use 30 to check safety and reject regressions, not to assert a win. No card run by lane.
