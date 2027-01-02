@@ -1,0 +1,10 @@
+[Unit]
+Description=Recheck MI50 permissions until grandfathered handles drain
+
+[Timer]
+OnActiveSec=20s
+OnCalendar=*-*-* *:*:00
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -145,3 +145,7 @@ configuration and any remaining first-party sources without an explicit header a
 against the ggml/llama.cpp sources matched only the material described above. Build and test container images
 (the `rocm/dev-ubuntu-24.04` and `ubuntu:24.04` bases in `Dockerfile`) are pulled at build time and are not
 redistributed here.
+
+## MOAT CUDA to ROCm skill
+
+`.agents/skills/moat-cuda-to-rocm/` is by Jeff Daily (AMD), MIT License. See its `skill-card.md`.
