@@ -30,3 +30,8 @@ for shape in 1:512:160 4:512:160 8:512:192 4:1024:160; do
             --tokens "$m" --model-width "$d" --ff-width "$f"
     done
 done
+# Exercise two active experts, not only repeated hits on a single expert.
+for k in down gu4 gu3; do
+    "$python" tests/eq2_irongate_probe.py "$co" --objdump "$od" --kernel "$k" \
+        --tokens 4 --routed-experts 2 --model-width 512 --ff-width 160
+done
