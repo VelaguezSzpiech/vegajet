@@ -3,7 +3,11 @@
 # and run tools/vj_strict_gate.py on every compiled .co code object.
 set -eu
 src=$(cd "$(dirname "$0")/../.." && pwd)
-out=${1:?usage: build_q4.sh OUTDIR}
+out=${1:?usage: build_q4.sh OUTDIR [--kernels-only]}
+case "$#:${2:-}" in
+  1:|2:--kernels-only) ;;
+  *) echo 'usage: build_q4.sh OUTDIR [--kernels-only]' >&2; exit 2 ;;
+esac
 rocm=${VEGAJET_ROCM_PATH:-/srv/dev/opt/therock-7.12}
 mkdir -p "$out"
 export src out rocm
@@ -19,7 +23,7 @@ xargs -P "${JOBS:-4}" -I{} sh -ec '
 ' sh {}
 
 # The modules of the swarm engine need C++20.
-printf '%s\n' vj_q4_attn vj_q4_check_half vj_q4_draft vj_q4_gdn_check vj_q4_gdn_half vj_q4_mix vj_q4_moe_l vj_q4_rows vj_q4_scan vj_q4_xchg | \
+printf '%s\n' vj_q4_attn vj_q4_check_half vj_q4_draft vj_q4_gdn_check vj_q4_gdn_half vj_q4_mix vj_q4_moe_l vj_q4_rows vj_q4_scan vj_q4_xchg vj_q4_tg_index vj_q4_tg_conv | \
 xargs -P "${JOBS:-4}" -I{} sh -ec '
   k=$1
   nice -n 19 "$rocm/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -ffp-contract=off -std=c++20 -Wno-unused-value \
@@ -31,6 +35,13 @@ xargs -P "${JOBS:-4}" -I{} sh -ec '
 for f in "$out"/*.co; do
   VEGAJET_ROCM_PATH="$rocm" python3 "$src/tools/vj_strict_gate.py" "$f"
 done
+
+# Cross-build and gate the real device objects independently of the optional
+# engine host. This arm does not weaken/bypass any device or thermal check.
+if [ "${2:-}" = "--kernels-only" ]; then
+  echo "BUILT AND GATED: native gfx906 modules"
+  exit 0
+fi
 
 nice -n 19 "$rocm/lib/llvm/bin/clang++" -O2 -std=c++20 -Wall -Wextra -Wno-unused-function \
     -I"$src" -I"$rocm/include" \
