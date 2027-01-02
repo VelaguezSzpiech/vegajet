@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // k = 1..4 activation vectors through one pass over the weights (gfx906, -ffp-contract=off). A weight is read and converted once; a further
 // row adds one fused multiply-add per weight. Order of all additions: that of the one-row kernels (vj_hy41_rows_abi.hpp).
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
-#include "ops/kernels/vj_hy41_rows_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_rows_abi.hpp"
 #include "core/hy41_layout.hpp"
 
 namespace {

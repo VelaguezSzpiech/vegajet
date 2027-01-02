@@ -5,7 +5,7 @@
 // vj_hy41_draft_headp sums it. Rows whose upper bound lies below the largest lower bound cannot be best and cannot tie; the others are computed
 // from their BF16 weights in shlds2's order, plus the same c. So the token of a slot is that of shlds2 + headp.
 #pragma once
-#include "ops/kernels/vj_hy41_head_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_head_abi.hpp"
 #include <cstdint>
 namespace vegajet::hy41 {
 constexpr uint32_t kHsPickGroups = 60u, kHsRowsPerGroup = 256u;

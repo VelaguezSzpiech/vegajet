@@ -4,7 +4,7 @@
 //   part  f32[24 tiles][64 row * 16 + slot][2 blocks][64], scratch (half of kDrPart)
 //   done  u32, one a tile, 64 bytes apart, 64-byte aligned; zero before the first launch, every launch leaves zeros. Nobody waits for them.
 #pragma once
-#include "ops/kernels/vj_hy41_down_rows_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_down_rows_abi.hpp"
 namespace vegajet::hy41 {
 constexpr uint32_t kDownRtAbi = 0x44525431u, kDownRtGroups = 60u, kDownRtWaves = 12u, kDownRtTiles = 24u, kDownRtThreads = 64u * kDownRtWaves;     // "DRT1"
 constexpr uint64_t kDownRtPart = uint64_t(kDownRtTiles) * 64u * 2u * 256u, kDownRtDone = kDownRtTiles * 64u;

@@ -1,0 +1,279 @@
+--- a/tools/hy41_prompt.hpp
++++ b/tools/hy41_prompt.hpp
+@@ -24,7 +24,7 @@
+         std::function<void(const std::string&)> stop;                                                // ends the program with this text
+     };
+     struct Region { uint64_t va, bytes; };
+-    struct Times { double to_file_us = 0, prompt_us = 0, to_decode_us = 0, all_us = 0; uint32_t batches = 0; float best_value = 0; uint64_t rows_wait_us = 0; double card_to_file_us[kCards] = {}, card_to_decode_us[kCards] = {}; };      // card_: by the clock of each card, from before the first to after the last launch of the switch
++    struct Times { uint64_t trace_sel[kCards] = {}; float rank_v[kCards] = {}; uint32_t rank_id[kCards] = {}; double to_file_us = 0, prompt_us = 0, to_decode_us = 0, all_us = 0; uint32_t batches = 0; float best_value = 0; uint64_t rows_wait_us = 0; double card_to_file_us[kCards] = {}, card_to_decode_us[kCards] = {}; };      // card_: by the clock of each card, from before the first to after the last launch of the switch
+     Prompt(); ~Prompt();
+     static bool way_allowed(uint32_t way) { return way == 20u || way == 30u || way == 26u || way == 32u; }        // 26 (bundle) is the default, approved 12-26 after ends26a
+     // Every byte of the arena that this part takes on a card, before anything is loaded.
+--- a/tools/hy41_prompt.cpp
++++ b/tools/hy41_prompt.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: AGPL-3.0-only
+ // See tools/hy41_prompt.hpp. The release prefill is included as it is, in a namespace of its own: its main is never called, its list builder, way switches, checks and window planning are used. All headers come first, outside of that namespace.
+ #include "tools/hy41_prompt.hpp"
++#include "tools/hy41_determinism.hpp"
+ #include "core/hy41_bounds.hpp"
+ #include "core/hy41_cache_hash.hpp"
+ #include "core/hy41_far_pre.hpp"
+@@ -198,7 +199,18 @@
+     const std::vector<uint32_t> empty(box_bytes(p.N) / 4u, pre::kBoxEmpty);
+     const uint32_t near = std::min(p.h.context, kTopPositions);      // rows behind it are never read before they are written
+     if (!from) for (uint32_t c = 0; c < kCards; ++c) for (uint32_t l = 0; l < kLayers; ++l) if (!is_sparse(l)) p.fill0(c, p.b[c].window[l], kWindowRing * kCacheRowBytes); else p.fill0(c, p.b[c].sparse[l], uint64_t(near) * kCacheRowBytes), p.fill0(c, p.b[c].raw[l], kRawRing * 512u), p.fill0(c, p.b[c].keys[l], uint64_t(near / kPool) * kIdxDim * kIndexKeyBytes);
+-    p.go(); 
++    // far_pack preserves unused columns, but padded router lanes still read
++    // those columns before the 64-row expert tile planner runs.
++    if (diagnostic::reset_padding()) for (uint32_t c = 0; c < kCards; ++c) {
++        const auto span = diagnostic::padded_span(n, p.b[c].far_format);
++        if (!span.bytes) continue;
++        if (from > n / kPool * kPool ||
++            span.offset + span.bytes > far::packed_bytes(p.h.context, p.b[c].far_format))
++            p.stop("invalid packed padding range");
++        for (uint32_t l = 0; l < kLayers; ++l) if (is_sparse(l))
++            p.fill0(c, p.b[c].packed[l] + span.offset, span.bytes);
++    }
++    p.go();
+ #ifdef HY41_PROMPT_PLANTS      // PLANT=4: one line past the own inbox, the engine's check has to refuse. 5: past the end of its memory without that check, the stand-in has to refuse
+     if (const char* q = std::getenv("PLANT"); q && (*q == '4' || *q == '5')) { const uint64_t over = *q == '4' ? box_bytes(p.N) + 128u : ((box_bytes(p.N) + 4096u + 4095u) & ~4095ull) + 128u; std::vector<uint8_t> x(over); std::printf("PLANTED: %llu bytes into an inbox of %llu\n", (unsigned long long)over, (unsigned long long)box_bytes(p.N)); if (*q == '4') p.up(0, p.b[0].inbox, x.data(), over); else if (!p.h.dev->upload_to_vram(0, p.b[0].inbox, x.data(), over)) p.stop("the stand-in refused the upload"); }
+ #endif
+@@ -250,6 +262,12 @@
+     }
+     const uint32_t row = real(batches - 1u) - 1u; std::vector<float> group(32u * kDim), one(kDim), card0;      // cur: [group][column][32 rows]
+     for (uint32_t c = 0; c < kCards; ++c) { const pre::ModelBuffers& q = (batches - 1u) & 1u ? p.b2[c] : p.b[c]; p.down(c, group.data(), q.cur + uint64_t(row / 32u) * 32u * kDim * 4u, group.size() * 4u); for (uint32_t k = 0; k < kDim; ++k) one[k] = group[k * 32u + row % 32u]; if (!c) card0 = one; else if (std::memcmp(card0.data(), one.data(), one.size() * 4u)) p.stop("the cards hold different last hidden values"); p.up(c, p.step[c].cur, one.data(), one.size() * 4u); }
++    for (uint32_t c = 0; c < kCards; ++c) {
++        if (n > kTopPositions)
++            t.trace_sel[c] = p.b[c].sel + uint64_t(row) * kTopPools * sizeof(uint32_t);
++        t.rank_v[c] = best[c].v;
++        t.rank_id[c] = best[c].id;
++    }
+     const auto t2 = Clock::now(); t.prompt_us = us(t1, t2); p.rearrange(Order::decode, t.card_to_decode_us); t.to_decode_us = us(t2, Clock::now()), t.all_us = us(t0, Clock::now()); uint32_t b = 0; for (uint32_t c = 1; c < kCards; ++c) if (best[c].v > best[b].v) b = c; t.best_value = best[b].v; return best[b].id;
+ }
+ std::vector<LayerHash> Prompt::cache_hash(uint32_t c, uint32_t n) { return hy41::cache_hash(p_->step[c], n, p_->N, [&](void* dst, uint64_t va, uint64_t bytes) { p_->down(c, dst, va, bytes); }); }
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -36,6 +36,7 @@
+ #include "core/hy41_step.hpp"
+ #include "core/hy41_serve.hpp"
+ #include "core/hy41_prefix.hpp"
++#include "tools/hy41_determinism.hpp"
+ #include "core/kfd_device.hpp"
+ #include "core/quiesce.hpp"
+ #include "tools/hy41_golden.hpp"
+--- a/tools/hy41_engine_rows.inc
++++ b/tools/hy41_engine_rows.inc
+@@ -408,6 +408,21 @@
+         }
+         if (serve.snap > pos) serve.snap = 0; serve.held.assign(cs.tokens.begin(), cs.tokens.begin() + pos);
+     }
++    diagnostic::Trace trace_v2(cs.name.c_str(), cs.tokens, serve.on());
++    const uint32_t trace_kv = !far_ctx ? 16u : row_set[0][0].far.format == far::kFar5 ? 5u :
++                              row_set[0][0].far.format == far::kFar6 ? 6u : 8u;
++    if (trace_v2.active) trace_v2.begin(cs.tokens, context, cs.gen, trace_kv, ask.drafts, reused, source.c_str(),
++                                             ask.fresh ? "off" : ask.ram ? "ram" : "live");
++    const auto trace_last = [&](const char* phase, uint32_t p, uint32_t m, const uint64_t* reader_sel) {
++        if (!trace_v2.details) return;
++        for (uint32_t c = 0; c < kCards; ++c) {
++            const auto& q = row_set[c][0];
++            if (vj_quiesce_requested() || !trace_v2.tile(phase, p, c, q.b, q.far.packed, q.far.format, download))
++                die("committed trace: missing tile");
++            if (far::is_far(p) && !trace_v2.selection(phase, p, c, reader_sel ? reader_sel[c] : row_set[c][m].far.sel, download))
++                die("committed trace: missing or invalid final sparse selection");
++        }
++    };
+ #ifdef HY41_WITH_PROMPT
+     float prompt_value = 0; double check_ms = 0;      // time of the check of the weights, not a part of reading
+     const uint32_t head = !cs.name.rfind("tf-", 0) ? uint32_t(std::stoul(cs.name.substr(3))) : 0u;      // tf-N: N tokens through the prefill, the others as given rows, whose best words count (HY41_BEST)
+@@ -428,6 +443,12 @@
+         if (best == UINT32_MAX) { serve.held.assign(cs.tokens.begin(), cs.tokens.begin() + pos); serve.snap = 0; serve.say("END " + ask.id + " cancelled 0 0 0 0"); continue; }
+         pos = uint32_t(text.size()), from_prompt = 1u;
+         const bool again = far::is_far(pos - 1u);                // the draft model needs the pools that the newest row chose: the decode engine runs the last token once more and chooses the next
++        if (trace_v2.active) {
++            if (!trace_v2.row(false, pos, best, pt.rank_v, pt.rank_id)) die("committed trace: reader");
++            if (!again && cs.gen && !head && !trace_v2.row(true, pos, best, pt.rank_v, pt.rank_id))
++                die("committed trace: first reader token");
++            trace_last("reader", pos - 1u, 0u, pt.trace_sel);
++        }
+         if (again) std::printf("PROMPT case %s: the prefill itself would go on with %u\n", cs.name.c_str(), best), --pos; else if (cs.gen && !head) tokens.push_back(best), made.push_back(best);
+         std::printf("PROMPT case %s: %zu tokens, way %u, %u batches: switch %.1f ms, reading %.1f ms (waited for rows %.1f), switch back %.1f ms\n", cs.name.c_str(), cs.tokens.size(), prompt_way, pt.batches, pt.to_file_us / 1e3, pt.prompt_us / 1e3, double(pt.rows_wait_us) / 1e3, pt.to_decode_us / 1e3);
+         std::printf("MEASURED SWITCH case %s, clock of each card: to the order of the file %.1f %.1f %.1f ms, back %.1f %.1f %.1f ms\n", cs.name.c_str(), pt.card_to_file_us[0] / 1e3, pt.card_to_file_us[1] / 1e3, pt.card_to_file_us[2] / 1e3, pt.card_to_decode_us[0] / 1e3, pt.card_to_decode_us[1] / 1e3, pt.card_to_decode_us[2] / 1e3);
+@@ -441,6 +462,11 @@
+         pass(pos, std::vector<uint32_t>(cs.tokens.begin() + pos, cs.tokens.begin() + pos + k), false, res);
+         for (uint32_t m = 0; m < k; ++m) keep_bits(res[m]);
+         pos += k, from_prompt = k;
++        if (trace_v2.active && pos == cs.tokens.size() && cs.gen) {
++            const Row& q = res[k - 1u];
++            if (!trace_v2.row(true, pos, q.best, q.v, q.id)) die("committed trace: first target token");
++            trace_last("verify", pos - 1u, k - 1u, nullptr);
++        }
+         if (pos == cs.tokens.size() && cs.gen) tokens.push_back(res[k - 1u].best), made.push_back(res[k - 1u].best);
+     }
+ #ifdef HY41_WITH_PROMPT
+@@ -525,6 +551,8 @@
+         for (uint32_t m = 0;; ++m) {
+             hidden_row = m;
+             keep_bits(res[m]);
++            if (trace_v2.active && !trace_v2.row(true, pos + 1u, res[m].best, res[m].v, res[m].id))
++                die("committed trace: decode");
+             tokens.push_back(res[m].best), made.push_back(res[m].best), ++pos;
+             if (serve.on()) { news += told(res[m].best); if (halt) break; }
+             if (m + 1u >= k || toks[m + 1u] != res[m].best) break;
+@@ -537,6 +565,8 @@
+     meanwhile = nullptr;
+     const double loop_us = us(g0, Clock::now());
+     if (serve.on()) {
++        if (!trace_v2.end(made.size(), halt ? "stop" : pos < last_pos ? "cancelled" : "length", offered, taken))
++            die("committed trace: incomplete or unwritable");
+         serve.held.assign(tokens.begin(), tokens.begin() + pos); char l[96]; std::snprintf(l, sizeof l, " %u %u %u %.1f", rounds, offered, taken, loop_us / 1e3);
+         serve.say("END " + ask.id + (halt ? " stop" : pos < last_pos ? " cancelled" : " length") + l);
+     }
+--- /dev/null
++++ b/tools/hy41_determinism.hpp
+@@ -0,0 +1,145 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Private diagnostic output. Deliberately excludes prompt text and timing.
++#pragma once
++#include "core/hy41_far.hpp"
++#include <bit>
++#include <algorithm>
++#include <string>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++namespace vegajet::hy41::diagnostic {
++inline bool reset_padding() {
++    const char* s = std::getenv("HY41_RESET_FAR_PADDING");
++    return s && !std::strcmp(s, "1");
++}
++
++struct Span { uint64_t offset, bytes; };
++constexpr Span padded_span(uint32_t n, uint32_t format) {
++    // All participating readers dispatch 64 rows, or 128 when more than
++    // 64 are real. No tail beyond the next multiple of 64 is consumed.
++    // The first (possibly partial) pool starts at or after the 64-aligned
++    // restart. Every real row in that pool will be written by far_pack.
++    if (n <= kTopPositions || !(n % 64u)) return {};
++    const uint64_t bytes = far::record(format);
++    const uint32_t first = n / kPool;
++    return {(first - far::kFirstPool) * bytes, (((n + 63u) / 64u) * (64u / kPool) - first) * bytes};
++}
++
++inline uint64_t fingerprint(const void* ptr, size_t n) {
++    // In-process, non-cryptographic localization only. Compare exact ID and
++    // rank-bit records, never use this checksum as a parity certificate.
++    uint64_t h = 14695981039346656037ull;
++    for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(ptr)[i]) * 1099511628211ull;
++    return h;
++}
++
++struct Trace {
++    const char* name;
++    uint32_t prompt, emitted = 0;
++    bool active = false, details = false;
++    explicit Trace(const char* label, const std::vector<uint32_t>& ids, bool serving)
++        : name(label), prompt(uint32_t(ids.size())) {
++        const char* mode = std::getenv("HY41_TRACE_COMMITTED");
++        if (!serving || !mode) return;
++        details = !std::strcmp(mode, "2");
++        active = details || !std::strcmp(mode, "1");
++    }
++    void begin(const std::vector<uint32_t>& ids, uint32_t context, uint32_t gen, uint32_t kv,
++               bool drafts, uint32_t reused, const char* source, const char* cache) const {
++        if (!active) return;
++        std::printf("HY41V2 BEGIN case=%s input=%016llx prompt=%u context=%u budget=%u kv=%u drafts=%d reused=%u source=%s cache=%s reset=%d detail=%d\n",
++                    name, (unsigned long long)fingerprint(ids.data(), ids.size() * sizeof(uint32_t)),
++                    prompt, context, gen, kv, int(drafts), reused, source, cache, int(reset_padding()), int(details));
++    }
++    bool row(bool commit, uint32_t at, uint32_t id, const float* values, const uint32_t* words) {
++        if (!active) return true;
++        static_assert(kCards == 3);
++        if (at != prompt + emitted || id >= kVocab) return false;
++        uint32_t best = 0;
++        for (uint32_t c = 0; c < kCards; ++c) {
++            const auto range = vocab_range(c);
++            if (!std::isfinite(values[c]) || words[c] < range.begin || words[c] >= range.begin + range.count)
++                return false;
++            if (values[c] > values[best]) best = c;
++        }
++        if (id != words[best]) return false;
++        std::printf("HY41V2 %s case=%s at=%u id=%u r0=%08x:%u r1=%08x:%u r2=%08x:%u\n",
++                    commit ? "ROW" : "READER", name, at, id,
++                    std::bit_cast<uint32_t>(values[0]), words[0],
++                    std::bit_cast<uint32_t>(values[1]), words[1],
++                    std::bit_cast<uint32_t>(values[2]), words[2]);
++        emitted += commit;
++        return true;
++    }
++    bool end(size_t count, const char* reason, uint32_t offered, uint32_t taken) const {
++        if (!active) return true;
++        if (emitted != count || taken > offered) return false;
++        std::printf("HY41V2 END case=%s count=%u reason=%s offered=%u taken=%u\n",
++                    name, emitted, reason, offered, taken);
++        return !std::fflush(stdout) && !std::ferror(stdout);
++    }
++
++    // Last sparse layer, after the reader or verifier has fully fenced.
++    // Preserve list order and the actual IDs, not just an unordered digest.
++    template <class Download>
++    bool selection(const char* phase, uint32_t p, uint32_t c, uint64_t va, const Download& down) const {
++        if (!details || !far::is_far(p)) return true;
++        uint32_t pools[kTopPools];
++        if (!va || !down(c, pools, va, sizeof pools) || pools[kTopPools - 1u] != p / kPool)
++            return false;
++        for (uint32_t i = 0; i + 1u < kTopPools; ++i)
++            if (pools[i] >= p / kPool || std::find(pools, pools + i, pools[i]) != pools + i)
++                return false;
++        for (uint32_t i = 0; i < kTopPools; i += 32u) {
++            std::string ids;
++            for (uint32_t j = 0; j < 32u; ++j) {
++                if (j) ids += ',';
++                ids += std::to_string(pools[i + j]);
++            }
++            std::printf("HY41V2 SELECT case=%s phase=%s at=%u rank=%u layer=%u offset=%u ids=%s\n",
++                        name, phase, p, c, kLayers - 1u, i, ids.c_str());
++        }
++        return true;
++    }
++
++    // The sampled physical tile includes any unwritten columns. The input
++    // row itself is checked via ROW above. Never substitute this digest for
++    // bytewise output evidence. Calls happen only after a complete fence.
++    template <class B, class Download>
++    bool tile(const char* phase, uint32_t p, uint32_t c, const B& b,
++              const uint64_t* packed, uint32_t format, const Download& down) const {
++        if (!details) return true;
++        std::vector<uint8_t> v;
++        const auto read = [&](uint64_t va, uint64_t n, unsigned long long& out) {
++            v.resize(n);
++            if (!va || !down(c, v.data(), va, n)) return false;
++            out = fingerprint(v.data(), v.size());
++            return true;
++        };
++        const uint32_t pool = p / kPool;
++        for (uint32_t l = 0; l < kLayers; ++l) {
++            unsigned long long data = 0, raw = 0, key = 0, screen = 0;
++            if (is_sparse(l)) {
++                if (far::is_far(p)) {
++                    const uint64_t stride = far::record(format);
++                    if (!read(packed[l] + (pool - far::kFirstPool) * stride, stride, data)) return false;
++                } else if (!read(b.sparse[l] + pool * far::kTileBytes, far::kTileBytes, data)) return false;
++                if (!read(b.raw[l] + (p % kRawRing) * 512ull, 512u, raw)) return false;
++                // The latest COMPLETE pool, not a padded or unwritten key.
++                if (const uint32_t done = (p + 1u) / kPool; done && far::holds_key((done - 1u) * kPool, c)) {
++                    const uint64_t k = key_row(done - 1u);
++                    if (!read(b.keys[l] + k * kIdxDim * kIndexKeyBytes, kIdxDim * kIndexKeyBytes, key)) return false;
++                    if (b.screen[l] && !read(b.screen[l] + k * kScreenBytes, kScreenBytes, screen)) return false;
++                }
++            } else if (!read(b.window[l] + (p % kWindowRing) * kCacheRowBytes, kCacheRowBytes, data)) return false;
++            std::printf("HY41V2 TILE case=%s phase=%s at=%u rank=%u layer=%u data=%016llx raw=%016llx key=%016llx screen=%016llx\n",
++                        name, phase, p, c, l, data, raw, key, screen);
++        }
++        return true;
++    }
++};
++}  // namespace vegajet::hy41::diagnostic

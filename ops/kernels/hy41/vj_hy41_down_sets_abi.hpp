@@ -10,7 +10,7 @@
 // has its place, so a waiting group takes nothing from the groups it waits for. The wait ends after kReadyPolls polls: status = 1, no result.
 // The last down group of a set clears its two words, so the same words serve every layer; the launch after down keeps its barrier.
 #pragma once
-#include "ops/kernels/vj_hy41_exp_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_exp_abi.hpp"
 
 namespace vegajet::hy41 {
 constexpr uint32_t kDownSetAbi = 0x44534531u;

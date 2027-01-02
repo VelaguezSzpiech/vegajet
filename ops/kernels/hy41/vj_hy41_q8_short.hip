@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Native-layout short Q8 rows, one token. One Q8Args store segment. Only the
 // pointers matter: require rows % (P*D) == 0, grid rows/(P*D), block P*B*16.
-#include "ops/kernels/vj_hy41_simd.hiph"
-#include "ops/kernels/vj_hy41_q8_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8_abi.hpp"
 using namespace vegajet::hy41;
 namespace {
 using namespace vegajet::hy41::simd;

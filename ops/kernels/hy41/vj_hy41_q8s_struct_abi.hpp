@@ -4,7 +4,7 @@
 //   2. Q8sValOutKA:    1 launch replacing values + out (-42 launches/step, zero spin-waits).
 #pragma once
 #include "core/hy41_step_abi.hpp"
-#include "ops/kernels/vj_hy41_q8s_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8s_abi.hpp"
 
 namespace vegajet::hy41 {
 

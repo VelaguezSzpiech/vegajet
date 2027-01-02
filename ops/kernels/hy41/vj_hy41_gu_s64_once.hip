@@ -6,9 +6,9 @@
 //    more than the others, and the launch ended half empty. No barrier in a loop any more, and one scalar word decides who leaves before the first one.
 //  - One and two rows: two steps a turn, no copies of the weights asked for ahead; the first product of a sum adds to a zero in the instruction.
 //  Tried and left out: 27 to 35 registers by making the lane number again (7 to 9 waves a SIMD). Simulator: nothing gained, 1 to 2 us lost in IQ3_S and IQ4_XS.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #include "core/ggml_iq_tables.hpp"
-#include "ops/kernels/vj_hy41_gu_s64_rows_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_gu_s64_rows_abi.hpp"
 
 #ifndef VJ_HY_FMT
 #define VJ_HY_FMT 23

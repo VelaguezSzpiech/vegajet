@@ -1,0 +1,72 @@
+--- a/compare.py
++++ b/compare.py
+@@ -16,6 +16,7 @@
+     'READER': 'case at id r0 r1 r2',
+     'SELECT': 'case phase at rank layer offset ids',
+     'TILE': 'case phase at rank layer data raw key screen',
++    'PREFILL_CANCEL': 'case phase at',
+     'END': 'case count reason offered taken',
+ }
+ DIGESTS = {'input', 'data', 'raw', 'key', 'screen'}
+@@ -64,7 +65,7 @@
+     return kind, result
+ 
+ 
+-def read_trace(lines):
++def read_trace(lines, *, prefill=False):
+     traces = {}
+     current = None
+     no = 0
+@@ -93,7 +94,17 @@
+                 continue
+             require(name == current, 'event outside active request')
+             rows = record['rows']
+-            if kind == 'ROW':
++            require('cancel' not in record or kind == 'END', 'event after cancellation marker')
++            if kind == 'PREFILL_CANCEL':
++                phase, pos = fields['phase'], fields['at']
++                require(prefill and not rows and phase in ('reader','groups','recompute'), 'not prefill cancellation')
++                require(b['reused'] <= pos < b['prompt'], 'invalid prefill progress')
++                require(phase != 'reader' or (pos > b['reused'] and pos % 64 == 0), 'not a reader boundary')
++                require((phase == 'recompute') == bool(record['reader']), 'reader evidence mismatch')
++                if phase == 'recompute':
++                    require(b['prompt'] > 2048 and pos == b['prompt']-1, 'not a far recompute')
++                record['cancel'] = fields
++            elif kind == 'ROW':
+                 require(fields['at'] == b['prompt'] + len(rows), 'wrong absolute position')
+                 require(len(rows) < b['budget'], 'too many commits')
+                 rows.append(fields)
+@@ -116,10 +127,13 @@
+                 require(coord not in record['tiles'], 'duplicate tile')
+                 record['tiles'][coord] = {k:fields[k] for k in TILE_KEYS}
+             else:
+-                require(fields['reason'] in ('stop','length'), 'incomplete request or invalid stop')
+-                require(fields['count'] == len(rows) and rows, 'incorrect commit count')
++                if 'cancel' in record:
++                    require(fields == dict(count=0, reason='cancelled', offered=0, taken=0), 'bad cancellation terminal')
++                else:
++                    require(fields['reason'] in ('stop','length'), 'incomplete request or invalid stop')
++                    require(fields['count'] == len(rows) and rows, 'incorrect commit count')
+                 require(fields['reason'] != 'length' or len(rows) == b['budget'], 'short completion')
+-                require(fields['taken'] <= min(len(rows)-1, fields['offered']), 'invalid draft count')
++                require('cancel' in record or fields['taken'] <= min(len(rows)-1, fields['offered']), 'invalid draft count')
+                 require(b['drafts'] or fields['offered'] == 0, 'draft work in raw request')
+                 if record['reader'] and b['prompt'] <= 2048:
+                     require(record['reader'] == rows[0], 'near reader does not match first commit')
+@@ -127,7 +141,7 @@
+                 if b['detail']:
+                     if record['reader']:
+                         phases.add('reader')
+-                    if not record['reader'] or b['prompt'] > 2048:
++                    if 'cancel' not in record and (not record['reader'] or b['prompt'] > 2048):
+                         phases.add('verify')
+                 require(set(record['tiles']) == {(p,l,c) for p in phases for l in range(42)
+                         for c in range(3)}, 'missing tile or extra phase')
+@@ -148,6 +162,7 @@
+ 
+ 
+ def compare(left, right, raw_off=False):
++    require('cancel' not in left and 'cancel' not in right, 'cannot compare cancelled turns as completions')
+     a, b = left['begin'], right['begin']
+     for k in ('input','prompt','context','budget','kv','detail'):
+         require(a[k] == b[k], f'cannot align different {k}')

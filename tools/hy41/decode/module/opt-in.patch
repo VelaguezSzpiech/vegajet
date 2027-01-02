@@ -1,0 +1,11 @@
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -372,6 +372,8 @@
+     for (uint32_t c = 0; c < kCards; ++c) {
+         std::vector<const char*> base_mods = {"vj_kfd_base", "vj_hy41_step"};
+         if (striped_ctx) base_mods.push_back("vj_hy41_stripe"), base_mods.push_back("vj_hy41_stripe_index");
++        const char* d02 = std::getenv("VJ_HY41_SCREEN_ROWS");
++        if (far_ctx && d02 && !std::strcmp(d02, "1")) base_mods.push_back("d02/vj_hy41_d02");
+         for (const char* m : base_mods)
+             if (hy41_heat::check(); !dev.load_hsaco(c, mod + "/" + m + ".hsaco", &err)) die(std::string(m) + ": " + err);
+         if (fused) {

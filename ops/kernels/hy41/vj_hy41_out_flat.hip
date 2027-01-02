@@ -2,7 +2,7 @@
 // vj_hy41_q8_row1_nb8 for the ffn output of one row (core/hy41_trips_step.hpp, @trips2): one Q8 matrix of 8 blocks a row, 12 or 13 rows a group, five of them on the way at a time instead of two, as a loop:
 // the straight form had 8.7 KB of code (119 lines for both widths) and was 1.05 us SLOWER on the cards than the old kernel (one1, @t2out).
 // Same arguments, groups, products and order of sums. Compile with -ffp-contract=off.
-#include "ops/kernels/vj_hy41_flat.hiph"
+#include "ops/kernels/hy41/vj_hy41_flat.hiph"
 #ifndef VJ_HY_VGPR
 #define VJ_HY_VGPR 48
 #endif

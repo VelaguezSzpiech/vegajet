@@ -5,12 +5,12 @@
 // -DVJ_HY_Q8S_SITE=8|16 waves per group, -DVJ_HY_NAME=...
 #define VJ_HY_OUT_SITE 1
 #define VJ_HY_SITE4 1
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
 #ifdef HY41_EMU
 #include "tests/hy41_emu_amd.hpp"
 #endif
 #include "core/hy41_out_site_abi.hpp"
-#include "ops/kernels/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
 namespace vegajet::hy41 {
 static __device__ __forceinline__ bool q8s_site_publish(const Q8sSiteKA& a,float* part) {
     constexpr uint32_t W=VJ_HY_Q8S_SITE;
@@ -50,4 +50,4 @@ static __device__ __forceinline__ bool q8s_site_publish(const Q8sSiteKA& a,float
     return true;
 }
 }
-#include "ops/kernels/vj_hy41_site.hip"
+#include "ops/kernels/hy41/vj_hy41_site.hip"
