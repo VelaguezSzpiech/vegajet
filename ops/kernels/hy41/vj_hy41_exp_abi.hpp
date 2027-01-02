@@ -12,7 +12,7 @@
 //     B = idx2 low 8 | idx3 low 8 << 8
 #pragma once
 #include <stdint.h>
-#include "ops/kernels/vj_hy41_q8_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8_abi.hpp"
 
 namespace vegajet::hy41 {
 

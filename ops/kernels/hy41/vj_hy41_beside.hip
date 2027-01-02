@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Attention core, index_store and the rows of attn_gate in one launch (core/hy41_beside.hpp). Compile with -ffp-contract=off.
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
 #include "core/hy41_beside.hpp"
 #ifndef HY41_EMU
 #include "ops/kernels/vj_ds41_lane_dpp.hiph"

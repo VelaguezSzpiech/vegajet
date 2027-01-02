@@ -28,12 +28,12 @@
 #define VJ_HY_ARGS vegajet::hy41::SplitFirstKA
 #define VJ_HY_TAIL(args, segment, thread, lds) send_rows(args, segment, thread, lds, blockIdx.x)
 #endif
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #include "core/hy41_split_abi.hpp"
 #ifdef VJ_SPLIT_ROWS
 #include "core/hy41_split_rows_abi.hpp"
 #endif
-#include "ops/kernels/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
 namespace {
 using namespace vegajet::hy41;
 // lds: the partial sums of the group; row i of the group is the sum of its nb values from (i + 1) * nb on, added as in the product kernel.
@@ -78,4 +78,4 @@ __device__ __forceinline__ void send_rows(const SplitFirstLogKA& k, uint32_t si,
 }
 #endif
 }  // namespace
-#include "ops/kernels/vj_hy41_q8_row1.hip"
+#include "ops/kernels/hy41/vj_hy41_q8_row1.hip"

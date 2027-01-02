@@ -3,8 +3,8 @@
 // tile with the activations of all k rows (rows64k, the sums of the one-row kernel in the same order), done by the groups of row 0; those of the other rows return.
 // Arguments, grid and results as vj_hy41_rm_in4 and vj_hy41_rm_core. Only for rows whose activations lie kDim floats apart (rmk_fits).
 #define VJ_RM_NO_ENTRY
-#include "ops/kernels/vj_hy41_rm.hip"
-#include "ops/kernels/vj_hy41_rows_q8s.hiph"
+#include "ops/kernels/hy41/vj_hy41_rm.hip"
+#include "ops/kernels/hy41/vj_hy41_rows_q8s.hiph"
 namespace {
 template <uint32_t K> __device__ __forceinline__ void rmk_product(uint64_t w, uint64_t x, uint32_t t, uint32_t lane, uint32_t wave, float* part) {   // part[row][wave][lane]
     const uint32_t first = wave * 12u;

@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// CPU-only use of the exact sealed graph fixture. The generator inserts
+// reviewed scalar builders, launch patch and serial descriptor comparisons.
+#include "tools/hy41/slots/serve/stream_cache.hpp"
+#include <functional>
+@PREAMBLE@
+@PLAN@
+using namespace slots;
+using Store=LayerStripes;
+struct RowSet { StepBuffers b; far::Buffers far; };
+@REPLAY@
+using Builder=std::function<void(const SlotOwner&,Replay&,bool,uint32_t)>;
+uint64_t routes=0, negatives=0, fences=0, remote=0, writes=0, checked=0;
+uint32_t maxpos=0;
+uint64_t samples[5]{};
+void graph(Plan& plan,uint32_t width) {
+    constexpr uint32_t context=262144;
+    constexpr auto fmt=far::kFar8;
+    Store stripes;
+    if (width==4) {
+@PREPARE@
+    }
+    RawBatch storage(width,context,fmt);
+    std::vector<RowSet> allocated[kCards];
+    Builder emit[kCards];
+    for (uint32_t c=0;c<kCards;++c) {
+        auto& w=plan.weights[c];
+        if (width==4) stripes.register_rank(c,[&](uint64_t va,uint64_t n) {
+            plan.guard.add(c,va,n); plan.guard.protect_packed(c,va,n);
+        },[](uint64_t,uint64_t){});
+@ALLOCATE@
+        std::array<Extra,4> extra{};
+        std::array<FusedBuffers,4> fbs{};
+        const auto base_result=one(4096);
+        for (uint32_t m=0;m<width;++m) {
+            auto& target=allocated[c].emplace_back(RowSet{rows.row(b0,m),rows.row(f0,m)});
+            target.b.best=base_result+c*64u+m*256u;
+            separate_inbox(target.far,m);
+            if (m) {
+                if (width==4) stripes.bind(c,m,target.b,target.far,allocate);
+                else storage.bind(target.b,target.far,allocate);
+            }
+            const auto x=extra[m]=rows.row(x0,m);
+            fbs[m]=rows.row(fb0,m);
+            if (width==4) stripes.remember(c,m,target.b,target.far,x.inputs,x.tmp,x.done,x.qd,x.part);
+        }
+        emit[c]=[=,&w,&plan,&allocated](const SlotOwner& run,Replay& xout,bool fused,uint32_t reuse) mutable {
+            const uint32_t k=run.width(),depth=run.pos(0)-reuse;
+            StepBuffers b[kSiteRowsMax];
+            far::Buffers f[kSiteRowsMax];
+            for (uint32_t m=0;m<k;++m) {
+                b[m]=allocated[c][m].b;
+                f[m]=allocated[c][m].far;
+            }
+@SCALAR@
+            for (uint32_t m=0;m<k;++m) {
+                pos[m]=run.pos(m)-reuse;
+                assert(pos[m]>=kTopPositions && run.pos(m)<context);
+                maxpos=std::max(maxpos,run.pos(m));
+                const auto& original=run.request(run.slot(m)).tokens;
+                uint64_t own[4][16],direct[4][16];
+                engram_ids(plan.loader.meta,original.back(),run.previous(m,1),run.previous(m,2),own);
+                engram_ids(plan.loader.meta,original.back(),original[original.size()-2],original[original.size()-3],direct);
+                assert(!std::memcmp(own,direct,sizeof own));
+                ++independent_inputs;
+@BUILD@
+            for (uint32_t m=0;m<k;++m) {
+@SERIAL@
+@MERGE@
+            auto& x=xout;
+            for (uint32_t m=0;m<k;++m) {
+@RECORD@
+            for (uint32_t j=0;j<k;++j)
+@PREMERGE@
+            ++total_graphs;
+        };
+    }
+
+    // Exercise every active mask. Merging compact rows must leave physical
+    // persistent addresses and transient launch addresses in their own roles.
+    for (const uint32_t n:{2049u,190464u,258048u}) {
+        for (uint32_t mask=1;mask<(1u<<width);++mask) {
+            SlotOwner run(width);
+            StreamCache<RowSet> cache(storage,width==4 ? &stripes : nullptr,allocated,width);
+            for (uint32_t j=0;j<width;++j) {
+                const uint32_t first=n==258048 ? n : n+127u*j;
+                StreamRequest q{100000000000ull+j,first,4096,
+                                std::vector<uint32_t>(first,j+1),{120025,120000}};
+                assert(run.enqueue(std::move(q)));
+            }
+            run.drain();
+            const auto emit_op=[&](uint32_t c,CopyKA op,bool packed) {
+                const auto gx=uint32_t((op.words+255)/256);
+                if (packed) {
+                    if (op.src) plan.guard.packed_copy(c,gx,op);
+                    else plan.guard.packed_zero(c,gx,op);
+                } else plan.guard.dispatch(c,"vj_hy41_copy",gx,1,256,&op,sizeof op);
+                ++total_copies;
+            };
+            const auto finish=[](uint32_t){};
+            const auto commit=[&](const Lease& a) {
+                assert(a.task==Task::decode);
+                Row value[4]{};
+                for (uint32_t m=0;m<a.count;++m) {
+                    for (uint32_t c=0;c<kCards;++c) value[m].id[c]=vocab_range(c).begin+1+run.slot(m);
+                    value[m].best=value[m].id[0];
+                }
+                run.commit(a,std::span<const Row>(value,a.count));
+                run.drain();
+            };
+            while (run.pending()) {
+                const auto a=run.next();
+                if (a.task==Task::decode) { commit(a); continue; }
+                assert(a.task==Task::prefill);
+                cache.prepare(run,a,0,emit_op,finish);
+                if (a.target) {
+                    cache.prepare(run,a,a.target,emit_op,finish);
+                    cache.copy(run,a,emit_op,finish);
+                }
+                run.loaded(a);
+                run.drain();
+                rejects([&]{cache.prepare(run,a,0,emit_op,finish);});
+                ++negatives;
+            }
+            for (uint32_t s=0;s<width;++s) if (!(mask>>s&1u)) assert(run.cancel(run.ticket(s).id));
+            auto action=run.next();
+            run.drain();
+            assert(action.task==Task::decode && run.width()==unsigned(std::popcount(mask)));
+            uint32_t oldest=0;
+            for (uint32_t m=0;m<run.width();++m) oldest=std::max(oldest,run.request(run.slot(m)).made());
+            uint32_t at=0;
+            for (uint32_t reuse:{0u,1u,511u,4095u-oldest}) {
+                while (at<reuse) { commit(action); action=run.next(); ++at; }
+                assert(cache.bind(run,action)==(reuse==0));
+                for (bool fused:{false,true}) {
+                    Replay r;
+                    for (uint32_t c=0;c<kCards;++c) emit[c](run,r,fused,reuse);
+                    ++samples[run.width()];
+                    if (width==4) {
+@ROUTE@
+                        // Carrier cells have to match the physical owner,
+                        // even when a singleton is launched on row zero.
+                        auto bad=original;
+                        for (auto& rank:bad) {
+                            auto it=std::find_if(rank.begin(),rank.end(),[](const auto& e) {
+                                return !std::strcmp(e.x.kernel,"vj_hy41_far_gather");
+                            });
+                            assert(it!=rank.end());
+                            auto a=args<far::GatherKA>(it->x);
+                            a.packed=stripes.home(run.slot(it->row)==1 ? 2 : 1,it->x.layer);
+                            std::memcpy(it->x.ka,&a,sizeof a);
+                        }
+                        rejects([&]{ (void)stripes.route(run,bad,check,scalar); });
+                        ++negatives;
+                        ++routes;
+                    }
+                }
+                cache.restore();
+            }
+        }
+    }
+    if (width==4) for (uint32_t m=1;m<4;++m) for (uint32_t l=0;l<kLayers;++l) {
+        if (!is_sparse(l)) continue;
+        const auto addr=stripes.home(m,l);
+        const uint32_t c=Store::owner(m,l);
+        const CopyKA op{addr,0,1u<<20};
+        assert(mapped_clear(&stripes,c,m,op));
+        rejects([&]{ (void)mapped_clear(&stripes,(c+1)%kCards,m,op); });
+        rejects([&]{ (void)mapped_clear(&stripes,c,m%3+1,op); });
+        rejects([&]{ (void)mapped_clear(&stripes,c,m,CopyKA{addr,0,1}); });
+        rejects([&]{ (void)mapped_clear(&stripes,c,m,CopyKA{addr+4,0,1u<<20}); });
+        rejects([&]{ plan.guard.packed_zero(c,4096,CopyKA{addr,addr,1u<<20}); });
+        rejects([&]{ plan.guard.packed_zero(c,4096,CopyKA{addr+Store::layer_bytes-256,0,1u<<20}); });
+        rejects([&]{ plan.guard.packed_copy(c,4096,op); });
+        rejects([&]{ plan.guard.dispatch(c,"vj_hy41_copy",4096,1,256,&op,sizeof op); });
+        negatives+=8;
+    }
+}
+} // namespace
+int main(int argc,char** argv) {
+    if (argc!=2) return 2;
+    Plan plan(argv[1]);
+    graph(plan,2);
+    graph(plan,4);
+    assert(maxpos==262142 && routes==360 && fences==routes*kSparseLayers && writes && remote && checked);
+    assert(total_graphs==1296 && samples[1]==144 && samples[2]==168 && samples[3]==96 && samples[4]==24);
+    std::cout<<"PASS CPU-only sealed private host graph proof, masks=3+15, triple-rank builds="<<total_graphs
+             <<" serial_descriptors="<<serial_descriptors<<" launched_descriptors="<<total_launches
+             <<" serial_checks="<<total_checks<<" merged_checks="<<checked<<" copy_plans="<<total_copies
+             <<" endpoint_negatives="<<negatives<<" maxpos="<<maxpos<<" barriers="<<fences
+             <<" remote_reads="<<remote<<" mapped_writes="<<writes<<" input_checks="<<independent_inputs<<'\n';
+}

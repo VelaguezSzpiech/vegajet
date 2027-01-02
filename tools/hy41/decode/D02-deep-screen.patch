@@ -1,0 +1,576 @@
+From f2f6a08efd219688a0ef931db6b720daf0a7f9cc Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 18:10:49 +0100
+Subject: [PATCH] Hy41: fuse a shared deep INT8 screen with per-row lower
+ histograms and exact refinement
+
+Adapt A-04 (aa38edab) to M3, including single-row decode. Use one upper plane, separate the fenced refinement entry point and retain native dispatch by default.
+---
+ core/hy41_attn_layout.hpp            | 12 ++++
+ core/hy41_far_step.hpp               | 43 ++++++++++++-
+ core/hy41_rows_patch.hpp             | 14 ++++-
+ core/hy41_rows_step.hpp              | 10 +++
+ ops/kernels/hsaco_gates.txt          |  2 +
+ ops/kernels/vj_hy41_screen_rows.hiph | 69 ++++++++++++++++++++
+ ops/kernels/vj_hy41_stripe_index.hip |  1 +
+ ops/kernels/vj_hy41_stripe_scan.hiph | 15 ++++-
+ tests/test_hy41_direct_plan.cpp      | 31 +++++++--
+ tests/test_hy41_far_refine.cpp       | 94 ++++++++++++++++++++++++++++
+ tests/test_hy41_screen_rows.cpp      | 80 +++++++++++++++++++++++
+ 11 files changed, 361 insertions(+), 10 deletions(-)
+ create mode 100644 ops/kernels/vj_hy41_screen_rows.hiph
+ create mode 100644 tests/test_hy41_far_refine.cpp
+ create mode 100644 tests/test_hy41_screen_rows.cpp
+
+diff --git a/core/hy41_attn_layout.hpp b/core/hy41_attn_layout.hpp
+index a2bb05d5..5b56b82b 100644
+--- a/core/hy41_attn_layout.hpp
++++ b/core/hy41_attn_layout.hpp
+@@ -91,6 +91,18 @@ struct DirectScanKA {
+     uint32_t rows, tag, card, pad;
+ };
+ static_assert(sizeof(DirectScanKA) == 192);
++// Each query retains its own lower histogram and upper bounds in the
++// score plane until refinement. No survivor bitmap is shared.
++struct ScreenRowsKA {
++    uint64_t screen;
++    struct Row { uint64_t tmp; uint32_t t0, n0, n; float norm_max; } row[4];
++    uint32_t rows, pad;
++};
++static_assert(sizeof(ScreenRowsKA) == 112);
++HY41_HD constexpr uint32_t screen_union(const ScreenRowsKA& a) {
++    const auto& last = a.row[a.rows - 1];
++    return last.t0 + last.n - a.row[0].t0;
++}
+ struct IndexAppendKA {
+     uint64_t ik, k_norm, value, gate, ape, c_norm;   // f32[128] raw indexer.attn_k product; F32 matrices [128][128]; ape [4][128]
+     uint64_t rope;                                   // cos, sin of the FIRST position of the pool
+diff --git a/core/hy41_far_step.hpp b/core/hy41_far_step.hpp
+index c129aa71..67a8f87d 100644
+--- a/core/hy41_far_step.hpp
++++ b/core/hy41_far_step.hpp
+@@ -128,6 +128,35 @@ inline bool direct_launch(const ScanRows& ls, size_t i, uint32_t row, uint32_t c
+     std::memcpy(out.ka, &d, sizeof d);
+     return true;
+ }
++// A separate screen is only worthwhile when a scan has many rounds.
++// Compare the global shape to keep all cards on the same packet schedule.
++inline bool screen_shape(const ScanRows& ls, size_t i) {
++    static const bool enabled = [] { const char* v = std::getenv("VJ_HY41_SCREEN_ROWS"); return v && !std::strcmp(v, "1"); }();
++    if (!enabled || ls.empty() || ls.size() > kRowsMax) return false;
++    const Launch& x = (*ls.front())[i];
++    if (x.bytes != sizeof(attn::IndexScanKA) || std::strcmp(x.kernel, "vj_hy41_stripe_scan")) return false;
++    attn::IndexScanKA s; std::memcpy(&s, x.ka, sizeof s);
++    return s.own >= 655360u / kPool;
++}
++inline bool screen_launch(const ScanRows& ls, size_t i, Launch& out) {
++    if (!screen_shape(ls, i)) return false;
++    attn::ScreenRowsKA a{}; a.rows = uint32_t(ls.size());
++    for (uint32_t r = 0; r < a.rows; ++r) {
++        const Launch& x = (*ls[r])[i];
++        if (x.bytes != sizeof(attn::IndexScanKA) || std::strcmp(x.kernel, "vj_hy41_stripe_scan")) return false;
++        attn::IndexScanKA s; std::memcpy(&s, x.ka, sizeof s);
++        if (!r) a.screen = s.screen;
++        if (s.screen != a.screen || s.t1 != kMirroredPools || s.n < s.n0 || s.pad || s.epoch) return false;
++        a.row[r] = {s.tmp, s.t0, s.n0, s.n, s.norm_max};
++    }
++    out = (*ls.front())[i]; out.kernel = "vj_hy41_far_screen_rows"; out.bytes = sizeof a;
++    out.gx = (attn::screen_union(a) + 255u) / 256u;
++    std::memcpy(out.ka, &a, sizeof a);
++    return true;
++}
++inline void prepared_scan(Launch& x) {
++    x.kernel = "vj_hy41_far_refine";
++}
+ // Every place the launches read or write. have(va, bytes); there(card, va, bytes): in the inbox of another card. False: not one of them, or a wrong grid or number.
+ template <class Have, class There> inline bool spans(const Launch& x, Have have, There there) {
+     const auto is = [&](const char* k) { return !std::strcmp(x.kernel, k); };
+@@ -144,6 +173,18 @@ template <class Have, class There> inline bool spans(const Launch& x, Have have,
+         return true;
+     }
+     if (x.gy != 1u || x.block != 256u) return false;
++    if (is("vj_hy41_far_screen_rows")) {
++        attn::ScreenRowsKA a; if (x.bytes != sizeof a) return false; std::memcpy(&a, x.ka, sizeof a);
++        if (!a.rows || a.rows > kRowsMax || x.gx < attn::kIGroups || x.gx != (attn::screen_union(a)+255u)/256u) return false;
++        for (uint32_t r = 0; r < a.rows; ++r) {
++            const auto& q = a.row[r];
++            if (!q.n0 || q.n0 > kMirroredPools || q.t0 > kMirroredPools - q.n0 || q.n < q.n0 || q.n - q.n0 > kCacheTiles - kMirroredPools) return false;
++            if (r && (q.t0 < a.row[r-1].t0 || q.t0+q.n0 < a.row[r-1].t0+a.row[r-1].n0 || q.n-q.n0 < a.row[r-1].n-a.row[r-1].n0)) return false;
++            const uint32_t end = q.n == q.n0 ? q.t0+q.n0 : kMirroredPools+q.n-q.n0;
++            have(a.screen, uint64_t(end) * kScreenBytes); have(q.tmp, 4u * attn::scan_tmp(q.n));
++        }
++        return true;
++    }
+     if (is("vj_hy41_far_direct")) {
+         attn::DirectScanKA a; if (x.bytes != sizeof a) return false; std::memcpy(&a, x.ka, sizeof a);
+         if (x.gx != attn::kIGroups || a.card >= kCards || !a.rows || a.rows > kRowsMax || !a.tag || a.tag > 65535u) return false;
+@@ -181,7 +222,7 @@ template <class Have, class There> inline bool spans(const Launch& x, Have have,
+         if (x.gx != 1u || a.card >= kCards || !a.tag || a.tag > 65535u || a.own < kFirstPool || a.own >= kMaxContext / kPool || a.sel_flag) return false;
+         return have(a.list, kListBytes), have(a.rx[0], kListBytes), have(a.rx[1], kListBytes), have(a.sel, (kTopPools + 2u) * 4ull), have(a.status, 4), true;
+     }
+-    if (is("vj_hy41_stripe_query") || is("vj_hy41_stripe_scan")) {
++    if (is("vj_hy41_stripe_query") || is("vj_hy41_stripe_scan") || is("vj_hy41_far_refine")) {
+         attn::IndexScanKA a; if (x.bytes != sizeof a) return false; std::memcpy(&a, x.ka, sizeof a);
+         const uint32_t tiles = a.n > a.n0 ? a.t1 + (a.n - a.n0) : a.t0 + a.n0;
+         if (x.gx != attn::kIGroups || a.card >= kCards || !a.tag || a.tag > 65535u || !a.n || a.n0 > a.n || !a.list || a.sel || a.sel_flag || a.epoch || tiles > kCacheTiles) return false;
+diff --git a/core/hy41_rows_patch.hpp b/core/hy41_rows_patch.hpp
+index 35db2616..090237be 100644
+--- a/core/hy41_rows_patch.hpp
++++ b/core/hy41_rows_patch.hpp
+@@ -10,7 +10,7 @@
+ #include <functional>
+ namespace vegajet::hy41 {
+ class RowsPlan {
+-    enum Kind : uint8_t { kWord, kHalf, kWhole, kCore, kPlus, kDirect };
++    enum Kind : uint8_t { kWord, kHalf, kWhole, kCore, kPlus, kDirect, kScreen, kPrepared };
+     struct Move { uint16_t to, from; uint8_t word, of, row; Kind kind; uint32_t add = 0; };    // kHalf: word counts 16-bit units; kWhole: arguments and groups of a launch as they are; kCore: position fields of an attention core; kPlus: a word plus a constant (boxes moved by site_one_plan)
+     std::vector<Move> moves_;
+     uint32_t k_ = 0;
+@@ -73,6 +73,12 @@ public:
+             if (!std::strcmp(a.x.kernel, "vj_hy41_far_direct")) {
+                 moves_.push_back({uint16_t(j), uint16_t(a.site), a.rows, 0, a.row, kDirect}); continue;
+             }
++            if (!std::strcmp(a.x.kernel, "vj_hy41_far_screen_rows")) {
++                moves_.push_back({uint16_t(j), uint16_t(a.site), 0, 0, 0, kScreen}); continue;
++            }
++            if (!std::strcmp(a.x.kernel, "vj_hy41_far_refine")) {
++                moves_.push_back({uint16_t(j), uint16_t(a.site), 0, 0, a.row, kPrepared}); continue;
++            }
+             if (moving[a.site]) {
+                 for (size_t s = 0; s < S; ++s) { const Launch &x = out[s][j].x, &y = src[s][a.row][a.site]; if (std::strcmp(x.kernel, y.kernel) || x.bytes != y.bytes || x.gx != y.gx || x.gy != y.gy || std::memcmp(x.ka, y.ka, x.bytes)) return fail("position fields without a rule"); }
+                 moves_.push_back({uint16_t(j), uint16_t(a.site), 0, 0, a.row, kWhole}); continue;
+@@ -126,8 +132,12 @@ public:
+             else if (m.kind == kPlus) { const uint32_t v = word(y, m.of) + m.add; std::memcpy(x.ka + 4u * m.word, &v, 4); }
+             else if (m.kind == kDirect) {
+                 if (!far::direct_launch(rows, m.from, m.row, m.word, x)) return false;
++            } else if (m.kind == kScreen) {
++                if (!far::screen_launch(rows, m.from, x)) return false;
++            } else if (m.kind == kPrepared) {
++                x = y; far::prepared_scan(x);
+             } else if (m.kind == kWhole) {
+-                if (!std::strcmp(y.kernel, "vj_hy41_stripe_scan") && far::direct_shape(rows, m.from)) return false;
++                if (!std::strcmp(y.kernel, "vj_hy41_stripe_scan") && (far::direct_shape(rows, m.from) || far::screen_shape(rows, m.from))) return false;
+                 std::memcpy(x.ka, y.ka, x.bytes), x.gx = y.gx, x.gy = y.gy;
+             }
+             else if (!core(x, y, k_, rmc_)) return false;
+diff --git a/core/hy41_rows_step.hpp b/core/hy41_rows_step.hpp
+index 8ae1c6bc..1e4e2521 100644
+--- a/core/hy41_rows_step.hpp
++++ b/core/hy41_rows_step.hpp
+@@ -652,6 +652,16 @@ inline bool rows_merge(const std::vector<const std::vector<Launch>*>& lists, con
+             }
+             continue;
+         }
++        if (!std::strcmp(a.kernel, "vj_hy41_stripe_scan") && far::screen_shape(lists, i)) {
++            Launch screen;
++            if (!far::screen_launch(lists, i, screen)) return fail("screen rows arguments");
++            out.push_back({screen, true, uint8_t(k), 0, uint32_t(i)});
++            for (uint32_t m = 0; m < k; ++m) {
++                Launch x = (*lists[m])[i]; far::prepared_scan(x);
++                out.push_back({x, !m || o.serial, 1, uint8_t(m), uint32_t(i)});
++            }
++            continue;
++        }
+         const bool order = o.serial || rows_in_order(a);
+         for (uint32_t m = 0; m < k; ++m) {
+             Launch x = (*lists[m])[i];
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index bdc147ef..cfaff312 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1556,6 +1556,8 @@ vj_hy41_index_scan tiled
+ vj_hy41_stripe_query tiled
+ vj_hy41_stripe_scan tiled
+ vj_hy41_far_direct tiled
++vj_hy41_far_screen_rows tiled
++vj_hy41_far_refine tiled
+ vj_hy41_far_merge tiled
+ vj_hy41_far_pack tiled
+ vj_hy41_far_store tiled
+diff --git a/ops/kernels/vj_hy41_screen_rows.hiph b/ops/kernels/vj_hy41_screen_rows.hiph
+new file mode 100644
+index 00000000..84ee8954
+--- /dev/null
++++ b/ops/kernels/vj_hy41_screen_rows.hiph
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// One pass through the union of up to four adjacent rows' physical index
++// intervals. The mirror partition can move at either end; striped entries
++// begin at kMirroredPools, not necessarily adjacent to the mirrored range.
++#pragma once
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_screen_rows(ScreenRowsKA) {
++    const Args<ScreenRowsKA> a;
++    const uint32_t i = __builtin_amdgcn_workgroup_id_x() * 256 + __builtin_amdgcn_workitem_id_x();
++    const uint32_t last = a->rows - 1, start = a->row[0].t0;
++    const uint32_t mirrored = a->row[last].t0 + a->row[last].n0 - start;
++    const uint32_t total = a->row[last].t0 + a->row[last].n - start;
++    // Predicated tails: even the empty lanes participate in the LDS reduction.
++    __shared__ uint32_t hist[kBins];
++    const uint32_t t = __builtin_amdgcn_workitem_id_x();
++    const uint32_t tile = i >= total ? start : i < mirrored ? start + i : kMirroredPools + i - mirrored;
++    const uint64_t rec = a->screen + uint64_t(tile) * kScreen;
++    u4 k[8];
++    UN for (int c = 0; c < 8; ++c) k[c] = ld<u4>(rec + 16 * c);
++    const f4 info = ld<f4>(rec + 128);
++    __builtin_amdgcn_sched_barrier(0);
++    #pragma unroll 1
++    for (uint32_t j = 0; j < a->rows; ++j) {
++        const uint64_t tmp = a->row[j].tmp;
++        float A = 0, B = 0;
++        {
++            const f16v x = sc<f16v>(tmp + kXCnt * 4ull), y = sc<f16v>(tmp + (kXCnt + 64) * 4ull);
++            UN for (int h = 0; h < 16; ++h) { A += x[h]; B += y[h]; }
++        }
++        float S = 0;
++        { const f16v x = sc<f16v>(tmp + (kXCnt + 32) * 4ull); UN for (int h = 0; h < 16; ++h) S += x[h]; }
++        const float low = (S - A) * .5f * a->row[j].norm_max;
++        A *= 1.00001f; B *= 1.00001f;
++        const float per = float(kBins) / (A * a->row[j].norm_max + 1e-30f);
++        UN for (int h = 0; h < 4; ++h) hist[t + 256*h] = 0;
++        __syncthreads();
++        const float E = info[1] * A + info[2] * B + 1e-5f * A * info[2];
++        typedef uint32_t u16v __attribute__((ext_vector_type(16), aligned(4)));
++        const auto words = [&](uint32_t h, u16v& q, u16v& r, float& ws) __attribute__((always_inline)) {
++            uint64_t from = tmp + (kXQ8 + h * 32) * 4ull; HIDE_S(from);
++            q = sc<u16v>(from); r = sc<u16v>(from + 64); ws = sc<float>(tmp + (kXP + kPS + h) * 4ull);
++        };
++        float s = 0;
++        u16v q, r; float ws; words(0, q, r, ws);
++        #pragma unroll 1
++        for (uint32_t h = 0; h < kIdxHeads; ++h) {
++            // Two independent dependency chains; |sum| <= 128*128*128.
++            int acc[2] = {};
++            UN for (int c = 0; c < 16; ++c) acc[c&1] = __builtin_amdgcn_sdot4(k[c / 4][c & 3], q[c], acc[c&1], false);
++            __builtin_amdgcn_sched_barrier(0);
++            const float mul = ws; const u16v r0 = r;
++            words((h + 1) & 15u, q, r, ws);
++            __builtin_amdgcn_sched_barrier(0);
++            UN for (int c = 0; c < 16; ++c) acc[c&1] = __builtin_amdgcn_sdot4(k[4 + c / 4][c & 3], r0[c], acc[c&1], false);
++            const int x = acc[0] + acc[1];
++            s = __builtin_fmaf(float(x > 0 ? x : 0), mul, s);
++            HIDE_V(s);
++        }
++        s *= info[0];
++        const uint32_t n0 = a->row[j].n0, n = a->row[j].n;
++        const uint32_t at = i < mirrored ? tile - a->row[j].t0 : n0 + i - mirrored;
++        if (i < total && at < (i < mirrored ? n0 : n)) {
++            gp<float>(tmp)[kXHead + x_room(n) + at] = s + E;
++            __atomic_fetch_add(&hist[bin_of(s - E - low, per)], 1u, __ATOMIC_RELAXED);
++        }
++        __syncthreads();
++        add_bins(tmp + kXHist * 4ull, hist, t);
++        __syncthreads();
++    }
++}
+diff --git a/ops/kernels/vj_hy41_stripe_index.hip b/ops/kernels/vj_hy41_stripe_index.hip
+index ac99f656..c1d6926e 100644
+--- a/ops/kernels/vj_hy41_stripe_index.hip
++++ b/ops/kernels/vj_hy41_stripe_index.hip
+@@ -3,3 +3,4 @@
+ #define VJ_HY41_STRIPE_INDEX
+ #include "ops/kernels/vj_hy41_index.hip"
+ #include "ops/kernels/vj_hy41_direct_scan.hiph"
++#include "ops/kernels/vj_hy41_screen_rows.hiph"
+diff --git a/ops/kernels/vj_hy41_stripe_scan.hiph b/ops/kernels/vj_hy41_stripe_scan.hiph
+index 42c561f3..54010329 100644
+--- a/ops/kernels/vj_hy41_stripe_scan.hiph
++++ b/ops/kernels/vj_hy41_stripe_scan.hiph
+@@ -112,7 +112,7 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_stripe_query(IndexS
+     if (id >= 8 && id < 12) gp<uint32_t>(T(kXQr))[(id - 8) * 256 + t] = 0;       // second histogram, in the unused room of qr
+ }
+ 
+-extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_stripe_scan(IndexScanKA) {   // kIGroups workgroups
++DI void stripe_scan_body(bool prepared) {   // kIGroups workgroups
+     const Args<IndexScanKA> a;
+     stamp(a->sync, 0);
+     __shared__ uint32_t hist[2048], mark[kShareTiles], leave;
+@@ -131,13 +131,17 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_stripe_scan(IndexSc
+     float low = one((S - A) * .5f * a->norm_max);
+     A *= 1.00001f; B *= 1.00001f;
+     float per = one(float(kBins) / (A * a->norm_max + 1e-30f));
++    // A fenced producer has finished the complete lower histogram. The upper
++    // plane belongs to this partition until MEET(3); no MEET(2) is needed.
++    if (!prepared) {
+     UN for (int i = 0; i < 4; i++) hist[t + 256 * i] = 0;
+     __syncthreads();
+     q8.done();
+     { const Warm<16> more(T(kXQ8 + 256)); more.done(); }
+     #pragma unroll 1
+     for (uint32_t b = 0; b < mine.n; b += 256) {
+-        const uint32_t i = mine.first + b + t; const uint64_t rec = a->screen + uint64_t(tile_of(a, i < a->n ? i : 0)) * kScreen;
++        const uint32_t i = mine.first + b + t;
++        const uint64_t rec = a->screen + uint64_t(tile_of(a, i < a->n ? i : 0)) * kScreen;
+         u4 k[8];
+         UN for (int c = 0; c < 8; c++) k[c] = ld<u4>(rec + 16 * c);
+         const f4 info = ld<f4>(rec + 128);        // as floats: __builtin_bit_cast(float, vector[i]) reads element 0 for every i (clang 19)
+@@ -170,6 +174,11 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_stripe_scan(IndexSc
+     __syncthreads();
+     add_bins(T(kXHist), hist, t);
+     MEET(2);
++    } else {
++        #pragma unroll 1
++        for (uint32_t j = t; j < mine.n; j += 256) upper[j] = gp<const float>(exact)[mine.first + j];
++        __syncthreads();
++    }
+     // ---- 3: every workgroup finds the threshold bin itself, then scores in FP32 the own tiles the bound leaves open
+     uint32_t total;
+     const Warm<16> x0(T(kXQ + w * 512)), x1(T(kXQ + w * 512 + 256));     // the query comes into the scalar cache meanwhile, a quarter by each wave
+@@ -306,3 +315,5 @@ extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_stripe_scan(IndexSc
+ #undef T
+ #undef MEET
+ }
++extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_stripe_scan(IndexScanKA) { stripe_scan_body(false); }
++extern "C" __global__ __launch_bounds__(256, 4) void vj_hy41_far_refine(IndexScanKA) { stripe_scan_body(true); }
+diff --git a/tests/test_hy41_direct_plan.cpp b/tests/test_hy41_direct_plan.cpp
+index a4fb840c..891a16a9 100644
+--- a/tests/test_hy41_direct_plan.cpp
++++ b/tests/test_hy41_direct_plan.cpp
+@@ -15,16 +15,37 @@ int main() {
+             x.gx = attn::kIGroups; x.gy = 1; x.block = 256; x.bytes = sizeof(attn::IndexScanKA);
+             l[r].push_back(x); rows.push_back(&l[r]);
+         }
++        const uint32_t limit = attn::kDirectTiles;
++        const auto shape = [&](uint32_t p) {
++            if (width && (p+k-1)/4 <= limit*kCards) return 1;
++            const char* v = std::getenv("VJ_HY41_SCREEN_ROWS");
++            return v && !strcmp(v,"1") && p >= 655360 ? 2 : 0;
++        };
+         const auto build = [&](uint32_t pos, std::vector<RowLaunch>& out) {
+             for (uint32_t r = 0; r < k; ++r) {
+-                attn::IndexScanKA a{}; a.card = c; a.tmp = 100+r; a.sync = 200+r; a.list = 300+r; a.keys = 400;
++                attn::IndexScanKA a{}; a.card = c; a.tmp = 100+r; a.sync = 200+r; a.list = 300+r; a.keys = 400; a.screen = 500; a.norm_max = 16.f;
+                 const uint64_t inbox[3] = {100000,200000,300000};
+                 far::move(a, pos+r, r, pos%65535+1, 0, inbox);
+                 memcpy(l[r][0].ka, &a, sizeof a);
+             }
+             std::string why;
+             assert(rows_merge(rows, {1}, {}, out, &why));
+-            const bool direct = width && (pos+k-1)/4 <= attn::kDirectTiles*kCards;
++            if (shape(pos) == 2) {
++                assert(out.size() == k+1 && out[0].rows == k && out[0].barrier);
++                attn::ScreenRowsKA a; assert(rows_get(out[0].x,a));
++                assert(a.rows == k && a.screen == 500 && out[0].x.gx == (attn::screen_union(a)+255)/256);
++                assert(far::spans(out[0].x, [](uint64_t va,uint64_t sz){assert(va && sz); return true;},
++                                  [](uint32_t,uint64_t,uint64_t){std::abort(); return false;}));
++                for (uint32_t j = 0; j < k; ++j) {
++                    const auto p = attn::scan_part((pos+j)/4,c);
++                    const auto& q = a.row[j];
++                    assert(q.norm_max == 16.f && q.tmp == 100+j && q.n == p.n && q.t0 == p.t0 && q.n0 == p.n0);
++                    attn::IndexScanKA s; assert(rows_get(out[j+1].x,s));
++                    assert(!strcmp(out[j+1].x.kernel,"vj_hy41_far_refine") && s.tmp == q.tmp && s.n == q.n && out[j+1].barrier == !j);
++                }
++                return;
++            }
++            const bool direct = shape(pos) == 1;
+             assert(out.size() == (direct ? (k+width-1)/width : k));
+             uint32_t n = 0;
+             for (auto& v : out) {
+@@ -48,16 +69,16 @@ int main() {
+             }
+             assert(n == k);
+         };
+-        for (uint32_t base : {2048u, 190464u}) {
++        for (uint32_t base : {2048u, 190464u, 655360u}) {
+             RowsPlan plan;
+             assert(plan.learn(k,false,{{0,0,kPatchFarScan}},[&](uint32_t j, RowsPlan::Rows& r, std::vector<RowLaunch>& out) {
+                 if (j == 9) return false;
+                 r = rows; build(base+997*j,out); return true;
+             }));
+-            for (uint32_t p : {2048u,2049u,6129u,6143u,8191u,24575u,36862u,36864u,36867u,36868u,190463u,980144u,1048572u,8192u,8191u}) {
++            for (uint32_t p : {2048u,2049u,6129u,6143u,8191u,11520u,11523u,11524u,24575u,36862u,36864u,36867u,36868u,190463u,655359u,655360u,980144u,1048572u,8192u,8191u}) {
+                 std::vector<RowLaunch> out; build(p,out);
+                 const bool patched = plan.patch_list(rows);
+-                assert(patched == (!width || ((base == 2048) == ((p+k-1)/4 <= attn::kDirectTiles*kCards))));
++                assert(patched == (shape(base) == shape(p)));
+                 if (patched) {
+                     assert(out.size() == plan.list.size());
+                     for (size_t j = 0; j < out.size(); ++j) assert(RowsPlan::same(out[j],plan.list[j]));
+diff --git a/tests/test_hy41_far_refine.cpp b/tests/test_hy41_far_refine.cpp
+new file mode 100644
+index 00000000..9a11756a
+--- /dev/null
++++ b/tests/test_hy41_far_refine.cpp
+@@ -0,0 +1,94 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// CPU HIP: exercise both kernels and compare every sent cell to exhaustive FP32.
++// Keys and queries are exact multiples of 1/128. Nonzero error terms are
++// conservative; an all-tied row forces the global kth_best fallback.
++#include "ops/kernels/vj_hy41_stripe_index.hip"
++#undef DI
++#undef UN
++#include <algorithm>
++#include <cassert>
++#include <random>
++#include <vector>
++
++template<class KA, class F> static void run(F f, KA a, uint32_t groups) {
++    aemu::Kernel k = [f] { KA x; memcpy(&x, aemu::g.args, sizeof x); f(x); };
++    size_t n = sizeof a;
++    void* cfg[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER, &a, HIP_LAUNCH_PARAM_BUFFER_SIZE, &n, HIP_LAUNCH_PARAM_END};
++    if (hipModuleLaunchKernel(&k, groups, 1, 1, 256, 1, 1, 0, 0, nullptr, cfg)) std::abort();
++}
++using Pick = std::pair<uint32_t,uint32_t>;
++static uint32_t oracle(const float* key, const float* q, const float* wt) {
++    float p[4] = {};
++    for (int h = 0; h < 16; ++h) {
++        float dot = 0;
++        for (int d = 0; d < 128; ++d) dot = std::fma(key[d], q[h*128+d], dot);
++        p[h/4] = std::fma(std::fmax(0.f,dot),wt[h],p[h/4]);
++    }
++    float x = (p[0]+p[1])+(p[2]+p[3]);
++    uint32_t u; memcpy(&u,&x,4);
++    return (u >> 31) ? ~u : (u ^ 0x80000000u);
++}
++int main() {
++    std::mt19937 gen(1227);
++    std::vector<uint32_t> screen(kCacheTiles*36);
++    std::vector<float> keys(kCacheTiles*128);
++    auto fill = [&](uint32_t* bytes, float* row) {
++        for (int j = 0; j < 128; ++j) {
++            int8_t x = int(gen()%255)-127;
++            memcpy(reinterpret_cast<char*>(bytes)+j,&x,1); row[j] = x/128.f;
++        }
++    };
++    for (uint32_t i = 0; i < kCacheTiles; ++i) {
++        fill(&screen[36*i],&keys[128*i]);
++        float info[] = {1.f/128,0.0001f,12.f,0.f}; memcpy(&screen[36*i+32],info,16);
++    }
++    alignas(256) static float tmp[4][scan_tmp(kCacheTiles)];
++    unsigned checked = 0;
++    auto exercise = [&](uint32_t pos, uint32_t rows, uint32_t card, bool tied) {
++        ScreenRowsKA a{}; a.screen = uint64_t(screen.data()); a.rows = rows;
++        memset(tmp,0xa5,sizeof tmp);
++        for (uint32_t r = 0; r < rows; ++r) {
++            auto part = scan_part((pos+r)/4,card);
++            a.row[r] = {uint64_t(tmp[r]),part.t0,part.n0,part.n,16.f};
++            float* t = tmp[r];
++            memset(t+kXQr,0,kBins*4); memset(t+kXHist,0,kBins*4); t[kXP+kPT]=0;
++            for (int h = 0; h < 16; ++h) {
++                fill(reinterpret_cast<uint32_t*>(t+kXQ8+32*h),t+kXQ+128*h);
++                float w = (tied && !r) ? 0.f : (int(gen()%2001)-1000)/3171.f;
++                t[kXP+kPW+h] = w; t[kXP+kPS+h] = w/128.f;
++                t[kXCnt+h] = fabsf(w)*12.f; t[kXCnt+32+h] = w*12.f; t[kXCnt+64+h] = 0.f;
++            }
++        }
++        run(vj_hy41_far_screen_rows,a,(screen_union(a)+255)/256);
++        for (uint32_t r = 0; r < rows; ++r) {
++            uint32_t sync[kISync] = {};
++            alignas(16) uint32_t out[3][512][4]; memset(out,0xa5,sizeof out);
++            const auto& p = a.row[r];
++            IndexScanKA s{}; s.keys = uint64_t(keys.data()); s.sync = uint64_t(sync); s.tmp = p.tmp;
++            s.card = card; s.tag = 65535; s.t0 = p.t0; s.n0 = p.n0; s.n = p.n; s.t1 = kMirroredPools;
++            s.norm_max = p.norm_max; s.list = uint64_t(out[0]); s.tx[0] = uint64_t(out[1]); s.tx[1] = uint64_t(out[2]);
++            run(vj_hy41_far_refine,s,kIGroups);
++            assert(!sync[kIStatus]);
++            std::vector<Pick> best;
++            for (uint32_t i = 0; i < p.n; ++i) {
++                const uint32_t tile = i < p.n0 ? p.t0+i : kMirroredPools+i-p.n0;
++                best.emplace_back(oracle(&keys[128*tile],tmp[r]+kXQ,tmp[r]+kXP+kPW),pool_at(tile,card));
++            }
++            std::partial_sort(best.begin(),best.begin()+kPick,best.end(),[](Pick x, Pick y) {
++                return x.first==y.first ? x.second<y.second : x.first>y.first;
++            });
++            std::sort(best.begin(),best.begin()+kPick,[](Pick x, Pick y) { return x.second<y.second; });
++            for (auto& copy : out) {
++                for (uint32_t i = 0; i < kPick; ++i) {
++                    const auto [v,id] = best[i];
++                    assert(copy[i][0]==v && copy[i][1]==id && !copy[i][2] && copy[i][3]==cell_check(v,id,0,s.tag));
++                    ++checked;
++                }
++                for (auto u : copy[kPick]) assert(u==0xa5a5a5a5u);
++            }
++        }
++    };
++    exercise(65535,4,0,true); exercise(190463,3,1,false); exercise(200003,2,2,false);
++    exercise(655360,1,1,false); exercise(980143,4,2,false); exercise(1048572,1,0,true);
++    printf("PASS %u exhaustive cells, local and both peers, tails and ties\n",checked);
++}
+diff --git a/tests/test_hy41_screen_rows.cpp b/tests/test_hy41_screen_rows.cpp
+new file mode 100644
+index 00000000..7958cec9
+--- /dev/null
++++ b/tests/test_hy41_screen_rows.cpp
+@@ -0,0 +1,80 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Offline test of the actual multi-query screen. Compare lower histograms and upper endpoints,
++// including the moving mirror start and the striped extension, to scalar int8.
++#include "ops/kernels/vj_hy41_stripe_index.hip"
++#undef DI
++#undef UN
++#include <cassert>
++#include <cmath>
++#include <random>
++#include <vector>
++
++int main() {
++    std::mt19937 gen(711);
++    const auto sample = [&] { return float(int(gen()%8193)-4096) / 4000.f; };
++    std::vector<uint32_t> screen(kCacheTiles * 36);
++    for (uint32_t t = 0; t < kCacheTiles; ++t) {
++        uint32_t* p = &screen[t*36];
++        for (int j = 0; j < 32; ++j) p[j] = gen();
++        const float info[4] = {fabsf(sample()), fabsf(sample()), fabsf(sample()), 0};
++        memcpy(p+32,info,16);
++    }
++    alignas(256) static uint32_t tmp[4][scan_tmp(kCacheTiles)];
++    aemu::Kernel kernel = [] { ScreenRowsKA a; memcpy(&a,aemu::g.args,sizeof a); vj_hy41_far_screen_rows(a); };
++    uint32_t checked = 0;
++    const auto check = [&](uint32_t pos, uint32_t rows, uint32_t card) {
++        ScreenRowsKA a{}; a.screen = uint64_t(screen.data()); a.rows = rows;
++        memset(tmp,0xa5,sizeof tmp);
++        for (uint32_t r = 0; r < rows; ++r) {
++            auto part = scan_part((pos+r)/4,card);
++            a.row[r] = {uint64_t(tmp[r]),part.t0,part.n0,part.n,16.f + r};
++            memset(tmp[r]+kXHist,0,kBins*4);
++            for (int j = 0; j < 512; ++j) tmp[r][kXQ8+j] = gen();
++            const auto put = [&](int j, float x) { memcpy(tmp[r]+j,&x,4); };
++            for (int h = 0; h < 16; ++h) {
++                put(kXP+kPS+h,sample()/4096.f); put(kXCnt+h,fabsf(sample())); put(kXCnt+64+h,fabsf(sample()));
++                put(kXCnt+32+h,sample());
++            }
++        }
++        size_t bytes = sizeof a;
++        void* cfg[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER,&a,HIP_LAUNCH_PARAM_BUFFER_SIZE,&bytes,HIP_LAUNCH_PARAM_END};
++        const uint32_t groups = std::max(kIGroups,(screen_union(a)+255)/256);
++        if (hipModuleLaunchKernel(&kernel,groups,1,1,256,1,1,0,0,nullptr,cfg)) std::abort();
++        for (uint32_t r = 0; r < 4; ++r) {
++            const auto& row = a.row[r];
++            const auto get = [&](uint32_t j) { float x; memcpy(&x,tmp[r]+j,4); return x; };
++            float A = 0, B = 0, S = 0;
++            for (int h = 0; h < 16; ++h) { A += get(kXCnt+h); B += get(kXCnt+64+h); S += get(kXCnt+32+h); }
++            const float low = (S-A)*.5f*row.norm_max;
++            A *= 1.00001f; B *= 1.00001f;
++            const float per = float(kBins)/(A*row.norm_max+1e-30f);
++            uint32_t hist[kBins] = {};
++            for (uint32_t i = 0; i < row.n; ++i) {
++                const uint32_t tile = i < row.n0 ? row.t0+i : kMirroredPools+i-row.n0;
++                const int8_t* k = reinterpret_cast<const int8_t*>(&screen[36*tile]);
++                float info[4]; memcpy(info,k+128,16);
++                float s = 0;
++                for (int h = 0; h < 16; ++h) {
++                    const int8_t* q = reinterpret_cast<const int8_t*>(tmp[r]+kXQ8+32*h);
++                    int x = 0; for (int j = 0; j < 128; ++j) x += int(k[j])*int(q[j]);
++                    s = std::fma(float(std::max(0,x)),get(kXP+kPS+h),s);
++                }
++                s *= info[0]; const float E = info[1]*A + info[2]*B + 1e-5f*A*info[2];
++                const float lo = s-E, hi = s+E;
++                ++hist[std::clamp(int(floorf((lo-low)*per)),0,int(kBins)-1)];
++                assert(tmp[r][kXHead+i]==0xa5a5a5a5u);
++                assert(!memcmp(&hi,tmp[r]+kXHead+x_room(row.n)+i,4));
++                ++checked;
++            }
++            for (uint32_t i = 0; i < kBins; ++i) assert(tmp[r][kXHist+i] == (r < rows ? hist[i] : 0xa5a5a5a5u));
++            for (uint32_t i = row.n; i < x_room(row.n); ++i) assert(tmp[r][kXHead+i]==0xa5a5a5a5u);
++            for (uint32_t i = kXHead+x_room(row.n)+row.n; i < scan_tmp(kCacheTiles); ++i) assert(tmp[r][i]==0xa5a5a5a5u);
++        }
++    };
++    for (uint32_t c = 0; c < 3; ++c) {
++        for (uint32_t k = 1; k <= 4; ++k) check(8191,k,c);
++        check(190463,4,c); check(190467,4,c); check(190471,3,c); check(190475,2,c);
++        check(655360,1,c); check(655363,3,c); check(980143,4,c); check(980143,2,c); check(1048572,4,c);
++    }
++    printf("PASS %u score bounds pairs, tail and inactive row guards\n",checked);
++}
+-- 
+2.43.0
+

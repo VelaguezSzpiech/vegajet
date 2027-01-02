@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Striped sparse decode. One 512-thread group per global head; one or more 256-thread groups per local V head.
-#include "ops/kernels/vj_hy41_attn_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_attn_common.hiph"
 #include "core/hy41_stripe.hpp"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::attn;

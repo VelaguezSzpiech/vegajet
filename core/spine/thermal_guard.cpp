@@ -2,6 +2,8 @@
 #include "vegajet/spine/thermal_guard.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <set>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -26,7 +28,10 @@ bool read_millicelsius(const fs::path& p, int& out_c) {
     std::string raw;
     if (!read_trimmed(p, raw)) return false;
     try {
-        out_c = std::stoi(raw) / 1000;
+        size_t end;
+        const int milli = std::stoi(raw, &end);
+        if (end != raw.size() || milli <= 0 || milli > 200000) return false;
+        out_c = (milli + 999) / 1000;
         return true;
     } catch (...) {
         return false;
@@ -34,6 +39,48 @@ bool read_millicelsius(const fs::path& p, int& out_c) {
 }
 
 }  // namespace
+
+bool ThermalGuard::bind_watcher(std::vector<CardThermalSample>& cards,
+                                const std::vector<std::string>& ids,
+                                const std::string& watched, const std::string& scalar,
+                                const std::string& devices, int64_t now) {
+    auto reject = [&] {
+        for (auto& card : cards) card.sensor_ok = false;
+        return false;
+    };
+    auto number = [](const std::string& token, int64_t& value) {
+        const auto end = token.data() + token.size();
+        const auto result = std::from_chars(token.data(), end, value);
+        return result.ec == std::errc{} && result.ptr == end && value > 0;
+    };
+    if (cards.empty() || cards.size() != ids.size() || now <= 0) return reject();
+    std::set<std::string> missing(ids.begin(), ids.end());
+    if (missing.size() != ids.size() || !missing.count(watched)) return reject();
+    std::istringstream one(scalar), all(devices);
+    std::string value, stamp, item;
+    int64_t raw, epoch, device_epoch;
+    // Source timestamps are rounded to the nearest second.
+    if (!(one >> value >> stamp) || one >> item || !number(value, raw) || raw > 255 ||
+        !number(stamp, epoch) || epoch > now + 1 || epoch < now - 2 ||
+        !(all >> stamp) || !number(stamp, device_epoch) ||
+        device_epoch > now + 1 || device_epoch < now - 2 ||
+        std::abs(device_epoch - epoch) > 1) return reject();
+    while (all >> item) {
+        const auto pos = item.find('=');
+        const auto id = item.substr(0, pos);
+        int64_t reading;
+        if (pos != 16 || id.find_first_not_of("0123456789abcdef") != std::string::npos ||
+            !missing.erase(id) || !number(item.substr(pos+1), reading) || reading > 255 ||
+            (id == watched && reading != raw)) return reject();
+        // Keep every mapped value. A wrong service selection must never
+        // discard a hotter card from the same atomic device frame.
+        auto& current = cards[std::find(ids.begin(), ids.end(), id) - ids.begin()];
+        current.has_vrmem1 = true;
+        current.vrmem1_c = std::max(current.vrmem1_c, static_cast<int>(reading));
+    }
+    if (!missing.empty()) return reject();
+    return true;
+}
 
 ThermalGuard::ThermalGuard(ThermalThresholds thresholds) : thresholds_(thresholds) {}
 
@@ -66,7 +113,7 @@ ThermalDecision ThermalGuard::evaluate(const std::vector<CardThermalSample>& sam
         std::ostringstream oss;
         oss << "hard thermal stop: jct=" << dec.max_junction_c
             << "C mem=" << dec.max_mem_c
-            << "C vrmem1=" << dec.max_vrmem1_c << "C";
+            << "C vrmem1=" << dec.max_vrmem1_c << " raw";
         dec.reason = oss.str();
         return dec;
     }
@@ -92,7 +139,7 @@ ThermalDecision ThermalGuard::evaluate(const std::vector<CardThermalSample>& sam
         std::ostringstream oss;
         oss << "soft thermal pause: jct=" << dec.max_junction_c
             << "C mem=" << dec.max_mem_c
-            << "C vrmem1=" << dec.max_vrmem1_c << "C";
+            << "C vrmem1=" << dec.max_vrmem1_c << " raw";
         dec.reason = oss.str();
     } else {
         dec.action = ThermalAction::kContinue;

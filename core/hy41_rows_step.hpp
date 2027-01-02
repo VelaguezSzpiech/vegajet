@@ -14,11 +14,11 @@
 #include "core/hy41_split_rows.hpp"
 #include "core/hy41_trips_step.hpp"
 #include "core/hy41_gu_s64_step.hpp"
-#include "ops/kernels/vj_hy41_down_rt_abi.hpp"
-#include "ops/kernels/vj_hy41_gu_rows_abi.hpp"
-#include "ops/kernels/vj_hy41_gu_s64_rows_abi.hpp"
-#include "ops/kernels/vj_hy41_rows_abi.hpp"
-#include "ops/kernels/vj_hy41_rows_list_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_down_rt_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_gu_rows_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_gu_s64_rows_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_rows_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_rows_list_abi.hpp"
 #include <cstring>
 #include <cstdlib>
 #include <map>

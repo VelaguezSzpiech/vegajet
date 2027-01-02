@@ -102,7 +102,6 @@ About 5.01 TB advertised across nine disks, with capacity figures from the initi
 | Toshiba KXG60 256 GB USB M.2 | NTFS `<machine-id>` | 162.04 | 60.82 | 73% | 400 |
 | Toshiba HDWD110 1 TB HDD | NTFS `<machine-id>` | 786.41 | 144.98 | 85% | 180 |
 | Hitachi 750 GB HDD | NTFS `<machine-id>` | 687.90 | 10.74 | 99% | 100 |
-| Seagate ST3500418AS 500 GB HDD | NTFS `<machine-id>` | 340.66 | 125.08 | 74% | 120 |
 
 All three internal NVMe drives reported PCIe 3.0 ×4. The USB enclosure negotiated 5 Gbit/s. SMART overall health passed on all nine. All internal NVMe drives reported zero media errors and 0–1% endurance used. The Toshiba HDD had four reallocated sectors, unchanged since December 4, zero pending and zero offline uncorrectable. The other HDDs reported zero for all three. No self-tests were started.
 
@@ -112,11 +111,9 @@ Sizes in GiB. Parent figures include their children.
 
 - **INTENSO** — 228.27 under models, including 220.95 DeepSeek. The new `v4.1-flash-1214-giga-fitq` directory was growing during the move. Check current size and build status. Nearly all use is AI-related.
 - **SK hynix** — Toolchains 42.43 (ROCm KL-LoRA environment 22.45, TheRock 12.49, rocBLAS 3.62, Faster Whisper 2.37), projects 30.65 (Fuji 5.98, VegaJet integration 5.76, MI50 blueprint 2.37), Docker volumes 5.42.
-- **850 EVO** — Engram 189.13, LocalAI 161.88, rescued files 25.97, AI runtime/ROCm 14.68, Blender files 14.29, plus miscellaneous files and filesystem overhead.
 - **USB Toshiba** — ERNIE VJPack and Ling in LocalAI/models, small copy logs, recycle bin and system metadata. Additional unmounted partitions of 100 MiB, 16 MiB, 512 MiB, 14 GiB and 1 GiB were left uninspected.
 - **Hitachi** — models-test 613.03, Coder 67.18, ROCm Tensile libraries 7.60.
 - **Toshiba HDD** — models-test 567.46, Blender 112.98 (autosaves 74.21), video 82.08, general files 11.86, Bonsai 7.24, <redacted> Lab 1.74.
-- **Seagate** — models-archive 118.51, Blender 112.55 (autosaves 74.21), moved projects 40.44, old user data 26.46, Downloads 20.39, additional Blender files 19.50, LM Studio 1.27.
 
 ### Possible repeats and placement options
 

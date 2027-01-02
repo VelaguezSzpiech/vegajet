@@ -13,11 +13,11 @@
 // Compile with -ffp-contract=off -mllvm -disable-machine-licm.
 #define VJ_HY_NO_ENTRY
 #define VJ_HY_LIN
-#include "ops/kernels/vj_hy41_simd.hiph"
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
 #include "core/hy41_rm.hpp"
-#include "ops/kernels/vj_hy41_beside.hip"
-#include "ops/kernels/vj_hy41_rows_q8s.hiph"
+#include "ops/kernels/hy41/vj_hy41_beside.hip"
+#include "ops/kernels/hy41/vj_hy41_rows_q8s.hiph"
 
 namespace {
 using namespace vegajet::hy41;

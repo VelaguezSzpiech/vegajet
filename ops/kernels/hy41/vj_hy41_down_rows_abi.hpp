@@ -8,7 +8,7 @@
 // Every wave stores one partial sum per task and row it serves. The last group of a strip adds them in the order of the one-row kernel; no group waits for another.
 #pragma once
 #include <stdint.h>
-#include "ops/kernels/vj_hy41_exp_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_exp_abi.hpp"
 
 namespace vegajet::hy41 {
 // VJ_DR_SMALL: groups of 512 threads, three on a compute unit (at most 40 vector registers) instead of one group of 1024.

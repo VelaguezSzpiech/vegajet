@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Four positions per wave; retain the latent until the tile's softmax is ready.
-#include "ops/kernels/vj_hy41_attn_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_attn_common.hiph"
 #include "core/hy41_slice.hpp"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::attn;

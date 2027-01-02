@@ -14,9 +14,9 @@
 #ifndef VJ_HY_NAME
 #define VJ_HY_NAME vj_hy41_split_first2_walk
 #endif
-#include "ops/kernels/vj_hy41_walk.hiph"
+#include "ops/kernels/hy41/vj_hy41_walk.hiph"
 #include "core/hy41_split_rows_abi.hpp"
-#include "ops/kernels/vj_hy41_cells.hiph"
+#include "ops/kernels/hy41/vj_hy41_cells.hiph"
 namespace {
 constexpr uint32_t kFirstPart = 256u;                                                                // floats of partial sums per token row: 12 for each of up to 20 matrix rows
 constexpr uint32_t kFirstRows = VJ_HY_WALK_N * VJ_HY_WALK_P, kFirstThreads = VJ_HY_WALK_P * 192u, kFirstLanes = kFirstThreads / kFirstRows;

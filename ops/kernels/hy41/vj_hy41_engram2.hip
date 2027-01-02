@@ -7,7 +7,7 @@
 //   x''_c = x'_c + h_c s' + iv t'_c, h_c = iv g_c   (engram)
 //   out   = norm(sum_c pre_c x''_c), pre and post from fn . x''   (attention site)
 // Everything in front of the last line follows from sums over x, yg, K', s', t', so the groups meet once.
-#include "ops/kernels/vj_hy41_q8s_loop.hiph"
+#include "ops/kernels/hy41/vj_hy41_q8s_loop.hiph"
 #ifdef HY41_EMU
 #include "tests/hy41_emu_amd.hpp"
 #define GP(T, v) reinterpret_cast<T*>(v)
@@ -20,7 +20,7 @@
 #define HY_REGS(n) __attribute__((amdgpu_num_vgpr(n)))
 #endif
 #include "core/hy41_engram2_abi.hpp"
-#include "ops/kernels/vj_hy41_lines.hiph"
+#include "ops/kernels/hy41/vj_hy41_lines.hiph"
 using namespace vegajet::hy41;
 
 namespace {

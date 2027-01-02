@@ -8,8 +8,8 @@
 #pragma once
 #include "core/hy41_layout.hpp"
 #include "core/hy41_step.hpp"
-#include "ops/kernels/vj_hy41_gu_lut_abi.hpp"
-#include "ops/kernels/vj_hy41_down_sl_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_gu_lut_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_down_sl_abi.hpp"
 
 #include <cstring>
 #include <string>
