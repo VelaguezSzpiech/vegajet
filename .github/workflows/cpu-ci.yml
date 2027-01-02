@@ -5,12 +5,17 @@
 name: CPU checks
 on:
   push:
+    branches: [main]
   pull_request:
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: cpu-ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   cpu:
     runs-on: ubuntu-latest
