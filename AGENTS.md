@@ -27,6 +27,7 @@ When sources disagree, the higher one wins:
 | Swarms, loops, Pi, Vibe, `vj`, `gpuq` | [`tools/AGENT_TOOLS.md`](tools/AGENT_TOOLS.md), setup: `tools/setup_agent_tools.sh` |
 | What was already tried | `python3 tools/kb/search.py WORDS` |
 | Working notes, logs and skills of the development machine | [vegajet-workshop](https://github.com/VelaguezSzpiech/vegajet-workshop), a separate repository |
+| Draft model training | [torchspec-vegajet](https://github.com/VelaguezSzpiech/torchspec-vegajet), a fork of TorchSpec |
 | Repository layout | [`REPO_MAP.md`](REPO_MAP.md) |
 | Build presets (CPU, ASan, gfx906/gfx908 GPU) | `CMakePresets.json` (`cpu-release`, `cpu-asan`, `gpu-gfx906`, ...) |
 | C++ tests | `tests/`, registered with `vj_test(...)` in `CMakeLists.txt`; run `ctest` in a build dir |
