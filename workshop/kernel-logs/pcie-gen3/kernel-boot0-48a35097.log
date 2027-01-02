@@ -1,0 +1,470 @@
+# GPU, PCIe, memory-error and GPU-service lines only
+[    0.320142] workstation kernel: pci <pci-01>: BAR 0 [mem 0xe16a0000-0xe16a7fff 64bit]
+[    0.320502] workstation kernel: pci <pci-01>: BAR 5 [mem 0xe1680000-0xe169ffff]
+[    0.322955] workstation kernel: pci <pci-04>: BAR 0 [mem 0xe1500000-0xe151ffff]
+[    0.322963] workstation kernel: pci <pci-04>: BAR 2 [io  0x2000-0x201f]
+[    0.322968] workstation kernel: pci <pci-04>: BAR 3 [mem 0xe1520000-0xe1523fff]
+[    0.324126] workstation kernel: pci <pci-08>: BAR 0 [mem 0xe1800000-0xe1803fff 64bit]
+[    0.324476] workstation kernel: pci <pci-09>: BAR 0 [mem 0xe0000000-0xe0ffffff]
+[    0.324480] workstation kernel: pci <pci-09>: BAR 1 [mem 0xc0000000-0xcfffffff 64bit pref]
+[    0.324484] workstation kernel: pci <pci-09>: BAR 3 [mem 0xd0000000-0xd1ffffff 64bit pref]
+[    0.324488] workstation kernel: pci <pci-09>: BAR 5 [io  0x1000-0x107f]
+[    0.324789] workstation kernel: pci <pci-09>: BAR 0 [mem 0xe1080000-0xe1083fff]
+[    0.325246] workstation kernel: pci <pci-0a>: BAR 2 [mem 0xe1300000-0xe13fffff]
+[    0.325251] workstation kernel: pci <pci-0a>: BAR 5 [mem 0xe1400000-0xe1401fff]
+[    0.325419] workstation kernel: pci <pci-0a>: BAR 0 [mem 0xe1200000-0xe12fffff 64bit]
+[    0.326287] workstation kernel: pci <pci-0b>: BAR 5 [mem 0xe1708000-0xe1708fff]
+[    0.326472] workstation kernel: pci <pci-0b>: BAR 0 [mem 0xe1700000-0xe1707fff]
+[    0.335127] workstation kernel: pci <pci-41>: BAR 0 [mem 0xaff00000-0xaff03fff 64bit]
+[    0.335555] workstation kernel: pci <pci-42>: BAR 0 [mem 0xafe00000-0xafe03fff 64bit]
+[    0.336128] workstation kernel: pci <pci-43>: BAR 0 [mem 0xafc00000-0xafc03fff]
+[    0.337281] workstation kernel: pci <pci-45>: BAR 0 [mem 0x90000000-0x9fffffff 64bit pref]
+[    0.337286] workstation kernel: pci <pci-45>: BAR 2 [mem 0xa0000000-0xa01fffff 64bit pref]
+[    0.337290] workstation kernel: pci <pci-45>: BAR 4 [io  0x4000-0x40ff]
+[    0.337294] workstation kernel: pci <pci-45>: BAR 5 [mem 0xafb00000-0xafb7ffff]
+[    0.338131] workstation kernel: pci <pci-46>: BAR 0 [mem 0xafa00000-0xafa03fff]
+[    0.339293] workstation kernel: pci <pci-48>: BAR 0 [mem 0x70000000-0x7fffffff 64bit pref]
+[    0.339298] workstation kernel: pci <pci-48>: BAR 2 [mem 0x80000000-0x801fffff 64bit pref]
+[    0.339302] workstation kernel: pci <pci-48>: BAR 4 [io  0x3000-0x30ff]
+[    0.339305] workstation kernel: pci <pci-48>: BAR 5 [mem 0xaf900000-0xaf97ffff]
+[    0.340257] workstation kernel: pci <pci-49>: BAR 2 [mem 0xaf700000-0xaf7fffff]
+[    0.340261] workstation kernel: pci <pci-49>: BAR 5 [mem 0xaf800000-0xaf801fff]
+[    0.340439] workstation kernel: pci <pci-49>: BAR 0 [mem 0xaf600000-0xaf6fffff 64bit]
+[    0.341303] workstation kernel: pci <pci-4a>: BAR 5 [mem 0xafd00000-0xafd00fff]
+[    0.408733] workstation kernel: pci <pci-00>: AMD-Vi: IOMMU performance counters supported
+[    0.408927] workstation kernel: pci <pci-00>: Adding to iommu group 0
+[    0.408958] workstation kernel: pci <pci-00>: Adding to iommu group 0
+[    0.408988] workstation kernel: pci <pci-00>: Adding to iommu group 0
+[    0.409023] workstation kernel: pci <pci-00>: Adding to iommu group 0
+[    0.409074] workstation kernel: pci <pci-00>: Adding to iommu group 1
+[    0.409125] workstation kernel: pci <pci-00>: Adding to iommu group 2
+[    0.409180] workstation kernel: pci <pci-00>: Adding to iommu group 3
+[    0.409250] workstation kernel: pci <pci-00>: Adding to iommu group 4
+[    0.409282] workstation kernel: pci <pci-00>: Adding to iommu group 4
+[    0.409351] workstation kernel: pci <pci-00>: Adding to iommu group 5
+[    0.409383] workstation kernel: pci <pci-00>: Adding to iommu group 5
+[    0.409453] workstation kernel: pci <pci-00>: Adding to iommu group 6
+[    0.409485] workstation kernel: pci <pci-00>: Adding to iommu group 6
+[    0.409673] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.409705] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.409737] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.409771] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.409803] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.409835] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.409867] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.409899] workstation kernel: pci <pci-00>: Adding to iommu group 7
+[    0.410092] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.410126] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.410160] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.410194] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.410227] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.410261] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.410294] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.410333] workstation kernel: pci <pci-00>: Adding to iommu group 8
+[    0.410341] workstation kernel: pci <pci-01>: Adding to iommu group 0
+[    0.410354] workstation kernel: pci <pci-01>: Adding to iommu group 0
+[    0.410363] workstation kernel: pci <pci-01>: Adding to iommu group 0
+[    0.410372] workstation kernel: pci <pci-02>: Adding to iommu group 0
+[    0.410380] workstation kernel: pci <pci-02>: Adding to iommu group 0
+[    0.410389] workstation kernel: pci <pci-02>: Adding to iommu group 0
+[    0.410398] workstation kernel: pci <pci-02>: Adding to iommu group 0
+[    0.410406] workstation kernel: pci <pci-02>: Adding to iommu group 0
+[    0.410415] workstation kernel: pci <pci-04>: Adding to iommu group 0
+[    0.410423] workstation kernel: pci <pci-08>: Adding to iommu group 0
+[    0.410432] workstation kernel: pci <pci-09>: Adding to iommu group 0
+[    0.410440] workstation kernel: pci <pci-09>: Adding to iommu group 0
+[    0.410448] workstation kernel: pci <pci-0a>: Adding to iommu group 4
+[    0.410457] workstation kernel: pci <pci-0a>: Adding to iommu group 4
+[    0.410465] workstation kernel: pci <pci-0a>: Adding to iommu group 4
+[    0.410473] workstation kernel: pci <pci-0b>: Adding to iommu group 5
+[    0.410484] workstation kernel: pci <pci-0b>: Adding to iommu group 5
+[    0.410492] workstation kernel: pci <pci-0b>: Adding to iommu group 5
+[    0.411316] workstation kernel: perf/amd_iommu: Detected AMD IOMMU #0 (2 banks, 4 counters/bank).
+[    0.434265] workstation kernel: pcieport <pci-00>: PME: Signaling with IRQ 27
+[    0.434616] workstation kernel: pcieport <pci-00>: PME: Signaling with IRQ 28
+[    0.435429] workstation kernel: pcieport <pci-00>: PME: Signaling with IRQ 29
+[    0.436255] workstation kernel: pcieport <pci-00>: PME: Signaling with IRQ 30
+[    0.437247] workstation kernel: pcieport <pci-00>: PME: Signaling with IRQ 32
+[    0.438697] workstation kernel: pcieport <pci-40>: PME: Signaling with IRQ 42
+[    0.439480] workstation kernel: pcieport <pci-40>: PME: Signaling with IRQ 43
+[    0.440288] workstation kernel: pcieport <pci-40>: PME: Signaling with IRQ 44
+[    0.440569] workstation kernel: pcieport <pci-40>: PME: Signaling with IRQ 45
+[    0.441366] workstation kernel: pcieport <pci-40>: PME: Signaling with IRQ 46
+[    0.441757] workstation kernel: pcieport <pci-40>: PME: Signaling with IRQ 48
+[    0.453221] workstation kernel: Linux agpgart interface v0.103
+[    0.523990] workstation kernel: rtc_cmos PNP0B00:00: alarms up to one month, y3k, 114 bytes nvram
+[    0.524468] workstation kernel: simple-framebuffer simple-framebuffer.0: [drm] Registered 1 planes with drm panic
+[    0.524502] workstation kernel: [drm] Initialized simpledrm 1.0.0 for simple-framebuffer.0 on minor 0
+[    0.526028] workstation kernel: simple-framebuffer simple-framebuffer.0: [drm] fb0: simpledrmdrmfb frame buffer device
+[    0.690852] workstation kernel: evm: security.SMACK64TRANSMUTE
+[    0.694012] workstation kernel: RAS: Correctable Errors collector initialized.
+[    5.665450] workstation systemd[1]: multi-user.target: Found ordering cycle on mi50-vrmem1-watch.service/start
+[    5.665457] workstation systemd[1]: multi-user.target: Found dependency on mi50-guard.service/start
+[    5.665470] workstation systemd[1]: multi-user.target: Job mi50-vrmem1-watch.service/start deleted to break ordering cycle starting with multi-user.target/start
+[    5.682887] workstation systemd[1]: Listening on systemd-oomd.socket - Userspace Out-Of-Memory (OOM) Killer Socket.
+[    5.708926] workstation kernel: pstore: Using crash dump compression: deflate
+[   10.290861] workstation kernel: MCE: In-kernel MCE decoding enabled.
+[   10.306745] workstation kernel: amdgpu: Virtual CRAT table created for CPU
+[   10.306819] workstation kernel: amdgpu: Topology: Add CPU node
+[   10.306966] workstation kernel: amdgpu: Overdrive is enabled, please disable it before reporting any bugs unrelated to overdrive.
+[   10.307184] workstation kernel: amdgpu <pci-45>: enabling device (0000 -> 0003)
+[   10.307290] workstation kernel: amdgpu <pci-45>: initializing kernel modesetting (VEGA20 0x1002:0x66A0 0x1002:0x081E 0x00).
+[   10.307313] workstation kernel: amdgpu <pci-45>: register mmio base: 0xAFB00000
+[   10.307317] workstation kernel: amdgpu <pci-45>: register mmio size: 524288
+[   10.308985] workstation kernel: amdgpu <pci-45>: detected ip block number 0 <common_v2_0_0> (soc15_common)
+[   10.308991] workstation kernel: amdgpu <pci-45>: detected ip block number 1 <gmc_v9_0_0> (gmc_v9_0)
+[   10.308995] workstation kernel: amdgpu <pci-45>: detected ip block number 2 <ih_v4_2_0> (vega20_ih)
+[   10.308999] workstation kernel: amdgpu <pci-45>: detected ip block number 3 <psp_v11_0_0> (psp)
+[   10.309003] workstation kernel: amdgpu <pci-45>: detected ip block number 4 <smu_v1_0_0> (powerplay)
+[   10.309016] workstation kernel: amdgpu <pci-45>: detected ip block number 5 <dce_v1_0_0> (dm)
+[   10.309021] workstation kernel: amdgpu <pci-45>: detected ip block number 6 <gfx_v9_0_0> (gfx_v9_0)
+[   10.309026] workstation kernel: amdgpu <pci-45>: detected ip block number 7 <sdma_v4_0_0> (sdma_v4_0)
+[   10.309032] workstation kernel: amdgpu <pci-45>: detected ip block number 8 <uvd_v7_0_0> (uvd_v7_0)
+[   10.309037] workstation kernel: amdgpu <pci-45>: detected ip block number 9 <vce_v4_0_0> (vce_v4_0)
+[   10.312899] workstation kernel: amdgpu <pci-45>: Fetched VBIOS from platform
+[   10.312905] workstation kernel: amdgpu <pci-45>: [drm] ATOM BIOS: 113-D1640200-043
+[   10.319940] workstation kernel: amdgpu <pci-45>: [drm] UVD(0) is enabled in VM mode
+[   10.319947] workstation kernel: amdgpu <pci-45>: [drm] UVD(1) is enabled in VM mode
+[   10.319950] workstation kernel: amdgpu <pci-45>: [drm] UVD(0) ENC is enabled in VM mode
+[   10.319953] workstation kernel: amdgpu <pci-45>: [drm] UVD(1) ENC is enabled in VM mode
+[   10.320807] workstation kernel: amdgpu <pci-45>: Found VCE firmware Version: 57.6 Binary ID: 4
+[   10.320813] workstation kernel: amdgpu <pci-45>: [drm] VCE enabled in VM mode
+[   10.320838] workstation kernel: amdgpu <pci-45>: Trusted Memory Zone (TMZ) feature not supported
+[   10.320854] workstation kernel: amdgpu <pci-45>: GPU posting now...
+[   10.321358] workstation kernel: amdgpu <pci-45>: MEM ECC is active.
+[   10.321362] workstation kernel: amdgpu <pci-45>: SRAM ECC is active.
+[   10.321379] workstation kernel: amdgpu <pci-45>: RAS INFO: ras initialized successfully, hardware ability[e7f7f] ras_mask[e7f7f]
+[   10.321395] workstation kernel: amdgpu <pci-45>: vm size is 262144 GB, 4 levels, block size is 9-bit, fragment size is 9-bit
+[   10.321422] workstation kernel: amdgpu <pci-45>: BAR 0 [mem 0x90000000-0x9fffffff 64bit pref]: releasing
+[   10.321427] workstation kernel: amdgpu <pci-45>: BAR 2 [mem 0xa0000000-0xa01fffff 64bit pref]: releasing
+[   10.321432] workstation kernel: pcieport <pci-44>: bridge window [mem 0x90000000-0xa01fffff 64bit pref]: releasing
+[   10.321435] workstation kernel: pcieport <pci-43>: bridge window [mem 0x90000000-0xa01fffff 64bit pref]: releasing
+[   10.321439] workstation kernel: pcieport <pci-40>: bridge window [mem 0x90000000-0xa01fffff 64bit pref]: releasing
+[   10.321448] workstation kernel: pcieport <pci-40>: bridge window [mem 0x48000000000-0x488001fffff 64bit pref]: assigned
+[   10.321453] workstation kernel: pcieport <pci-43>: bridge window [mem 0x48000000000-0x488001fffff 64bit pref]: assigned
+[   10.321457] workstation kernel: pcieport <pci-44>: bridge window [mem 0x48000000000-0x488001fffff 64bit pref]: assigned
+[   10.321461] workstation kernel: amdgpu <pci-45>: BAR 0 [mem 0x48000000000-0x487ffffffff 64bit pref]: assigned
+[   10.321471] workstation kernel: amdgpu <pci-45>: BAR 2 [mem 0x48800000000-0x488001fffff 64bit pref]: assigned
+[   10.321482] workstation kernel: pcieport <pci-40>: PCI bridge to [bus 43-45]
+[   10.321486] workstation kernel: pcieport <pci-40>:   bridge window [io  0x4000-0x4fff]
+[   10.321490] workstation kernel: pcieport <pci-40>:   bridge window [mem 0xafb00000-0xafcfffff]
+[   10.321494] workstation kernel: pcieport <pci-40>:   bridge window [mem 0x48000000000-0x488001fffff 64bit pref]
+[   10.321499] workstation kernel: pcieport <pci-43>: PCI bridge to [bus 44-45]
+[   10.321503] workstation kernel: pcieport <pci-43>:   bridge window [io  0x4000-0x4fff]
+[   10.321510] workstation kernel: pcieport <pci-43>:   bridge window [mem 0xafb00000-0xafbfffff]
+[   10.321515] workstation kernel: pcieport <pci-43>:   bridge window [mem 0x48000000000-0x488001fffff 64bit pref]
+[   10.321522] workstation kernel: pcieport <pci-44>: PCI bridge to [bus 45]
+[   10.321526] workstation kernel: pcieport <pci-44>:   bridge window [io  0x4000-0x4fff]
+[   10.321532] workstation kernel: pcieport <pci-44>:   bridge window [mem 0xafb00000-0xafbfffff]
+[   10.321537] workstation kernel: pcieport <pci-44>:   bridge window [mem 0x48000000000-0x488001fffff 64bit pref]
+[   10.321548] workstation kernel: amdgpu <pci-45>: VRAM: 32752M 0x0000008000000000 - 0x00000087FEFFFFFF (32752M used)
+[   10.321551] workstation kernel: amdgpu <pci-45>: GART: 512M 0x0000000000000000 - 0x000000001FFFFFFF
+[   10.321565] workstation kernel: amdgpu <pci-45>: [drm] Detected VRAM RAM=32752M, BAR=32768M
+[   10.321568] workstation kernel: amdgpu <pci-45>: [drm] RAM width 4096bits HBM
+[   10.321746] workstation kernel: amdgpu <pci-45>:  32752M of VRAM memory ready
+[   10.321750] workstation kernel: amdgpu <pci-45>:  32085M of GTT memory ready.
+[   10.321791] workstation kernel: amdgpu <pci-45>: [drm] GART: num cpu pages 131072, num gpu pages 131072
+[   10.322527] workstation kernel: amdgpu <pci-45>: memory partition mode query is not supported
+[   10.322658] workstation kernel: amdgpu <pci-45>: [drm] PCIE GART of 512M enabled.
+[   10.322661] workstation kernel: amdgpu <pci-45>: [drm] PTB located at 0x00000087FEF00000
+[   10.323274] workstation kernel: amdgpu: hwmgr_sw_init smu backed is vega20_smu
+[   10.326910] workstation kernel: amdgpu <pci-45>: [drm] Found UVD firmware ENC: 1.2 DEC: .43 Family ID: 19
+[   10.326954] workstation kernel: amdgpu <pci-45>: [drm] PSP loading UVD firmware
+[   10.330151] workstation kernel: [drm] [nvidia-drm] [GPU ID 0x00000900] Loading driver
+[   10.330594] workstation kernel: amdgpu <pci-45>: [drm] PSP loading VCE firmware
+[   10.469359] workstation kernel: [drm] Initialized nvidia-drm 0.0.0 for <pci-09> on minor 2
+[   10.481772] workstation kernel: amdgpu <pci-45>: reserve 0x400000 from 0x87fe000000 for PSP TMR
+[   10.510353] workstation kernel: nvidia <pci-09>: [drm] fb1: nvidia-drmdrmfb frame buffer device
+[   10.562147] workstation kernel: amdgpu <pci-45>: memory partition mode query is not supported
+[   10.566132] workstation kernel: amdgpu <pci-45>: RAP: optional rap ta ucode is not available
+[   10.594808] workstation kernel: amdgpu <pci-45>: [drm] Display Core v3.2.369 initialized on DCE 12.1
+[   10.599053] workstation kernel: amdgpu <pci-45>: kiq ring mec 2 pipe 1 q 0
+[   10.641779] workstation kernel: amdgpu <pci-45>: [drm] UVD and UVD ENC initialized successfully.
+[   10.842328] workstation kernel: amdgpu <pci-45>: [drm] VCE initialized successfully.
+[   10.850177] workstation kernel: kfd kfd: Allocated 3969056 bytes on gart
+[   10.850212] workstation kernel: kfd kfd: Total number of KFD nodes to be created: 1
+[   10.850528] workstation kernel: amdgpu: Virtual CRAT table created for GPU
+[   10.850988] workstation kernel: amdgpu: Topology: Add GPU node [0x1002:0x66a0]
+[   10.850994] workstation kernel: kfd kfd: added device 1002:66a0
+[   10.851039] workstation kernel: amdgpu <pci-45>: SE 4, SH per SE 1, CU per SH 16, active_cu_number 60
+[   10.851048] workstation kernel: amdgpu <pci-45>: ring gfx uses VM inv eng 0 on hub 0
+[   10.851053] workstation kernel: amdgpu <pci-45>: ring comp_1.0.0 uses VM inv eng 1 on hub 0
+[   10.851057] workstation kernel: amdgpu <pci-45>: ring comp_1.1.0 uses VM inv eng 4 on hub 0
+[   10.851060] workstation kernel: amdgpu <pci-45>: ring comp_1.2.0 uses VM inv eng 5 on hub 0
+[   10.851065] workstation kernel: amdgpu <pci-45>: ring comp_1.3.0 uses VM inv eng 6 on hub 0
+[   10.851070] workstation kernel: amdgpu <pci-45>: ring comp_1.0.1 uses VM inv eng 7 on hub 0
+[   10.851074] workstation kernel: amdgpu <pci-45>: ring comp_1.1.1 uses VM inv eng 8 on hub 0
+[   10.851077] workstation kernel: amdgpu <pci-45>: ring comp_1.2.1 uses VM inv eng 9 on hub 0
+[   10.851081] workstation kernel: amdgpu <pci-45>: ring comp_1.3.1 uses VM inv eng 10 on hub 0
+[   10.851084] workstation kernel: amdgpu <pci-45>: ring kiq_0.2.1.0 uses VM inv eng 11 on hub 0
+[   10.851089] workstation kernel: amdgpu <pci-45>: ring sdma0 uses VM inv eng 0 on hub 8
+[   10.851095] workstation kernel: amdgpu <pci-45>: ring sdma0 shares VM invalidation engine 0 with ring page0 on hub 8
+[   10.851099] workstation kernel: amdgpu <pci-45>: ring page0 uses VM inv eng 1 on hub 8
+[   10.851103] workstation kernel: amdgpu <pci-45>: ring sdma1 uses VM inv eng 4 on hub 8
+[   10.851106] workstation kernel: amdgpu <pci-45>: ring sdma1 shares VM invalidation engine 4 with ring page1 on hub 8
+[   10.851110] workstation kernel: amdgpu <pci-45>: ring page1 uses VM inv eng 5 on hub 8
+[   10.851114] workstation kernel: amdgpu <pci-45>: ring uvd_0 uses VM inv eng 6 on hub 8
+[   10.851117] workstation kernel: amdgpu <pci-45>: ring uvd_enc_0.0 uses VM inv eng 7 on hub 8
+[   10.851121] workstation kernel: amdgpu <pci-45>: ring uvd_enc_0.1 uses VM inv eng 8 on hub 8
+[   10.851125] workstation kernel: amdgpu <pci-45>: ring uvd_1 uses VM inv eng 9 on hub 8
+[   10.851129] workstation kernel: amdgpu <pci-45>: ring uvd_enc_1.0 uses VM inv eng 10 on hub 8
+[   10.851133] workstation kernel: amdgpu <pci-45>: ring uvd_enc_1.1 uses VM inv eng 11 on hub 8
+[   10.851137] workstation kernel: amdgpu <pci-45>: ring vce0 uses VM inv eng 12 on hub 8
+[   10.851141] workstation kernel: amdgpu <pci-45>: ring vce1 uses VM inv eng 13 on hub 8
+[   10.851146] workstation kernel: amdgpu <pci-45>: ring vce2 uses VM inv eng 14 on hub 8
+[   11.043179] workstation kernel: amdgpu: HMM registered 32752MB device memory
+[   11.044030] workstation kernel: amdgpu: Detected AMDGPU DF Counters. # of Counters = 8.
+[   11.044092] workstation kernel: amdgpu: Detected AMDGPU 2 Perf Events.
+[   11.044496] workstation kernel: amdgpu <pci-45>: runtime pm is manually disabled
+[   11.044500] workstation kernel: amdgpu <pci-45>: Runtime PM not available
+[   11.046720] workstation kernel: amdgpu <pci-45>: [drm] Registered 6 planes with drm panic
+[   11.046729] workstation kernel: [drm] Initialized amdgpu 3.64.0 for <pci-45> on minor 1
+[   11.049400] workstation kernel: amdgpu <pci-45>: [drm] Cannot find any crtc or sizes
+[   11.050070] workstation kernel: amdgpu <pci-48>: initializing kernel modesetting (VEGA20 0x1002:0x66A0 0x1002:0x081E 0x00).
+[   11.050114] workstation kernel: amdgpu <pci-48>: register mmio base: 0xAF900000
+[   11.050117] workstation kernel: amdgpu <pci-48>: register mmio size: 524288
+[   11.050941] workstation kernel: amdgpu <pci-48>: detected ip block number 0 <common_v2_0_0> (soc15_common)
+[   11.050948] workstation kernel: amdgpu <pci-48>: detected ip block number 1 <gmc_v9_0_0> (gmc_v9_0)
+[   11.050951] workstation kernel: amdgpu <pci-48>: detected ip block number 2 <ih_v4_2_0> (vega20_ih)
+[   11.050955] workstation kernel: amdgpu <pci-48>: detected ip block number 3 <psp_v11_0_0> (psp)
+[   11.050959] workstation kernel: amdgpu <pci-48>: detected ip block number 4 <smu_v1_0_0> (powerplay)
+[   11.050963] workstation kernel: amdgpu <pci-48>: detected ip block number 5 <dce_v1_0_0> (dm)
+[   11.050966] workstation kernel: amdgpu <pci-48>: detected ip block number 6 <gfx_v9_0_0> (gfx_v9_0)
+[   11.050970] workstation kernel: amdgpu <pci-48>: detected ip block number 7 <sdma_v4_0_0> (sdma_v4_0)
+[   11.050973] workstation kernel: amdgpu <pci-48>: detected ip block number 8 <uvd_v7_0_0> (uvd_v7_0)
+[   11.050977] workstation kernel: amdgpu <pci-48>: detected ip block number 9 <vce_v4_0_0> (vce_v4_0)
+[   11.051038] workstation kernel: amdgpu <pci-48>: No more images in PCI ROM
+[   11.051069] workstation kernel: amdgpu <pci-48>: Fetched VBIOS from ROM BAR
+[   11.051076] workstation kernel: amdgpu <pci-48>: [drm] ATOM BIOS: 113-D1640200-043
+[   11.051751] workstation kernel: amdgpu <pci-48>: [drm] UVD(0) is enabled in VM mode
+[   11.051754] workstation kernel: amdgpu <pci-48>: [drm] UVD(1) is enabled in VM mode
+[   11.051757] workstation kernel: amdgpu <pci-48>: [drm] UVD(0) ENC is enabled in VM mode
+[   11.051760] workstation kernel: amdgpu <pci-48>: [drm] UVD(1) ENC is enabled in VM mode
+[   11.051860] workstation kernel: amdgpu <pci-48>: Found VCE firmware Version: 57.6 Binary ID: 4
+[   11.051864] workstation kernel: amdgpu <pci-48>: [drm] VCE enabled in VM mode
+[   11.081621] workstation kernel: amdgpu <pci-48>: vgaarb: deactivate vga console
+[   11.081629] workstation kernel: amdgpu <pci-48>: Trusted Memory Zone (TMZ) feature not supported
+[   11.081709] workstation kernel: amdgpu <pci-48>: MEM ECC is active.
+[   11.081711] workstation kernel: amdgpu <pci-48>: SRAM ECC is active.
+[   11.081730] workstation kernel: amdgpu <pci-48>: RAS INFO: ras initialized successfully, hardware ability[e7f7f] ras_mask[e7f7f]
+[   11.081747] workstation kernel: amdgpu <pci-48>: vm size is 262144 GB, 4 levels, block size is 9-bit, fragment size is 9-bit
+[   11.081783] workstation kernel: amdgpu <pci-48>: BAR 0 [mem 0x70000000-0x7fffffff 64bit pref]: releasing
+[   11.081788] workstation kernel: amdgpu <pci-48>: BAR 2 [mem 0x80000000-0x801fffff 64bit pref]: releasing
+[   11.081793] workstation kernel: pcieport <pci-47>: bridge window [mem 0x70000000-0x801fffff 64bit pref]: releasing
+[   11.081796] workstation kernel: pcieport <pci-46>: bridge window [mem 0x70000000-0x801fffff 64bit pref]: releasing
+[   11.081799] workstation kernel: pcieport <pci-40>: bridge window [mem 0x70000000-0x801fffff 64bit pref]: releasing
+[   11.081808] workstation kernel: pcieport <pci-40>: bridge window [mem 0x49000000000-0x498001fffff 64bit pref]: assigned
+[   11.081814] workstation kernel: pcieport <pci-46>: bridge window [mem 0x49000000000-0x498001fffff 64bit pref]: assigned
+[   11.081817] workstation kernel: pcieport <pci-47>: bridge window [mem 0x49000000000-0x498001fffff 64bit pref]: assigned
+[   11.081821] workstation kernel: amdgpu <pci-48>: BAR 0 [mem 0x49000000000-0x497ffffffff 64bit pref]: assigned
+[   11.081833] workstation kernel: amdgpu <pci-48>: BAR 2 [mem 0x49800000000-0x498001fffff 64bit pref]: assigned
+[   11.081844] workstation kernel: pcieport <pci-40>: PCI bridge to [bus 46-48]
+[   11.081848] workstation kernel: pcieport <pci-40>:   bridge window [io  0x3000-0x3fff]
+[   11.081852] workstation kernel: pcieport <pci-40>:   bridge window [mem 0xaf900000-0xafafffff]
+[   11.081857] workstation kernel: pcieport <pci-40>:   bridge window [mem 0x49000000000-0x498001fffff 64bit pref]
+[   11.081862] workstation kernel: pcieport <pci-46>: PCI bridge to [bus 47-48]
+[   11.081866] workstation kernel: pcieport <pci-46>:   bridge window [io  0x3000-0x3fff]
+[   11.081872] workstation kernel: pcieport <pci-46>:   bridge window [mem 0xaf900000-0xaf9fffff]
+[   11.081877] workstation kernel: pcieport <pci-46>:   bridge window [mem 0x49000000000-0x498001fffff 64bit pref]
+[   11.081884] workstation kernel: pcieport <pci-47>: PCI bridge to [bus 48]
+[   11.081888] workstation kernel: pcieport <pci-47>:   bridge window [io  0x3000-0x3fff]
+[   11.081894] workstation kernel: pcieport <pci-47>:   bridge window [mem 0xaf900000-0xaf9fffff]
+[   11.081899] workstation kernel: pcieport <pci-47>:   bridge window [mem 0x49000000000-0x498001fffff 64bit pref]
+[   11.081910] workstation kernel: amdgpu <pci-48>: VRAM: 32752M 0x0000008000000000 - 0x00000087FEFFFFFF (32752M used)
+[   11.081913] workstation kernel: amdgpu <pci-48>: GART: 512M 0x0000000000000000 - 0x000000001FFFFFFF
+[   11.081928] workstation kernel: amdgpu <pci-48>: [drm] Detected VRAM RAM=32752M, BAR=32768M
+[   11.081931] workstation kernel: amdgpu <pci-48>: [drm] RAM width 4096bits HBM
+[   11.082116] workstation kernel: amdgpu <pci-48>:  32752M of VRAM memory ready
+[   11.082122] workstation kernel: amdgpu <pci-48>:  32085M of GTT memory ready.
+[   11.082166] workstation kernel: amdgpu <pci-48>: [drm] GART: num cpu pages 131072, num gpu pages 131072
+[   11.082537] workstation kernel: amdgpu <pci-48>: memory partition mode query is not supported
+[   11.082678] workstation kernel: amdgpu <pci-48>: [drm] PCIE GART of 512M enabled.
+[   11.082681] workstation kernel: amdgpu <pci-48>: [drm] PTB located at 0x00000087FEF00000
+[   11.083335] workstation kernel: amdgpu: hwmgr_sw_init smu backed is vega20_smu
+[   11.084879] workstation kernel: amdgpu <pci-48>: [drm] Found UVD firmware ENC: 1.2 DEC: .43 Family ID: 19
+[   11.084930] workstation kernel: amdgpu <pci-48>: [drm] PSP loading UVD firmware
+[   11.086812] workstation kernel: amdgpu <pci-48>: [drm] PSP loading VCE firmware
+[   11.238041] workstation kernel: amdgpu <pci-48>: reserve 0x400000 from 0x87fe000000 for PSP TMR
+[   11.317533] workstation kernel: amdgpu <pci-48>: memory partition mode query is not supported
+[   11.321526] workstation kernel: amdgpu <pci-48>: RAP: optional rap ta ucode is not available
+[   11.349901] workstation kernel: amdgpu <pci-48>: [drm] Display Core v3.2.369 initialized on DCE 12.1
+[   11.541273] workstation kernel: amdgpu <pci-48>: kiq ring mec 2 pipe 1 q 0
+[   11.583914] workstation kernel: amdgpu <pci-48>: [drm] UVD and UVD ENC initialized successfully.
+[   11.784505] workstation kernel: amdgpu <pci-48>: [drm] VCE initialized successfully.
+[   11.797798] workstation kernel: kfd kfd: Allocated 3969056 bytes on gart
+[   11.797829] workstation kernel: kfd kfd: Total number of KFD nodes to be created: 1
+[   11.798066] workstation kernel: amdgpu: Virtual CRAT table created for GPU
+[   11.799176] workstation kernel: amdgpu: Topology: Add GPU node [0x1002:0x66a0]
+[   11.799180] workstation kernel: kfd kfd: added device 1002:66a0
+[   11.799201] workstation kernel: amdgpu <pci-48>: SE 4, SH per SE 1, CU per SH 16, active_cu_number 60
+[   11.799207] workstation kernel: amdgpu <pci-48>: ring gfx uses VM inv eng 0 on hub 0
+[   11.799211] workstation kernel: amdgpu <pci-48>: ring comp_1.0.0 uses VM inv eng 1 on hub 0
+[   11.799214] workstation kernel: amdgpu <pci-48>: ring comp_1.1.0 uses VM inv eng 4 on hub 0
+[   11.799217] workstation kernel: amdgpu <pci-48>: ring comp_1.2.0 uses VM inv eng 5 on hub 0
+[   11.799220] workstation kernel: amdgpu <pci-48>: ring comp_1.3.0 uses VM inv eng 6 on hub 0
+[   11.799223] workstation kernel: amdgpu <pci-48>: ring comp_1.0.1 uses VM inv eng 7 on hub 0
+[   11.799226] workstation kernel: amdgpu <pci-48>: ring comp_1.1.1 uses VM inv eng 8 on hub 0
+[   11.799228] workstation kernel: amdgpu <pci-48>: ring comp_1.2.1 uses VM inv eng 9 on hub 0
+[   11.799231] workstation kernel: amdgpu <pci-48>: ring comp_1.3.1 uses VM inv eng 10 on hub 0
+[   11.799234] workstation kernel: amdgpu <pci-48>: ring kiq_0.2.1.0 uses VM inv eng 11 on hub 0
+[   11.799237] workstation kernel: amdgpu <pci-48>: ring sdma0 uses VM inv eng 0 on hub 8
+[   11.799240] workstation kernel: amdgpu <pci-48>: ring sdma0 shares VM invalidation engine 0 with ring page0 on hub 8
+[   11.799243] workstation kernel: amdgpu <pci-48>: ring page0 uses VM inv eng 1 on hub 8
+[   11.799246] workstation kernel: amdgpu <pci-48>: ring sdma1 uses VM inv eng 4 on hub 8
+[   11.799248] workstation kernel: amdgpu <pci-48>: ring sdma1 shares VM invalidation engine 4 with ring page1 on hub 8
+[   11.799251] workstation kernel: amdgpu <pci-48>: ring page1 uses VM inv eng 5 on hub 8
+[   11.799254] workstation kernel: amdgpu <pci-48>: ring uvd_0 uses VM inv eng 6 on hub 8
+[   11.799257] workstation kernel: amdgpu <pci-48>: ring uvd_enc_0.0 uses VM inv eng 7 on hub 8
+[   11.799260] workstation kernel: amdgpu <pci-48>: ring uvd_enc_0.1 uses VM inv eng 8 on hub 8
+[   11.799262] workstation kernel: amdgpu <pci-48>: ring uvd_1 uses VM inv eng 9 on hub 8
+[   11.799265] workstation kernel: amdgpu <pci-48>: ring uvd_enc_1.0 uses VM inv eng 10 on hub 8
+[   11.799268] workstation kernel: amdgpu <pci-48>: ring uvd_enc_1.1 uses VM inv eng 11 on hub 8
+[   11.799271] workstation kernel: amdgpu <pci-48>: ring vce0 uses VM inv eng 12 on hub 8
+[   11.799273] workstation kernel: amdgpu <pci-48>: ring vce1 uses VM inv eng 13 on hub 8
+[   11.799276] workstation kernel: amdgpu <pci-48>: ring vce2 uses VM inv eng 14 on hub 8
+[   11.972954] workstation kernel: amdgpu: HMM registered 32752MB device memory
+[   11.974380] workstation kernel: amdgpu: Detected AMDGPU DF Counters. # of Counters = 8.
+[   11.974417] workstation kernel: amdgpu: Detected AMDGPU 2 Perf Events.
+[   11.974804] workstation kernel: amdgpu <pci-48>: runtime pm is manually disabled
+[   11.974807] workstation kernel: amdgpu <pci-48>: Runtime PM not available
+[   11.976568] workstation kernel: amdgpu <pci-48>: [drm] Registered 6 planes with drm panic
+[   11.976572] workstation kernel: [drm] Initialized amdgpu 3.64.0 for <pci-48> on minor 3
+[   11.990796] workstation kernel: amdgpu <pci-48>: [drm] fb0: amdgpudrmfb frame buffer device
+[ 6639.877730] workstation kernel: amdgpu <pci-45>: 1 correctable hardware errors detected in umc block
+[ 6640.903088] workstation kernel: amdgpu <pci-45>: 3 correctable hardware errors detected in umc block
+[ 6641.928651] workstation kernel: amdgpu <pci-45>: 5 correctable hardware errors detected in umc block
+[ 6642.953057] workstation kernel: amdgpu <pci-45>: 7 correctable hardware errors detected in umc block
+[ 6643.769183] workstation kernel: amdgpu <pci-45>: 8 correctable hardware errors detected in umc block
+[ 6731.267746] workstation kernel: amdgpu <pci-45>: 9 correctable hardware errors detected in umc block
+[ 6731.597181] workstation kernel: amdgpu <pci-45>: 10 correctable hardware errors detected in umc block
+[ 6731.920176] workstation kernel: amdgpu <pci-45>: 11 correctable hardware errors detected in umc block
+[ 6732.249369] workstation kernel: amdgpu <pci-45>: 12 correctable hardware errors detected in umc block
+[ 6732.574312] workstation kernel: amdgpu <pci-45>: 13 correctable hardware errors detected in umc block
+[ 6732.913255] workstation kernel: amdgpu <pci-45>: 14 correctable hardware errors detected in umc block
+[ 6733.241545] workstation kernel: amdgpu <pci-45>: 15 correctable hardware errors detected in umc block
+[ 6733.564541] workstation kernel: amdgpu <pci-45>: 16 correctable hardware errors detected in umc block
+[ 6733.887778] workstation kernel: amdgpu <pci-45>: 17 correctable hardware errors detected in umc block
+[ 6734.216544] workstation kernel: amdgpu <pci-45>: 18 correctable hardware errors detected in umc block
+[ 6734.539538] workstation kernel: amdgpu <pci-45>: 19 correctable hardware errors detected in umc block
+[ 6734.868214] workstation kernel: amdgpu <pci-45>: 20 correctable hardware errors detected in umc block
+[ 6735.217778] workstation kernel: amdgpu <pci-45>: 21 correctable hardware errors detected in umc block
+[ 6735.562233] workstation kernel: amdgpu <pci-45>: 22 correctable hardware errors detected in umc block
+[ 6735.905717] workstation kernel: amdgpu <pci-45>: 23 correctable hardware errors detected in umc block
+[ 6736.249699] workstation kernel: amdgpu <pci-45>: 24 correctable hardware errors detected in umc block
+[ 6736.592205] workstation kernel: amdgpu <pci-45>: 25 correctable hardware errors detected in umc block
+[ 6736.936797] workstation kernel: amdgpu <pci-45>: 26 correctable hardware errors detected in umc block
+[ 6737.283721] workstation kernel: amdgpu <pci-45>: 27 correctable hardware errors detected in umc block
+[ 6737.625687] workstation kernel: amdgpu <pci-45>: 28 correctable hardware errors detected in umc block
+[ 6737.967721] workstation kernel: amdgpu <pci-45>: 29 correctable hardware errors detected in umc block
+[ 6738.311688] workstation kernel: amdgpu <pci-45>: 30 correctable hardware errors detected in umc block
+[ 6738.656372] workstation kernel: amdgpu <pci-45>: 31 correctable hardware errors detected in umc block
+[ 6739.000195] workstation kernel: amdgpu <pci-45>: 32 correctable hardware errors detected in umc block
+[ 6739.345150] workstation kernel: amdgpu <pci-45>: 33 correctable hardware errors detected in umc block
+[ 6739.687186] workstation kernel: amdgpu <pci-45>: 34 correctable hardware errors detected in umc block
+[ 6740.029191] workstation kernel: amdgpu <pci-45>: 35 correctable hardware errors detected in umc block
+[ 6740.372687] workstation kernel: amdgpu <pci-45>: 36 correctable hardware errors detected in umc block
+[ 6740.719128] workstation kernel: amdgpu <pci-45>: 37 correctable hardware errors detected in umc block
+[ 6741.061127] workstation kernel: amdgpu <pci-45>: 38 correctable hardware errors detected in umc block
+[ 6741.405699] workstation kernel: amdgpu <pci-45>: 39 correctable hardware errors detected in umc block
+[ 6741.748129] workstation kernel: amdgpu <pci-45>: 40 correctable hardware errors detected in umc block
+[ 6742.090666] workstation kernel: amdgpu <pci-45>: 41 correctable hardware errors detected in umc block
+[ 6742.434673] workstation kernel: amdgpu <pci-45>: 42 correctable hardware errors detected in umc block
+[ 6742.782663] workstation kernel: amdgpu <pci-45>: 43 correctable hardware errors detected in umc block
+[ 6743.127614] workstation kernel: amdgpu <pci-45>: 44 correctable hardware errors detected in umc block
+[ 6743.472086] workstation kernel: amdgpu <pci-45>: 45 correctable hardware errors detected in umc block
+[ 6743.814644] workstation kernel: amdgpu <pci-45>: 46 correctable hardware errors detected in umc block
+[ 6744.157118] workstation kernel: amdgpu <pci-45>: 47 correctable hardware errors detected in umc block
+[ 6744.501636] workstation kernel: amdgpu <pci-45>: 48 correctable hardware errors detected in umc block
+[ 6744.850678] workstation kernel: amdgpu <pci-45>: 49 correctable hardware errors detected in umc block
+[ 6745.192651] workstation kernel: amdgpu <pci-45>: 50 correctable hardware errors detected in umc block
+[ 6745.537108] workstation kernel: amdgpu <pci-45>: 51 correctable hardware errors detected in umc block
+[ 6745.879634] workstation kernel: amdgpu <pci-45>: 52 correctable hardware errors detected in umc block
+[ 6746.222069] workstation kernel: amdgpu <pci-45>: 53 correctable hardware errors detected in umc block
+[ 6746.566067] workstation kernel: amdgpu <pci-45>: 54 correctable hardware errors detected in umc block
+[ 6746.908101] workstation kernel: amdgpu <pci-45>: 55 correctable hardware errors detected in umc block
+[ 6747.250085] workstation kernel: amdgpu <pci-45>: 56 correctable hardware errors detected in umc block
+[ 6747.594045] workstation kernel: amdgpu <pci-45>: 57 correctable hardware errors detected in umc block
+[ 6747.936015] workstation kernel: amdgpu <pci-45>: 58 correctable hardware errors detected in umc block
+[ 6748.281386] workstation kernel: amdgpu <pci-45>: 59 correctable hardware errors detected in umc block
+[ 6748.627585] workstation kernel: amdgpu <pci-45>: 60 correctable hardware errors detected in umc block
+[ 6748.969586] workstation kernel: amdgpu <pci-45>: 61 correctable hardware errors detected in umc block
+[ 6749.311588] workstation kernel: amdgpu <pci-45>: 62 correctable hardware errors detected in umc block
+[ 6749.655995] workstation kernel: amdgpu <pci-45>: 63 correctable hardware errors detected in umc block
+[ 6749.999650] workstation kernel: amdgpu <pci-45>: 64 correctable hardware errors detected in umc block
+[ 6750.343048] workstation kernel: amdgpu <pci-45>: 65 correctable hardware errors detected in umc block
+[ 6750.686568] workstation kernel: amdgpu <pci-45>: 66 correctable hardware errors detected in umc block
+[ 6751.028657] workstation kernel: amdgpu <pci-45>: 67 correctable hardware errors detected in umc block
+[ 6751.370604] workstation kernel: amdgpu <pci-45>: 68 correctable hardware errors detected in umc block
+[ 6751.714031] workstation kernel: amdgpu <pci-45>: 69 correctable hardware errors detected in umc block
+[ 6752.059602] workstation kernel: amdgpu <pci-45>: 70 correctable hardware errors detected in umc block
+[ 6752.401541] workstation kernel: amdgpu <pci-45>: 71 correctable hardware errors detected in umc block
+[ 6752.746030] workstation kernel: amdgpu <pci-45>: 72 correctable hardware errors detected in umc block
+[ 6753.088034] workstation kernel: amdgpu <pci-45>: 73 correctable hardware errors detected in umc block
+[ 6753.430023] workstation kernel: amdgpu <pci-45>: 74 correctable hardware errors detected in umc block
+[ 6753.773559] workstation kernel: amdgpu <pci-45>: 75 correctable hardware errors detected in umc block
+[ 6754.118918] workstation kernel: amdgpu <pci-45>: 76 correctable hardware errors detected in umc block
+[ 6754.460969] workstation kernel: amdgpu <pci-45>: 77 correctable hardware errors detected in umc block
+[ 6754.805444] workstation kernel: amdgpu <pci-45>: 78 correctable hardware errors detected in umc block
+[ 6755.148446] workstation kernel: amdgpu <pci-45>: 79 correctable hardware errors detected in umc block
+[ 6755.490933] workstation kernel: amdgpu <pci-45>: 80 correctable hardware errors detected in umc block
+[ 6755.843520] workstation kernel: amdgpu <pci-45>: 81 correctable hardware errors detected in umc block
+[ 6756.185509] workstation kernel: amdgpu <pci-45>: 82 correctable hardware errors detected in umc block
+[ 6756.527992] workstation kernel: amdgpu <pci-45>: 83 correctable hardware errors detected in umc block
+[ 6756.871966] workstation kernel: amdgpu <pci-45>: 84 correctable hardware errors detected in umc block
+[ 6757.214937] workstation kernel: amdgpu <pci-45>: 85 correctable hardware errors detected in umc block
+[ 6757.565012] workstation kernel: amdgpu <pci-45>: 86 correctable hardware errors detected in umc block
+[ 6757.890693] workstation kernel: amdgpu <pci-45>: 87 correctable hardware errors detected in umc block
+[ 6758.213540] workstation kernel: amdgpu <pci-45>: 88 correctable hardware errors detected in umc block
+[ 6758.536555] workstation kernel: amdgpu <pci-45>: 89 correctable hardware errors detected in umc block
+[ 6758.860913] workstation kernel: amdgpu <pci-45>: 90 correctable hardware errors detected in umc block
+[ 6759.184829] workstation kernel: amdgpu <pci-45>: 91 correctable hardware errors detected in umc block
+[ 6759.509298] workstation kernel: amdgpu <pci-45>: 92 correctable hardware errors detected in umc block
+[ 6759.833640] workstation kernel: amdgpu <pci-45>: 93 correctable hardware errors detected in umc block
+[ 6760.161983] workstation kernel: amdgpu <pci-45>: 94 correctable hardware errors detected in umc block
+[ 6760.488582] workstation kernel: amdgpu <pci-45>: 95 correctable hardware errors detected in umc block
+[ 6760.817527] workstation kernel: amdgpu <pci-45>: 96 correctable hardware errors detected in umc block
+[ 6761.145563] workstation kernel: amdgpu <pci-45>: 97 correctable hardware errors detected in umc block
+[ 6761.470633] workstation kernel: amdgpu <pci-45>: 98 correctable hardware errors detected in umc block
+[ 6761.812481] workstation kernel: amdgpu <pci-45>: 99 correctable hardware errors detected in umc block
+[ 6762.156930] workstation kernel: amdgpu <pci-45>: 100 correctable hardware errors detected in umc block
+[ 6762.499455] workstation kernel: amdgpu <pci-45>: 101 correctable hardware errors detected in umc block
+[ 6762.842105] workstation kernel: amdgpu <pci-45>: 102 correctable hardware errors detected in umc block
+[ 6763.189881] workstation kernel: amdgpu <pci-45>: 103 correctable hardware errors detected in umc block
+[ 6763.531934] workstation kernel: amdgpu <pci-45>: 104 correctable hardware errors detected in umc block
+[ 6763.874760] workstation kernel: amdgpu <pci-45>: 105 correctable hardware errors detected in umc block
+[ 6764.217784] workstation kernel: amdgpu <pci-45>: 106 correctable hardware errors detected in umc block
+[ 6764.559796] workstation kernel: amdgpu <pci-45>: 107 correctable hardware errors detected in umc block
+[ 6764.902680] workstation kernel: amdgpu <pci-45>: 108 correctable hardware errors detected in umc block
+[ 6765.245456] workstation kernel: amdgpu <pci-45>: 109 correctable hardware errors detected in umc block
+[ 6765.587308] workstation kernel: amdgpu <pci-45>: 110 correctable hardware errors detected in umc block
+[ 6765.930297] workstation kernel: amdgpu <pci-45>: 111 correctable hardware errors detected in umc block
+[ 6766.273470] workstation kernel: amdgpu <pci-45>: 112 correctable hardware errors detected in umc block
+[ 6766.615470] workstation kernel: amdgpu <pci-45>: 113 correctable hardware errors detected in umc block
+[ 6766.959899] workstation kernel: amdgpu <pci-45>: 114 correctable hardware errors detected in umc block
+[ 6767.302432] workstation kernel: amdgpu <pci-45>: 115 correctable hardware errors detected in umc block
+[ 6767.644390] workstation kernel: amdgpu <pci-45>: 116 correctable hardware errors detected in umc block
+[ 6767.989760] workstation kernel: amdgpu <pci-45>: 117 correctable hardware errors detected in umc block
+[ 6768.331803] workstation kernel: amdgpu <pci-45>: 118 correctable hardware errors detected in umc block
+[ 6768.673794] workstation kernel: amdgpu <pci-45>: 119 correctable hardware errors detected in umc block
+[ 6769.017958] workstation kernel: amdgpu <pci-45>: 120 correctable hardware errors detected in umc block
+[ 6769.359879] workstation kernel: amdgpu <pci-45>: 121 correctable hardware errors detected in umc block
+[ 6769.701872] workstation kernel: amdgpu <pci-45>: 122 correctable hardware errors detected in umc block
+[ 6770.045371] workstation kernel: amdgpu <pci-45>: 123 correctable hardware errors detected in umc block
+[ 6770.387398] workstation kernel: amdgpu <pci-45>: 124 correctable hardware errors detected in umc block
+[ 6770.729383] workstation kernel: amdgpu <pci-45>: 125 correctable hardware errors detected in umc block
+[ 6771.075317] workstation kernel: amdgpu <pci-45>: 126 correctable hardware errors detected in umc block
+[ 6771.417393] workstation kernel: amdgpu <pci-45>: 127 correctable hardware errors detected in umc block
+[ 6771.759253] workstation kernel: amdgpu <pci-45>: 128 correctable hardware errors detected in umc block
+[ 6772.102785] workstation kernel: amdgpu <pci-45>: 129 correctable hardware errors detected in umc block
+[ 6772.445018] workstation kernel: amdgpu <pci-45>: 130 correctable hardware errors detected in umc block
+[ 6772.786700] workstation kernel: amdgpu <pci-45>: 131 correctable hardware errors detected in umc block
+[ 6773.128190] workstation kernel: amdgpu <pci-45>: 132 correctable hardware errors detected in umc block
+[ 6773.453781] workstation kernel: amdgpu <pci-45>: 133 correctable hardware errors detected in umc block
+[ 6773.775447] workstation kernel: amdgpu <pci-45>: 134 correctable hardware errors detected in umc block
+[ 6774.097532] workstation kernel: amdgpu <pci-45>: 135 correctable hardware errors detected in umc block
+[ 6774.420773] workstation kernel: amdgpu <pci-45>: 136 correctable hardware errors detected in umc block
+[ 6774.751687] workstation kernel: amdgpu <pci-45>: 137 correctable hardware errors detected in umc block
+[ 6775.075384] workstation kernel: amdgpu <pci-45>: 138 correctable hardware errors detected in umc block
+[ 6775.399771] workstation kernel: amdgpu <pci-45>: 139 correctable hardware errors detected in umc block
+[ 6775.721383] workstation kernel: amdgpu <pci-45>: 140 correctable hardware errors detected in umc block
+[ 6776.043941] workstation kernel: amdgpu <pci-45>: 141 correctable hardware errors detected in umc block

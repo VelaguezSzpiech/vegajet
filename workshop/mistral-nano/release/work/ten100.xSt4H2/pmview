@@ -1,0 +1,6 @@
+import sys,csv,glob,collections,statistics as st
+d=collections.defaultdict(list)
+for r in csv.DictReader(open(glob.glob(sys.argv[1]+'/*/*counter*.csv')[0])):
+ if r['Kernel_Name']=='tile2d': d[int(r['Grid_Size'])//256,r['Counter_Name']].append(int(float(r['Counter_Value'])))
+for n in sorted(set(k[0] for k in d)):
+ print(n,*[(x,int(st.median(d[n,x]))) for x in ('TCC_MISS','SQ_LDS_BANK_CONFLICT','SQ_WAVES')])

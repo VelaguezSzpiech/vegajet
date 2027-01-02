@@ -1,0 +1,24 @@
+{
+  "id": "p2_bar0_ar_fp16_overlap",
+  "title": "Single-launch <=32-tile uint4 FP16 BAR0 AR + 50/0/50 RS+AG + split-phase MoE overlap",
+  "chunk_size": 32,
+  "uses_64x64_gemm": false,
+  "target_buckets": ["vj_m5n_allreduce"],
+  "expected_chunk_ms_delta": -9.8,
+  "kernels": [
+    {
+      "name": "vj_m5n_ar_rsag_fp16",
+      "vgpr": 32,
+      "sgpr": 48,
+      "lds_bytes": 64,
+      "text_bytes": 4096,
+      "spills": 0,
+      "flat_load": 0,
+      "block_size": 256,
+      "dispatches": 44,
+      "hbm_bytes": 26000000,
+      "bar0_bytes_x8": 8650752,
+      "bar0_syncs": 88
+    }
+  ]
+}

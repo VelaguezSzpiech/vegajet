@@ -1,0 +1,35 @@
+import os,json
+from pathlib import Path
+from statistics import median,mean
+root=Path(os.environ['B'])
+d=json.loads((root/'baseline.json').read_text())
+m=d['metrics']
+dec=[r for r in m if r['op']=='decode']
+def label(c):return str(c)
+def f(x,n=2):return f'{x:.{n}f}'
+header=['# A · Q8 diagnostic baseline','',
+'MEASURED on one shared document. Private copies use distinct questions. 8K, 250K and 1M label 8,192, 249,984 and 1,047,552 prefix tokens. The first generated token is excluded from all timing. Speed includes hidden reasoning, with visible counts listed separately. Every decode below has 256 generated tokens. These results diagnose the original server behaviour. The visible-answer suite is recorded separately.','',
+'The tokens per round, required tokens, speed, rank gaps and growth are DERIVED from MEASURED wall times and token counts. A thermal wait remains in the wall time. Draft includes the cost of updating the draft cache. The host column includes waits. Required tokens are computed at the median round time for the lower and upper goals.','',
+'| Prefix | Chats | Task | Max draft | tok/s med | tok/s min | Visible by chat | Tokens/round | Required | Draft ms | Verify ms | Host ms | Pause ms |',
+'|---:|---:|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|']
+for x in dec:
+    header.append('| '+' | '.join(map(str,[x['stop'],x['c'],x['name'],x['m'],f(x['tokens_s']),f(x['slowest']),
+          '/'.join(str(r['visible']) for r in x['lanes']),f(x['tokens_round'],3),'–'.join(map(f,x['required'])),
+          f(x['draft_ms'],3),f(x['verify_ms'],3),f(x['host_ms'],3),x['pause']]))+' |')
+header+=['','## Fixed teacher-forced continuation','','| Chats | Rows | 8K ms | 250K ms | 1M ms | Max growth |','|---:|---:|---:|---:|---:|---:|']
+for a in m:
+ if a['op']=='verify' and not a['exact']:
+    header.append('| '+' | '.join(map(str,[a['c'],a['m'],*[f(a['ms'][k],4) if k in a['ms'] else '—' for k in ('8192','249984','1047552')],f(a['growth'])+'%']))+' |')
+header+=['','## Recall on the original questions','','| Prefix | Chats | Index | Draft | Correct out of three by chat |','|---:|---:|---|---:|---|']
+for x in m:
+ if x['op']=='recall':header.append(f"| {x['stop']} | {x['c']} | {'exact' if x['exact'] else 'stacked'} | {x['m']} | "+' / '.join(str(y['correct']) for y in x['lanes'])+' |')
+header+=['','## Evidence','','The single checkpoint chain was read with the original stacked policy. The exact comparison applies exact selection to the entire question and every decoded row after restoring that same document.','',
+'Full vocabulary across four independent 160-token lanes, scalar control and three concurrent widths.','',*(root/'quality-a.log').read_text().splitlines(),'',
+'See baseline.log, baseline.jsonl, baseline.json, report-a.log, baseline.sha256, bench-a.sources, capture-a.log and mri-baseline. Three forward splits exceeded the 0.10-logit review threshold. The reverse check is separate in reconcile/paired.log.']
+(root/'BASELINE.md').write_text('\n'.join(header)+'\n')
+def trip(c,n,both):
+ a=[x for x in dec if x['m'] and x['stop']==n and x['c']==c]
+ return ' · '.join(f(r['tokens_s'],1)+('/'+f(r['slowest'],1) if both else '') for r in a)
+def span(k):return '–'.join(f(v,3) for v in (min(x[k] for x in dec if x['m']),max(x[k] for x in dec if x['m'])))
+with (root/'WAVES.md').open('a') as h:
+ print('| A MEASURED | bench-a Q8 original questions | '+trip(1,8192,False)+' / '+trip(1,1047552,False)+' | '+trip(2,1047552,True)+' | '+trip(4,249984,True)+f" | M1 +52.43%, M4 +30.78% | {span('tokens_round')} | {span('draft_ms')} | 26.507 | 81/70 | 639/640 · 0.001306 · 250K 2/2/3/3, 1M 3/2, exact 3/3 | DROP 2048 for recall |",file=h)

@@ -1,0 +1,9 @@
+set -eu
+cd "$B/path-b/tile"
+export VJ_ALLOW_GPU=0 TMPDIR="$PWD/tmp"
+python3 -IB makeprobe.py
+for mode in sim cold;do
+ extra=();if [[ $mode == sim ]];then extra=(-DPROBE_ONLY);fi
+ bash "$B/verified-build" "Path B tile probe $mode" /srv/dev/opt/therock-7.12/bin/hipcc --offload-arch=gfx906 -fuse-cuid=none -O3 -std=c++17 -I"$P" -I"$P/ops/kernels/m5n" "${extra[@]}" -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 probe.hip -o "$mode"
+done
+sha256sum probe.hip fixture.hpp cold sim >harness.sha256

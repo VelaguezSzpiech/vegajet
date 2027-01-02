@@ -1,0 +1,29 @@
+set -eu
+cd "$P";export VJ_ALLOW_GPU=0 TMPDIR="$B/path-b/tmp"; w=$B/path-b
+for k in "$@"; do
+ case "$k" in
+ bench) opts=(-DM5N_INT8_ROWS=1 -DM5N_FAST_BENCH -DM5N_TAGS); base=$B/bench-wave2;dest=$B/bench-path-b;;
+ turbo) opts=(-DM5N_INT8_ROWS=1);base=$B/production/turbo;dest=$w/turbo;;
+ q8) opts=();base=$B/production/q8;dest=$w/q8;;
+ *)exit 2;;
+ esac
+ mkdir -m700 -p "$dest"
+ (cd "$base";sha256sum --quiet -c SHA256SUMS)
+ cp "$base"/*.co "$dest/"
+ if test -f "$w/selection.json";then
+  python3 -IB - "$w" "$dest" <<'PY'
+import json,shutil,hashlib,sys
+from pathlib import Path
+w,d=map(Path,sys.argv[1:])
+for obj,info in json.loads((w/'selection.json').read_text()).items():
+ assert obj.startswith('long20_') and obj.endswith('.co') 
+ p=(w/info['object'])
+ assert hashlib.sha256(p.read_bytes()).hexdigest()==info['sha']
+ shutil.copyfile(p,d/obj)
+PY
+ fi
+ nice -n 16 bash "$B/verified-build" "Path B $k host" bash "$B/host" "$dest" "${opts[@]}" >"$w/build-$k.log" 2>&1 || { grep -m3 'error:' "$w/build-$k.log";exit 1; }
+ (cd "$dest";sha256sum vj_m5n_engine long20_*.co >SHA256SUMS;sha256sum -c --quiet SHA256SUMS)
+ python3 -B tests/m5n_fast_emu/poll_check.py "$dest/"*.co >"$w/poll-$k.log";tail -1 "$w/poll-$k.log"
+ bash "$B/protect" "Path B $k modules"
+done

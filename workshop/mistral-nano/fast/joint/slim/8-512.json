@@ -1,0 +1,30 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "/srv/dev-bulk/builds/m5n/fast/joint/slim/bin/sim8",
+  "/srv/dev-bulk/builds/m5n/release/work",
+  "512",
+  "real",
+  "256"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "base3@12": {
+   "runs": 1,
+   "us": 5.241
+  },
+  "reduce3@8": {
+   "runs": 1,
+   "us": 2.844
+  },
+  "slim_down4@4": {
+   "runs": 1,
+   "us": 10.44
+  }
+ }
+}

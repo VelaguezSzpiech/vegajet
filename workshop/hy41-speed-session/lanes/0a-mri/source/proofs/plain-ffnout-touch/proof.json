@@ -1,0 +1,80 @@
+{
+ "claim": "ffn_out of 2 to 4 rows touches the lines of its activations with vector loads at the start and half way, so that its scalar loads find them in level 2; all arguments in one trip. Same arguments and results (vj_hy41_rows_lane8t_k#, switch @touch).",
+ "baseline_us": 872,
+ "forecast_us": 765,
+ "inputs": [
+  {
+   "name": "ffn_out, 41 layers, k = 4, a pass",
+   "value_us": 872,
+   "label": "MEASURED",
+   "source": "draft2/work/cards/trace4.log, 21.0 to 21.2 us a launch"
+  },
+  {
+   "name": "the same launch alone, activations warm in level 2",
+   "value_us": 14.87,
+   "label": "MEASURED",
+   "source": "ffn/work/NOTES.md, rows1"
+  },
+  {
+   "name": "stamp in every part of the trace",
+   "value_us": 1.6,
+   "label": "DERIVED",
+   "source": "out, sparse layer: 17.14 in trace4 against 15.57 alone; long 28.6 against 27.44"
+  },
+  {
+   "name": "today, only the part of the shared product evicted",
+   "value_us": 15.59,
+   "label": "ESTIMATE",
+   "source": "plain/work/touch_cpu.log, private simulator in which scalar misses queue behind the weights; all warm 13.25, all cold 16.63"
+  },
+  {
+   "name": "new form in the same case",
+   "value_us": 13.28,
+   "label": "ESTIMATE",
+   "source": "same log"
+  },
+  {
+   "name": "today and new in simulator 3d90b9a1ce3b",
+   "value_us": 14.28,
+   "label": "ESTIMATE",
+   "source": "new 13.28, same log"
+  },
+  {
+   "name": "saving a launch",
+   "value_us": 2.6,
+   "label": "DERIVED",
+   "source": "2.31 times 1.12, the card against the model for the warm case (14.87 / 13.25)"
+  }
+ ],
+ "refuted_if": "in one load, the same arm with and without @touch: ffn_out at k = 4 falls by less than 40 us a pass, or one token or one best logit bit differs",
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.027",
+   "--accepted",
+   "1.6",
+   "--target-tok-s",
+   "100"
+  ]
+ ],
+ "iron_rule_note": "the locked model has no pass over several positions; delta is the saving per position (107 / 4)",
+ "cpu_check": {
+  "log": "plain/work/touch_cpu.log"
+ },
+ "simulator": {
+  "version": "3d90b9a1ce3b",
+  "log": "plain/work/touch_cpu.log"
+ },
+ "impact": {
+  "rows": 4,
+  "note": "us per pass at k = 4; 41 if only the shared simulator is right, about 210 if all of the unexplained time is this",
+  "step_us_saved": 107
+ }
+}

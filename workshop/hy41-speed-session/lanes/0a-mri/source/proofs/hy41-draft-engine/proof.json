@@ -1,0 +1,51 @@
+{
+ "claim": "Correctness of the draft step inside the engine after the mask-row fix. No speed claim.",
+ "changes_against_loop2": [
+  "start rows 1 to 6 of the block = embedding of mask token 120009 (were zero)",
+  "VJ_VA_SLIDE=1"
+ ],
+ "inputs": [
+  {
+   "name": "same token as the FP32 reference, slots 1/2/3, tool, 151 anchors with equal text, loop2",
+   "value": [
+    150,
+    77,
+    33
+   ],
+   "label": "MEASURED",
+   "source": "work/engine_vs_ref.py on cards/loop2.log and ffn accept-draft_tool.npz"
+  },
+  {
+   "name": "same token as the reference WITH ZERO start rows, 30 anchors",
+   "value": [
+    30,
+    30,
+    30
+   ],
+   "label": "MEASURED",
+   "source": "work/accept-zero.log (CPU)"
+  },
+  {
+   "name": "accepted share of the reference at the 151 anchors",
+   "value": [
+    0.821,
+    0.623,
+    0.424
+   ],
+   "label": "MEASURED",
+   "source": "ffn accept-draft_tool.npz (CPU)"
+  }
+ ],
+ "forecast": "tool, anchors with equal text: engine token = reference token in all three slots; accepted share .821/.623/.424 within the named exceptions; draft step 2.35 to 2.40 ms",
+ "refuted_if": [
+  "at an anchor with equal text an engine token differs from the reference, except where it is named with its confidence gap; an exception in slot s also changes the slots behind it. Slot 1 differed once in 151 in loop2: target quantization and rounding of h and the caches are the possible causes, to be checked per exception",
+  "more than 5 of the 151 anchors differ in slot 1 or by an own cause in slot 2 or 3",
+  "any best logit of the arm with drafts differs from the base arm (EXACT line not 0)",
+  "a status word, a missing result or cards that draft different tokens"
+ ],
+ "impact": {
+  "step_us_saved": 0,
+  "note": "decides the accepted length on which the whole MTP forecast rests"
+ },
+ "result": "loop3 (MEASURED): text bit-equal on tool, code, en. 151 equal anchors: same token 150/148/146 per slot, 5 exceptions = limit. Gaps best minus second token: a307 s2 0.045, a347 s2 0.199, a360 s1 0.467 (not proven a close call), a361 s3 0.068, a363 s3 0.274."
+}

@@ -1,0 +1,98 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "torchspec"
+dynamic = ["version"]
+description = "Torch-native speculative decoding training (VegaJet ROCm/MI50 fork)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "transformers",
+    "setuptools",
+    "tqdm",
+    "psutil",
+    "numpy",
+    "accelerate",
+    "pydantic",
+    "packaging",
+    "omegaconf",
+    "safetensors",
+    "pyyaml",
+]
+
+[project.scripts]
+torchspec-vj = "torchspec.vegajet.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["torchspec*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+torchspec = ["config/*.json", "vegajet/configs/*.yaml", "vegajet/configs/*.json"]
+
+[project.optional-dependencies]
+dev = [
+    "pre-commit",
+    "pytest",
+    "ruff",
+]
+
+cluster = [
+    "datasets",
+    "wandb",
+    "qwen-vl-utils",
+    "openai-harmony",
+    "cmake",
+    "ninja",
+    "pyzmq",
+    "mooncake-transfer-engine>=0.3.10.post1",
+    "openai",
+    "ray",
+    "numba",
+]
+
+vllm = [
+    "vllm>=0.35.0,<0.36.0",
+]
+
+trtllm = [
+    "tensorrt-llm>=1.3.0rc18",
+]
+
+fa = [
+    "flash-attn-4>=4.0.0b7",
+    "nvidia-cutlass-dsl>=4.4.2",
+    "nvidia-cutlass-dsl-libs-base>=4.4.2",
+]
+
+megatron = [
+    "megatron-core==0.18.0; python_version >= '3.12'",
+]
+
+
+[tool.setuptools.dynamic]
+version = {file = "version.txt"}
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# PLC0415: imports go at the top of a module. Mark an exception with the reason, such as an
+# optional package or an import cycle.
+select = ["E", "F", "I", "W", "TID252", "PLC0415"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["PLC0415"]
+"tools/**" = ["PLC0415"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.isort]
+known-first-party = ["torchspec"]
+known-third-party = ["wandb"]

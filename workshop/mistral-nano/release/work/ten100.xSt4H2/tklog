@@ -1,0 +1,14 @@
+[autotune] Compiled 12 variants in 4.56s -> 12 gate survivors
+
+=== TOP SURVIVORS ===
+# 1 v002 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 4, 'SPLIT_K': 8, 'SCALE_HEAD': 0, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+# 2 v003 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 4, 'SPLIT_K': 8, 'SCALE_HEAD': 1, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+# 3 v000 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 4, 'SPLIT_K': 4, 'SCALE_HEAD': 0, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+# 4 v001 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 4, 'SPLIT_K': 4, 'SCALE_HEAD': 1, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+# 5 v006 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 5, 'SPLIT_K': 8, 'SCALE_HEAD': 0, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+# 6 v007 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 5, 'SPLIT_K': 8, 'SCALE_HEAD': 1, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+# 7 v004 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 5, 'SPLIT_K': 4, 'SCALE_HEAD': 0, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+# 8 v005 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 5, 'SPLIT_K': 4, 'SCALE_HEAD': 1, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+# 9 v010 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 6, 'SPLIT_K': 8, 'SCALE_HEAD': 0, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+#10 v011 VGPR=39 LDS= 8192 x4/w=0.00 us=None gbs=None sp=None par=None | {'ROWS': 6, 'SPLIT_K': 8, 'SCALE_HEAD': 1, 'RB': 8, 'COLS': 1, 'GENERIC': 0}
+[autotune] Best saved to /srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/pairk/best.hsaco

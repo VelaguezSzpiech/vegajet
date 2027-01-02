@@ -1,0 +1,24 @@
+{
+ "tool": "irongate-sim",
+ "model": "8058664aa6c3",
+ "parameters": {},
+ "command": [
+  "./rows",
+  "1",
+  "0"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "vj_m5n_row_mix_i8 [1]@1": {
+   "runs": 1,
+   "us": 13.464
+  },
+  "vj_m5n_row_mix_i8 [2]@1": {
+   "runs": 1,
+   "us": 14.481
+  }
+ }
+}

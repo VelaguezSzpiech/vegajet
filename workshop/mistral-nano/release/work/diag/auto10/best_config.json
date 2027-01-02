@@ -1,0 +1,14 @@
+{
+  "id": "v000",
+  "macros": {
+    "M10_AUX": 3,
+    "M10_UNROLL": 1
+  },
+  "ok": true,
+  "hsaco": "/srv/dev-bulk/builds/m5n/release/work/diag/auto10/v000.hsaco",
+  "compile_ms": 1386.8,
+  "vgpr": 35,
+  "lds": 12800,
+  "text": 3360,
+  "x4_per_wait": 0.5
+}

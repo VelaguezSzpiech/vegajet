@@ -195,7 +195,12 @@ StepPlan RequestScheduler::schedule(const Drafter& drafter, std::vector<Delivery
     const uint64_t capacity = cfg_.sequence_context ? cfg_.sequence_context : uint64_t(cfg_.kv_blocks) * cfg_.block_tokens;
     while (running_.size() < cfg_.max_slots && !waiting_.empty()) {
         Req& r = reqs_.at(waiting_.front());
-        if (r.ctx_len() > capacity) {
+        // The prefill node has already sampled the first output. It is not
+        // another input position, and is usable only with the complete prefix.
+        // Partial shipments (including timeouts) still recover by local prefill.
+        if (r.remote && r.prefix_ready < r.prompt.size()) r.out.clear();
+        const size_t admission_len = r.remote ? r.prompt.size() : r.ctx_len();
+        if (admission_len > capacity) {
             finish(r, r.out.empty() ? EndReason::Failed : EndReason::ContextFull, out,
                    r.out.empty() ? "prompt of " + std::to_string(r.prompt.size()) + " tokens exceeds the KV pool of " +
                                        std::to_string(capacity) + " tokens"
@@ -213,7 +218,7 @@ StepPlan RequestScheduler::schedule(const Drafter& drafter, std::vector<Delivery
         r.has_seq = true;
         running_.insert(r.id);
         const std::vector<int32_t> ctx = ctx_of(r);
-        if (cfg_.prefix_reuse) kv_.attach_prefix(r.seq, ctx.data(), static_cast<uint32_t>(ctx.size()));
+        if (cfg_.prefix_reuse) kv_.attach_prefix(r.seq, ctx.data(), static_cast<uint32_t>(admission_len));
         st_.prefix_hit_tokens += kv_.length(r.seq);
         // VJ-402: tokens shipped from the prefill node are already resident; declaring them in the block table is
         // what lets the sequence start decoding instead of prefilling. A prefix that does not fit falls back.
@@ -228,10 +233,22 @@ StepPlan RequestScheduler::schedule(const Drafter& drafter, std::vector<Delivery
                 st_.shipped_prefix_tokens += want - have;
             }
         }
-        // A partial shipment cannot produce the shipped first token: prefill the rest and resample.
-        if (r.remote && kv_.length(r.seq) < prompt_n) r.out.clear();
+        if (r.remote) {
+            // Consume this handoff only once. If a valid request is later
+            // preempted, it must rebuild its delivered output, never erase it.
+            r.remote = false;
+            if (kv_.length(r.seq) < prompt_n) r.out.clear();
+            if (!r.out.empty()) {
+                const bool eos = r.eos >= 0 && r.out.back() == r.eos;
+                if (eos || r.out.size() >= r.max_tokens) {
+                    // The client has the shipped token; only send the end.
+                    finish(r, eos ? EndReason::Eos : EndReason::Length, out);
+                    continue;
+                }
+            }
+        }
         // The last token's KV is never reusable: a decode needs it as input to sample the next token.
-        if (kv_.length(r.seq) == ctx.size() && !ctx.empty()) kv_.truncate(r.seq, static_cast<uint32_t>(ctx.size()) - 1);
+        if (kv_.length(r.seq) == r.ctx_len() && r.ctx_len()) kv_.truncate(r.seq, static_cast<uint32_t>(r.ctx_len()) - 1);
     }
     st_.max_active = std::max<uint32_t>(st_.max_active, static_cast<uint32_t>(running_.size()));
     budget_ = cfg_.step_token_budget;
@@ -384,6 +401,8 @@ bool RequestScheduler::check_invariants(std::string* why) const {
         const bool awaiting = awaiting_prefix_.count(r.id) == 1;
         if (r.has_seq == (queued || awaiting)) return bad("request both / neither running and waiting");
         if (queued && awaiting) return bad("request both waiting and awaiting a prefix");
+        if (r.has_seq && cfg_.sequence_context && kv_.length(r.seq) > cfg_.sequence_context)
+            return bad("KV exceeds per-sequence context");
         // Between steps the KV never runs ahead of the context; during a step it also holds the draft tokens.
         if (r.has_seq && kv_.length(r.seq) > r.ctx_len() + (in_step_ ? cfg_.step_token_budget : 0))
             return bad("KV longer than the context");

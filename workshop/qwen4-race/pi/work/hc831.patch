@@ -1,0 +1,43 @@
+--- a/ops/kernels/q4/vj_q4_hc_ple.hip
++++ b/ops/kernels/q4/vj_q4_hc_ple.hip
+@@ -228,6 +228,19 @@
+     const uint4 w1 = buf_ld<uint4, 3>(sq, b * 32u + 16u);
+     const uint16_t scale = buf_ld<uint16_t, 3>(sd, b * 2u);
+     Q4_SCHED_BARRIER();
++    // Let the output waves request all four residuals while the rest
++    // quantize the low-rank input. The ordered FMA chain stays below.
++    const uint32_t u_out = t >> 5, lane = t & 31u, m_out = first + u_out;
++    const uint32_t i = blockIdx.x * 32u + lane;
++    float residual[kHc];
++    if constexpr (TM == 8u) {
++        if (u_out < TM && m_out < a.M) {
++#pragma unroll
++            for (uint32_t r = 0; r < kHc; ++r)
++                residual[r] = VJ_GLOBAL_PTR(const float, a.xn)[m_out*kHcDim + r*kD + i];
++        }
++        Q4_SCHED_BARRIER();
++    }
+     // 256 threads per input row. Only whole waves skip a tail row.
+ #pragma unroll
+     for (uint32_t u = s; u < TM; u += 4u) {
+@@ -248,15 +261,16 @@
+         if (!g) gates[u][s][j] = sigmoid_dev(gate);
+     }
+     __syncthreads();
+-    const uint32_t u = t >> 5, lane = t & 31u, m = first + u;
++    const uint32_t u = u_out, m = m_out;
+     if (t < ((TM+1u)/2u)*64u) {
+         const bool active = u < TM && m < a.M;
+-        const uint32_t i = blockIdx.x * 32u + lane;
+         float v = 0.f;
+         if (active) {
+ #pragma unroll
+-            for (uint32_t r = 0; r < kHc; ++r)
+-                v = fmaf(VJ_GLOBAL_PTR(const float, a.xn)[m*kHcDim + r*kD + i], gates[u][r][lane], v);
++            for (uint32_t r = 0; r < kHc; ++r) {
++                const float x = TM == 8u ? residual[r] : VJ_GLOBAL_PTR(const float, a.xn)[m*kHcDim + r*kD + i];
++                v = fmaf(x, gates[u][r][lane], v);
++            }
+             v *= .25f;
+             if (a.out_f32) VJ_GLOBAL_PTR(float, a.out_f32)[m*kD+i] = v;
+         }

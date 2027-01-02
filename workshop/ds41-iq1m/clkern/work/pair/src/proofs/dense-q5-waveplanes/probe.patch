@@ -1,0 +1,37 @@
+--- a/ops/kernels/vj_ds41_iq1m_dense_row1.hip
++++ b/ops/kernels/vj_ds41_iq1m_dense_row1.hip
+@@ -49,9 +49,12 @@
+ 
+ __device__ __forceinline__ Q5Tuple fetch_q5(G<const uint8_t> base, uint32_t off, uint32_t t8) {
+     Q5Tuple r;
+-    __builtin_memcpy(&r.lo, base + (off + t8), 8);
+-    __builtin_memcpy(&r.hi, base + (off + (t8 & 24u)) + 128u, 8);
+-    __builtin_memcpy(&r.h,  base + off + 160u, 16);
++    // A wave reads one aligned 704-byte tile. The four 16-lane segments
++    // still consume consecutive blocks, even when crossing a short row.
++    const uint32_t b = (threadIdx.x >> 4) & 3u;
++    __builtin_memcpy(&r.lo, base + off + b*128u + t8, 8);
++    __builtin_memcpy(&r.hi, base + off + 512u + b*32u + (t8 & 24u), 8);
++    __builtin_memcpy(&r.h,  base + off + 640u + b*16u, 16);
+     return r;
+ }
+ 
+@@ -320,7 +323,8 @@
+     const uint32_t n_full = (side == 4u) ? (n & ~3u) : n;
+     const uint32_t step = side * row_bytes;
+     const uint32_t dslot = side * nblk;
+-    uint32_t off = __mul24(rs, row_bytes) + __mul24(blk, 176u);
++    // Standalone probe only: all short-row partitions are complete quartets.
++    uint32_t off = __mul24(seg >> 2, 704u);
+     uint32_t slot = __mul24(rs, nblk) + blk;
+ 
+     if (n_full > 0u) {
+@@ -430,7 +434,7 @@
+                                 (g == 2u) ? 0x0c040302u : 0x0c070605u;
+     const uint32_t t8 = t << 3;
+ 
+-    uint32_t off = __mul24(blk, 176u);
++    uint32_t off = __mul24(blk >> 2, 704u);
+     uint32_t slot = blk;
+ 
+     Q5Tuple cg = fetch_q5(wg, off, t8);

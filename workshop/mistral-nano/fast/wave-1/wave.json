@@ -1,0 +1,24 @@
+{
+  "name": "jointWave1",
+  "bank": "bench-wave1",
+  "plan": "jointWave1.plan",
+  "base": "copy",
+  "specs": [
+    "fast"
+  ],
+  "width": 1,
+  "contexts": [
+    8192,
+    1047552
+  ],
+  "arms": {
+    "copy": [
+      256,
+      3938
+    ],
+    "fast": [
+      3522,
+      3938
+    ]
+  }
+}

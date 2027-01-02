@@ -1,0 +1,10 @@
+exec(open('score.py').read().split('for case,v in list(res.items()):')[0])
+labels=[tuple(map(int,l.split()[2::2]))for l in open(name+'.log') if l.startswith('META')]
+for ((n,c),rows),lab in zip(res.items(),labels):
+ if len(rows)!=n:continue
+ ref={r['id']:r['ids'] for r in res[n,0]}
+ matches=sum(sum(a==b for a,b in zip(ref[r['id']],r['ids']))for r in rows)
+ step=sum(sum(r['k_hist'])for r in rows)
+ a=parts[n,c];v=[x for x in a if x[0]=='V'][1:]
+ d=sum(x[2]for x in a if x[0]=='D')*n/step
+ print(n,c,*lab,matches,*[round(x,3)for x in (median(63000/r['decode_ms']for r in rows),63000/max(r['decode_ms']for r in rows),63*n/step,d,mean(x[1] for x in v),mean(x[2]for x in v))])

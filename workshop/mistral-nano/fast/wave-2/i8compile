@@ -1,0 +1,19 @@
+set -eu
+d="$B/wave-2"; t=/srv/dev/opt/therock-7.12
+export TMPDIR="$d/tmp" VJ_ALLOW_GPU=0 PATH="$t/lib/llvm/bin:$PATH"
+out=$d/i8; mkdir -p "$out"
+cd "$out"
+for name in "$@"; do
+ case "$name" in
+  row_mix_i8) k=row_mix;flags="-DVJ_GEMV_ROWS=2 -DM5N_PACKED -DM5N_INT8_ROWS";;
+  latent_i8) k=latent_i8;flags="-DM5N_EX8 -DVJ_GEMV_ROWS=2 -DM5N_PACKED";;
+  i8down*) k=compact;flags="-DM5N_EX8 -DM5N_GROUP=${name#i8down} -DM5N_FUSED_ROWS -DM5N_INT8_ROWS";;
+  *) exit 1;;
+ esac
+ f="$P/ops/kernels/m5n/vj_m5n_$k.hip"
+ n=long20_vj_m5n_$name
+ bash "$B/verified-build" "$name" "$t/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 -I"$P" $flags -DM5N_LONG_SWARM -I"$P/ops/kernels/m5n" -x hip "$f" -o "$n.bundle"
+ bash "$B/verified-build" "$name unbundle" clang-offload-bundler --type=o --unbundle --input="$n.bundle" --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$n.co"
+ llvm-objdump -d --mcpu=gfx906 "$n.co" >"$name.isa"
+ python3 -B "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src "$f" --kernarg-map "$P/tools/m5n/compact_abi.txt" "$n.co" || echo "rejected $name"
+done

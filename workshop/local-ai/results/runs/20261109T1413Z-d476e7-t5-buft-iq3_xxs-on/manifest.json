@@ -1,0 +1,320 @@
+{
+  "id": "20261109T1413Z-d476e7-t5-buft-iq3_xxs-on",
+  "session": "d476e7",
+  "purpose": "Test 5: iq3_xxs matvec with the weight placed in the backend's extra (GCN repack) buffer type, as llama's loader does, repack switches on",
+  "kind": "benchmark",
+  "uses_gpu": true,
+  "hypothesis": null,
+  "baseline_run": null,
+  "model": [],
+  "engine": [
+    "$HOME/local-ai/run/bench/minexpert"
+  ],
+  "image": [
+    "sha256:518cb8e6d34c833a4fac0062b9f451254ab550ffbf8bf429109c167710bda52c"
+  ],
+  "configs": [],
+  "context_tokens": null,
+  "flags_note": "minexpert K=3072 M=32768 n=1 (expert-shaped matvec), MINEXPERT_ONLY=iq3_xxs, repack env: -e GGML_CUDA_REPACK_Q3_K=1 -e GGML_CUDA_REPACK_Q4_K=1 -e GGML_CUDA_REPACK_Q5_K=1 -e GGML_CUDA_REPACK_Q6_K=1 -e GGML_CUDA_REPACK_IQ=1 -e GGML_CUDA_REPACK_Q4_0=1 -e GGML_CUDA_REPACK_Q8_0=0 -e GGML_CUDA_REPACK_Q5_1=0 -e MINEXPERT_REPACK=1",
+  "mode": "wrapped",
+  "status": "failed",
+  "started_utc": "2026-11-09T14:13:21Z",
+  "finished_utc": "2026-11-09T14:13:27Z",
+  "duration_s": 6.6,
+  "exit_code": 139,
+  "host": "workstation",
+  "command": [
+    "sudo",
+    "-n",
+    "docker",
+    "run",
+    "--rm",
+    "--name",
+    "minexpert-t5-buft-iq3_xxs-on",
+    "--device=/dev/kfd",
+    "--device=/dev/dri",
+    "--ipc=host",
+    "--user",
+    "1000:1000",
+    "--group-add",
+    "992",
+    "--group-add",
+    "44",
+    "-v",
+    "$HOME/src/llamacpp-gfx906-furnace/build-gfx906:/bin-fb:ro",
+    "-v",
+    "$HOME/local-ai/run/bench:/bench:ro",
+    "-e",
+    "LD_LIBRARY_PATH=/bin-fb/bin:/opt/rocm-6.4.4/lib",
+    "-e",
+    "HSA_OVERRIDE_GFX_VERSION=9.0.6",
+    "-e",
+    "MINEXPERT_ONLY=iq3_xxs",
+    "-e",
+    "GGML_CUDA_REPACK_Q3_K=1",
+    "-e",
+    "GGML_CUDA_REPACK_Q4_K=1",
+    "-e",
+    "GGML_CUDA_REPACK_Q5_K=1",
+    "-e",
+    "GGML_CUDA_REPACK_Q6_K=1",
+    "-e",
+    "GGML_CUDA_REPACK_IQ=1",
+    "-e",
+    "GGML_CUDA_REPACK_Q4_0=1",
+    "-e",
+    "GGML_CUDA_REPACK_Q8_0=0",
+    "-e",
+    "GGML_CUDA_REPACK_Q5_1=0",
+    "-e",
+    "MINEXPERT_REPACK=1",
+    "--entrypoint",
+    "/bench/minexpert",
+    "sha256:518cb8e6d34c833a4fac0062b9f451254ab550ffbf8bf429109c167710bda52c",
+    "3072",
+    "32768",
+    "200",
+    "ROCm0"
+  ],
+  "results": {},
+  "correctness": null,
+  "verdict": "VOID - the furnace fork's repack buffer type aborts in libggml-hip on a decode-shaped MUL_MAT (recorded in 20261109T1413Z-d476e7-t5-buft-q3_k-on), so the repacked kernel could not be measured",
+  "notes": [],
+  "power_cap_w_at_start": [
+    100.0
+  ],
+  "pid": 124162,
+  "telemetry_summary": {
+    "samples": 6,
+    "t_s": {
+      "min": 1.0,
+      "median": 3.7,
+      "max": 5.7
+    },
+    "amd0_sclk_mhz": {
+      "min": 926.0,
+      "median": 926.0,
+      "max": 928.0
+    },
+    "amd0_mclk_mhz": {
+      "min": 350.0,
+      "median": 350.0,
+      "max": 350.0
+    },
+    "amd0_power_w": {
+      "min": 15.0,
+      "median": 15.0,
+      "max": 15.0
+    },
+    "amd0_cap_w": {
+      "min": 100.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_edge_c": {
+      "min": 36.0,
+      "median": 37.0,
+      "max": 37.0
+    },
+    "amd0_junction_c": {
+      "min": 38.0,
+      "median": 38.0,
+      "max": 38.0
+    },
+    "amd0_mem_c": {
+      "min": 37.0,
+      "median": 39.0,
+      "max": 39.0
+    },
+    "amd0_busy_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "amd0_vram_used_mib": {
+      "min": 472.03,
+      "median": 472.08,
+      "max": 510.08
+    },
+    "amd0_gfx_act_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "amd0_umc_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan1_rpm": {
+      "min": 630.0,
+      "median": 639.0,
+      "max": 666.0
+    },
+    "fan_it8686.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan4_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan5_rpm": {
+      "min": 912.0,
+      "median": 922.5,
+      "max": 956.0
+    },
+    "fan_it8792.fan1_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan2_rpm": {
+      "min": 1184.0,
+      "median": 1324.0,
+      "max": 1496.0
+    },
+    "fan_it8792.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "cpu_mhz_avg": {
+      "min": 3589.0,
+      "median": 3601.0,
+      "max": 3633.0
+    },
+    "cpu_mhz_max": {
+      "min": 3692.7,
+      "median": 3697.23,
+      "max": 3706.93
+    },
+    "cpu_busy_pct": {
+      "min": 11.3,
+      "median": 17.2,
+      "max": 27.2
+    },
+    "cpu_tdie_c": {
+      "min": 48.75,
+      "median": 54.56,
+      "max": 58.12
+    },
+    "ram_used_gib": {
+      "min": 16.05,
+      "median": 16.33,
+      "max": 16.55
+    },
+    "swap_used_gib": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme0n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.1,
+      "max": 77.3
+    },
+    "nvme0n1_write_mbs": {
+      "min": 0.1,
+      "median": 0.4,
+      "max": 8.5
+    },
+    "nvme1n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme1n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme2n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme2n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nv_sm_mhz": {
+      "min": 495.0,
+      "median": 832.5,
+      "max": 1215.0
+    },
+    "nv_mem_mhz": {
+      "min": 810.0,
+      "median": 2905.5,
+      "max": 5001.0
+    },
+    "nv_power_w": {
+      "min": 40.26,
+      "median": 44.31,
+      "max": 49.33
+    },
+    "nv_temp_c": {
+      "min": 55.0,
+      "median": 55.5,
+      "max": 56.0
+    },
+    "nv_util_pct": {
+      "min": 10.0,
+      "median": 26.0,
+      "max": 44.0
+    },
+    "nv_mem_used_mib": {
+      "min": 1380.0,
+      "median": 1381.5,
+      "max": 1386.0
+    }
+  }
+}

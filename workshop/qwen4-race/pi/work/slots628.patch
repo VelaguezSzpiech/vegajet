@@ -1,0 +1,44 @@
+--- a/ops/kernels/q4/vj_q4_kquant.hip
++++ b/ops/kernels/q4/vj_q4_kquant.hip
+@@ -753,6 +753,14 @@
+     const bool routed = sl < 8u;
+     const uint32_t expert = routed ? VJ_GLOBAL_PTR(const uint32_t, a.top_idx)[sl] : 0u;
+     const float weight = routed ? VJ_GLOBAL_PTR(const float, a.top_w)[sl] : VJ_GLOBAL_PTR(const float, a.sh_gate)[0];
++    // Load all three stripes independently of the expert ID. Quantization
++    // can start while the selected expert's planes are still in flight.
++    constexpr bool early = Fmt == kWFmtQ6K;
++    const Srd hs = make_srd(VJ_GLOBAL_PTR(const float, a.h_xq), 9u * a.ff * 4u);
++    const uint32_t off = sl * a.ff * 4u;
++    const float h0 = early ? buf_ld<float>(hs, lane * 4u, off) : 0.f;
++    const float h1 = early ? buf_ld<float>(hs, lane * 4u, off + 256u) : 0.f;
++    const float h2 = early && 128u + lane < a.ff ? buf_ld<float>(hs, lane * 4u, off + 512u) : 0.f;
+     // A row varies inside the wave: use voffset, never scalar soffset.
+     const uint32_t bidx = (nb == 6u ? row * 6u : row * 5u) + g;
+     uint4 w0{}, w1{};
+@@ -779,16 +787,24 @@
+         }
+     }
+     Q4_SCHED_BARRIER();
+-    const float* h = VJ_GLOBAL_PTR(const float, a.h_xq) + sl * a.ff;
+ #pragma unroll
+     for (uint32_t i = 0; i < 192u; i += 64u) {
+         const uint32_t c = i + lane, b = c >> 5;
+         // Both halfwaves participate, including the padded sixth block.
+-        quant32_halfwave(c < a.ff ? h[c] : 0.f, reinterpret_cast<int8_t*>(q[sl]) + c,
++        const float* h = VJ_GLOBAL_PTR(const float, a.h_xq) + sl * a.ff;
++        const float v = early ? (i == 0 ? h0 : (i == 64 ? h1 : h2)) : (c < a.ff ? h[c] : 0.f);
++        quant32_halfwave(v, reinterpret_cast<int8_t*>(q[sl]) + c,
+                          (lane & 31u) ? nullptr : &d[sl][b], (lane & 31u) ? nullptr : &sums[sl][b]);
+     }
+     if (!lane) weights[sl] = weight;
++    // Each wave consumes only its own slot. Cross-wave sharing starts
++    // after the dot products, at the workgroup barrier below.
++#ifdef Q4_EMU
+     __syncthreads();
++#else
++    if constexpr (early) __builtin_amdgcn_wave_barrier();
++    else __syncthreads();
++#endif
+     float part = 0.f;
+     if (g < nb) {
+         const uint4 x0 = q[sl][2*g], x1 = q[sl][2*g+1];

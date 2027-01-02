@@ -1,0 +1,44 @@
+{
+  "tasks": [
+    {
+      "lane": 1,
+      "prompt": "Store this private record for lane 1 in this session: CODE=KW8-9929-7Q, CODENAME=flint-crane-995, NUMBER=61342, CITY=Palermo. Do not mention any other lane. Reply with exactly: STORED KW8-9929-7Q flint-crane-995"
+    },
+    {
+      "lane": 2,
+      "prompt": "Store this private record for lane 2 in this session: CODE=PK8-9829-H5, CODENAME=ivory-linen-466, NUMBER=52433, CITY=Tbilisi. Do not mention any other lane. Reply with exactly: STORED PK8-9829-H5 ivory-linen-466"
+    },
+    {
+      "lane": 3,
+      "prompt": "Store this private record for lane 3 in this session: CODE=E8Z-1068-4E, CODENAME=moss-flume-821, NUMBER=29181, CITY=Cardiff. Do not mention any other lane. Reply with exactly: STORED E8Z-1068-4E moss-flume-821"
+    },
+    {
+      "lane": 4,
+      "prompt": "Store this private record for lane 4 in this session: CODE=N2Z-7562-D5, CODENAME=sable-badge-878, NUMBER=12245, CITY=Oslo. Do not mention any other lane. Reply with exactly: STORED N2Z-7562-D5 sable-badge-878"
+    },
+    {
+      "lane": 5,
+      "prompt": "Store this private record for lane 5 in this session: CODE=EJG-7449-RF, CODENAME=slate-arch-923, NUMBER=89059, CITY=Belfast. Do not mention any other lane. Reply with exactly: STORED EJG-7449-RF slate-arch-923"
+    },
+    {
+      "lane": 6,
+      "prompt": "Store this private record for lane 6 in this session: CODE=N7B-6735-8H, CODENAME=flint-harbor-696, NUMBER=57506, CITY=Innsbruck. Do not mention any other lane. Reply with exactly: STORED N7B-6735-8H flint-harbor-696"
+    },
+    {
+      "lane": 7,
+      "prompt": "Store this private record for lane 7 in this session: CODE=4AV-7719-L8, CODENAME=russet-chord-571, NUMBER=60134, CITY=Rotterdam. Do not mention any other lane. Reply with exactly: STORED 4AV-7719-L8 russet-chord-571"
+    },
+    {
+      "lane": 8,
+      "prompt": "Store this private record for lane 8 in this session: CODE=UJZ-9704-VE, CODENAME=flint-valve-525, NUMBER=95470, CITY=Trieste. Do not mention any other lane. Reply with exactly: STORED UJZ-9704-VE flint-valve-525"
+    },
+    {
+      "lane": 9,
+      "prompt": "Store this private record for lane 9 in this session: CODE=LKJ-7829-N8, CODENAME=russet-arch-708, NUMBER=45902, CITY=Kyoto. Do not mention any other lane. Reply with exactly: STORED LKJ-7829-N8 russet-arch-708"
+    },
+    {
+      "lane": 10,
+      "prompt": "Store this private record for lane 10 in this session: CODE=DN6-7094-VP, CODENAME=plaid-spire-494, NUMBER=48646, CITY=Nagoya. Do not mention any other lane. Reply with exactly: STORED DN6-7094-VP plaid-spire-494"
+    }
+  ]
+}

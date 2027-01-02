@@ -1,0 +1,93 @@
+{
+  "id": "w4_p1_moe_tile_level",
+  "title": "Wave 4: Tile-level persistent 360-WG scalar-SRD MoE (1-tile work units for full 60-CU saturation, single-decode j-outer b2, 2/3-deep prefetch, 8-WG overlapped ar_push)",
+  "chunk_size": 32,
+  "uses_64x64_gemm": false,
+  "target_buckets": [
+    "vj_m5n_moe_up",
+    "vj_m5n_moe_down",
+    "vj_m5n_moe_reduce",
+    "vj_m5n_router_plan"
+  ],
+  "expected_chunk_ms_delta": -5.5,
+  "kernels": [
+    {
+      "name": "vj_m5n_router_plan_fast",
+      "vgpr": 25,
+      "sgpr": 36,
+      "lds_bytes": 12304,
+      "text_bytes": 2800,
+      "spills": 0,
+      "flat_load": 0,
+      "block_size": 256,
+      "dispatches": 28,
+      "hbm_bytes": 300000,
+      "ops_dp4a": 0
+    },
+    {
+      "name": "vj_m5n_moe_up_tile_p01_push",
+      "vgpr": 44,
+      "sgpr": 68,
+      "lds_bytes": 5440,
+      "text_bytes": 6800,
+      "spills": 0,
+      "flat_load": 0,
+      "block_size": 256,
+      "dispatches": 28,
+      "hbm_bytes": 1700000000,
+      "ops_dp4a": 26000000000
+    },
+    {
+      "name": "vj_m5n_moe_up_tile_b2",
+      "vgpr": 44,
+      "sgpr": 64,
+      "lds_bytes": 8176,
+      "text_bytes": 3200,
+      "spills": 0,
+      "flat_load": 0,
+      "block_size": 256,
+      "dispatches": 28,
+      "hbm_bytes": 320000000,
+      "ops_dp4a": 10000000000
+    },
+    {
+      "name": "vj_m5n_moe_down_tile_p01",
+      "vgpr": 44,
+      "sgpr": 68,
+      "lds_bytes": 8624,
+      "text_bytes": 5200,
+      "spills": 0,
+      "flat_load": 0,
+      "block_size": 256,
+      "dispatches": 28,
+      "hbm_bytes": 1700000000,
+      "ops_dp4a": 26000000000
+    },
+    {
+      "name": "vj_m5n_moe_down_tile_b2",
+      "vgpr": 44,
+      "sgpr": 68,
+      "lds_bytes": 13024,
+      "text_bytes": 3600,
+      "spills": 0,
+      "flat_load": 0,
+      "block_size": 256,
+      "dispatches": 28,
+      "hbm_bytes": 320000000,
+      "ops_dp4a": 10000000000
+    },
+    {
+      "name": "vj_m5n_moe_reduce_push_f16",
+      "vgpr": 31,
+      "sgpr": 38,
+      "lds_bytes": 3160,
+      "text_bytes": 1800,
+      "spills": 0,
+      "flat_load": 0,
+      "block_size": 256,
+      "dispatches": 28,
+      "hbm_bytes": 28000000,
+      "ops_dp4a": 0
+    }
+  ]
+}

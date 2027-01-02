@@ -1,0 +1,2 @@
+COMPLETE 203 invalid 0 keys 106
+count {'raw': 18, 'strip': 35, 'learn': 34, 'gate': 34, 'exact64': 35, 'copy': 35} recall [[249984, 4, 'facts/copy', 'frozen', 3, 3, 3, 3], [249984, 4, 'facts/gate', 'frozen', 3, 3, 3, 3], [1047552, 2, 'facts/copy', 'frozen', 3, 3], [1047552, 2, 'facts/gate', 'frozen', 3, 3], [1047552, 2, 'oracle/copy', 'exact', 3, 3], [1047552, 4, 'facts/copy', 'frozen', 3, 3, 3, 2], [1047552, 4, 'facts/gate', 'frozen', 3, 3, 3, 2]] rejected []

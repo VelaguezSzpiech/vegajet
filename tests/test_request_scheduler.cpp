@@ -199,7 +199,8 @@ int connect_local(uint16_t port) {
     return fd;
 }
 
-std::string stream_content(uint16_t port, const std::string& user, int max_tokens, bool disconnect_early) {
+std::string stream_content(uint16_t port, const std::string& user, int max_tokens, bool disconnect_early,
+                           std::string* finish_reason = nullptr) {
     const std::string body = "{\"messages\":[{\"role\":\"user\",\"content\":" + json::quote(user) +
                              "}],\"stream\":true,\"max_tokens\":" + std::to_string(max_tokens) + "}";
     const int fd = connect_local(port);
@@ -225,6 +226,7 @@ std::string stream_content(uint16_t port, const std::string& user, int max_token
         VJ_CHECK(json::parse(ev, v));
         const auto& ch = v.get("choices")->arr;
         if (ch.empty()) continue;
+        if (const auto* end = ch[0].get("finish_reason"); finish_reason && end && end->is_string()) *finish_reason = end->str;
         if (const auto* c = ch[0].get("delta")->get("content"); c && c->is_string()) content += c->str;
     }
     return content;
@@ -356,6 +358,89 @@ int main() {
         }
         std::printf("  fixed-slot context: raw/drafted output and terminal reason match\n");
     }
+    // Published workshop/replays/real_swarm.jsonl fan-outs and output budgets.
+    // Synthetic prompts sit right at a small physical cap. These are replay
+    // shapes for correctness, not a replay of model content or a throughput test.
+    for (const auto& shape : {std::make_pair(10u, 1024u), {16u, 384u}, {24u, 1536u}, {30u, 4096u}}) {
+        const auto width = shape.first, requested = shape.second;
+        constexpr uint32_t cap = 20;
+        SchedulerConfig cfg{width, width * 3, 8, width * 6, 4, true, 0};
+        cfg.sequence_context = cap;
+        evict::EvictController ctl(evict::ControllerConfig{4, 64, 6, 6, 3.0, 0.25}, evict::CostModel{100, 5, 2});
+        RequestScheduler s(cfg, &ctl);
+        MockModel m;
+        auto inner = make_drafter(0, 0.7, 42);
+        uint32_t proposals = 0;
+        Drafter checked = [&](uint64_t id, const std::vector<int32_t>& ctx, uint32_t k) {
+            VJ_CHECK(k && ctx.size() + k <= cap);
+            ++proposals;
+            return inner(id, ctx, k);
+        };
+        std::mt19937 local_rng(width);
+        Driver d{s, m, checked, {}, 0};
+        for (uint32_t lane = 0; lane < width; ++lane) d.submit(rand_prompt(local_rng, cap - lane % 5), requested);
+        d.run_to_idle();
+        d.verify(0, cap);
+        for (const auto& e : d.t) {
+            const auto& r = e.second;
+            VJ_CHECK(r.end == EndReason::ContextFull && r.out.size() == cap - r.prompt.size() + 1);
+        }
+        VJ_CHECK(proposals && s.stats().max_active == width && s.stats().context_full == width);
+    }
+    std::printf("  workshop swarm shapes: 10/16/24/30 concurrent lanes at fixed-slot boundaries OK\n");
+    // A shipped sample was already delivered by prefill. EOS/length can coincide
+    // with the last input position: do not ask for a new sample just to finish.
+    {
+        constexpr uint32_t cap = 16;
+        SchedulerConfig cfg{2, 32, 8, 32, 4, true, 0};
+        cfg.sequence_context = cap;
+        cfg.role = Role::Decode;
+        std::mt19937 local_rng(23);
+        for (const uint32_t len : {cap - 4, cap}) {
+            for (const auto& terminal : {std::make_pair(kEos, 8u), std::make_pair(42, 1u),
+                                         std::make_pair(kEos, 1u)}) {
+                RequestScheduler s(cfg);
+                const auto id = s.submit_remote(rand_prompt(local_rng, len), terminal.first, terminal.second, kEos);
+                s.prefix_ready(id, len);
+                std::vector<Delivery> out;
+                const auto plan = s.schedule(nullptr, out);
+                VJ_CHECK(plan.items.empty() && out.size() == 1 && out[0].req == id && out[0].tokens.empty());
+                VJ_CHECK(out[0].end == (terminal.first == kEos ? EndReason::Eos : EndReason::Length));
+                VJ_CHECK(s.idle() && s.stats().generated == 0 && s.kv().stats().used == 0 && s.check_invariants());
+            }
+        }
+        // A partial handoff is not an authoritative sample. Even when the prompt
+        // exactly fills its slot, resample its first token locally and retire once.
+        RequestScheduler s(cfg);
+        MockModel m;
+        auto prompt = rand_prompt(local_rng, cap);
+        const auto id = s.submit_remote(prompt, kEos, 1, kEos);
+        s.prefix_ready(id, cap / 2);
+        Driver d{s, m, nullptr, {}, 0};
+        d.t[id].prompt = prompt;
+        d.t[id].max_tokens = 1;
+        d.run_to_idle();
+        d.verify(0, cap);
+        VJ_CHECK(d.t.at(id).end == EndReason::Length && d.t.at(id).out == reference(prompt, 1, 0));
+
+        // A recovered partial handoff competes with an older slot; after its
+        // eviction, it must not replay tokens already sent to the client.
+        cfg.kv_blocks = 6;
+        cfg.sequence_context = 24;
+        cfg.prefix_reuse = false;
+        RequestScheduler pressured(cfg);
+        MockModel other;
+        Driver mixed{pressured, other, nullptr, {}, 0};
+        mixed.submit(rand_prompt(local_rng, 8), 17);
+        auto younger = rand_prompt(local_rng, 8);
+        const auto rid = pressured.submit_remote(younger, kEos, 12, kEos);
+        pressured.prefix_ready(rid, 4);
+        mixed.t[rid].prompt = younger;
+        mixed.t[rid].max_tokens = 12;
+        mixed.run_to_idle();
+        mixed.verify(0, cfg.sequence_context);
+        VJ_CHECK(pressured.stats().preemptions > 0 && mixed.t.at(rid).out == reference(younger, 12, 0));
+    }
     // ---- fuzz: 1,200 randomized sequences
     {
         SchedulerStats total;
@@ -431,6 +516,7 @@ int main() {
         evict::EvictController ctl(evict::ControllerConfig{4, 64, 2, 6, 3.0, 0.25}, evict::CostModel{100, 5, 2});
         h.drafter = make_drafter(0, 0.7, 3);
         SchedulerConfig c{4, 64, 16, 64, 8, true, 1};
+        c.sequence_context = 96;  // ordinary cases below use <96 input slots
         ServeLoop loop(c, m, h, &ctl);
         serve::ServerOptions so;
         so.port = 0;
@@ -462,6 +548,18 @@ int main() {
                     st.max_active, st.max_decode_batch, (unsigned long long)st.cancelled,
                     (unsigned long long)st.drafts_accepted, (unsigned long long)m.steps.load(), loop.kv_drained() ? "yes" : "no");
         VJ_CHECK(good == 10 && st.max_active >= 3 && st.max_decode_batch >= 3 && st.cancelled >= 1 && loop.kv_drained());
+        // The real OpenAI SSE/ServeLoop boundary, not just direct scheduler calls.
+        // Leave the wire's requested cap above this tiny physical segment to drive
+        // the engine-context fallback. Each slot can use its last KV position once.
+        for (const uint32_t tail : {0u, 1u, 2u, 3u, 4u}) {
+            const std::string prompt(c.sequence_context - tail, 'x');
+            std::string reason, want;
+            for (int32_t t : reference(std::vector<int32_t>(prompt.size(), 'x' + 3), tail + 1, 0))
+                want += static_cast<char>(t - 3);
+            VJ_CHECK(stream_content(srv.port(), prompt, 16, false, &reason) == want);
+            VJ_CHECK(reason == "length" && loop.kv_drained());
+        }
+        std::printf("  fixed-slot SSE: five context tails; terminal reason, exact continuation and clean reuse OK\n");
         srv.stop();
     }
     std::printf("test_request_scheduler: single, prefix reuse, slots, interleave, OOM preemption, failed/context-full, "

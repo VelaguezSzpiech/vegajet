@@ -1,0 +1,11 @@
+set -eu
+cd "$B/path-b"
+for m in 4 8 12;do
+ f="score/$2-$m.log"
+ [[ $(grep -c 'SIM_PARITY PASS .*cand=checked' "$f") == 2 ]]
+done
+grep -q '1 of 1' score/flush.log
+grep -q 'CPU_SMOKE PASS' score/cpufull.log
+bash fan "$1" score "$2" "$3" "$4" "$5"
+python3 -IB screenhealth.py "$1-4" "$1-8" "$1-12" |tee "results/$1.health"
+python3 -IB "$B/ras-check" >"results/$1.ras"

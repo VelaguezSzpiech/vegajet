@@ -1,0 +1,39 @@
+from pathlib import Path
+p=Path('tests/test_m5n_fast_policy.cpp')
+s=p.read_text()
+s=s.replace('p-pos[l]<FastPolicy::fed','p-pos[l]<=FastPolicy::burst')
+s=s.replace('            drafted[z.lane]=false;', '''            if(FastPolicy::overwritten(unsigned(z.fed.size()),z.keep)){
+                // Restore the saved entering convolution, then replay
+                // the accepted inputs, including the first input row.
+                for(unsigned q=z.pos-3;q<z.pos;++q)ring[z.lane][q&7]=int(q);
+                for(unsigned q=z.pos;q<z.pos+z.keep;++q)ring[z.lane][q&7]=int(q);
+            }
+            drafted[z.lane]=false;''')
+s=s.replace('for(bool suffix:{false,true}){','for(bool suffix:{false,true})for(bool wide:{false,true}){')
+s=s.replace('calibrated,mode==3});','calibrated,mode==3,wide});')
+s=s.replace('        assert(be.max_rows<=6*c && be.max_run<=6);','''        if(wide && suffix && adaptive){
+            assert(be.max_rows<=std::max(13u,6*c) && be.max_run<=13);
+            if(c==1)assert(be.max_run==13);
+            continue;
+        }
+        assert(be.max_rows<=6*c && be.max_run<=6);''')
+s=s.replace('    puts("PASS extended','''    for(unsigned pos=32;pos<40;pos++)for(unsigned n=1;n<=13;n++)for(unsigned keep=1;keep<=n;keep++){
+        unsigned conv[8],state[8];
+        for(unsigned t=pos-8;t<pos;t++)conv[t&7]=t;
+        for(unsigned t=pos-7;t<=pos;t++)state[t&7]=t;
+        for(unsigned t=pos;t<pos+n;t++)conv[t&7]=t,state[(t+1)&7]=t+1;
+        const unsigned p=pos+keep;
+        bool lost=state[p&7]!=p;
+        for(unsigned q=p-3;q<p;q++)lost|=conv[q&7]!=q;
+        assert(lost==FastPolicy::overwritten(n,keep));
+        if(lost){
+            for(unsigned q=pos-3;q<pos;q++)conv[q&7]=q;
+            state[pos&7]=pos;
+            for(unsigned t=pos;t<pos+keep;t++)conv[t&7]=t,state[(t+1)&7]=t+1;
+            assert(state[p&7]==p);
+            for(unsigned q=p-3;q<p;q++)assert(conv[q&7]==q);
+        }
+    }
+    puts("PASS extended''')
+s=s.replace('1152 private completions','2304 private completions').replace('rolling 8-slot state','728 rollback boundaries in an 8-slot ring')
+p.write_text(s)

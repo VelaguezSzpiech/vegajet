@@ -1,0 +1,307 @@
+From b6645990023de8cda2a98f9d09c796e5392b1f7e Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 15:24:58 +0100
+Subject: [PATCH] Add optional request-local speculative width policy and
+ held-out cost replay
+
+---
+ core/hy41_width.hpp        | 72 ++++++++++++++++++++++++++++++++
+ tests/test_hy41_width.cpp  | 49 ++++++++++++++++++++++
+ tools/hy41_engine.cpp      |  1 +
+ tools/hy41_engine_rows.inc | 13 +++++-
+ tools/hy41_width_replay.py | 85 ++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 219 insertions(+), 1 deletion(-)
+ create mode 100644 core/hy41_width.hpp
+ create mode 100644 tests/test_hy41_width.cpp
+ create mode 100644 tools/hy41_width_replay.py
+
+diff --git a/core/hy41_width.hpp b/core/hy41_width.hpp
+new file mode 100644
+index 00000000..3f0ed35d
+--- /dev/null
++++ b/core/hy41_width.hpp
+@@ -0,0 +1,72 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#pragma once
++#include <algorithm>
++#include <cstdint>
++
++namespace vegajet::hy41 {
++// Request-local. No token, cache, tag or sampling state. The caller limits the
++// available prefix by confidence, skipped draft slots and cache boundaries.
++class WidthPolicy {
++    struct Mean {
++        double value = 0;
++        unsigned n = 0;
++        void add(double v) { value += (v - value) / std::min(++n, 16u); }
++    } verify[5], elapsed, committed;
++    struct Calibration {
++        double expected = 0, actual = 0;
++        void add(double p, bool ok) {
++            expected = expected * .94 + p;
++            actual = actual * .94 + ok;
++        }
++        double probability(double p) const { return std::min(1., p * (4 + actual) / (4 + expected)); }
++    } slot[3];
++    unsigned skipped = 0;
++public:
++    // Before paying for the drafter: skip at most three consecutive rounds.
++    // No skip until both raw verifier cost and full-round cost are observed.
++    bool bypass() {
++        if (elapsed.n >= 12 && verify[1].n >= 3 && skipped < 3 &&
++            committed.value * verify[1].value < .97 * elapsed.value) {
++            ++skipped; return true;
++        }
++        skipped = 0; return false;
++    }
++    // Once the draft is available its cost is sunk. Maximize expected committed
++    // tokens minus measured throughput times verification latency. Missing costs
++    // or a periodic exploration round: keep the original confidence choice.
++    uint32_t choose(uint32_t cap, const float* confidence) const {
++        if (cap <= 1 || elapsed.n < 12 || elapsed.n % 16 == 0) return cap;
++        if (!verify[1].n) return cap;
++        // A losing draft streak must not make long passes look cheaper: the
++        // next position can always be decoded raw.
++        const double rate = std::max(committed.value / elapsed.value, 1. / verify[1].value);
++        double best = 0, yield = 0, p = 1, prefix = 1;
++        uint32_t width = 1;
++        for (unsigned m=1; m<=cap; ++m) {
++            if (!verify[m].n) return cap;
++            if (m > 1) {
++                p *= std::clamp(double(confidence[m-2]), 0., 1.);
++                prefix = std::min(prefix, slot[m-2].probability(p));
++                yield += prefix;
++            }
++            const double gain = yield - rate * (verify[m].value - verify[1].value);
++            if (gain >= best) { best = gain; width = m; }
++        }
++        return width;
++    }
++    // Null confidence: raw bypass. Only score actually offered slots. A rejected
++    // prefix means later offered slots also failed to contribute a token.
++    void observe(uint32_t width, uint32_t accepted, const float* confidence,
++                 double verify_us, double round_us) {
++        if (!(verify_us > 0 && round_us >= verify_us)) return;
++        verify[width].add(verify_us);
++        if (!confidence) return;
++        elapsed.add(round_us); committed.add(1 + accepted);
++        double p = 1;
++        for (uint32_t i=0; i+1<width; ++i) {
++            p *= std::clamp(double(confidence[i]), 0., 1.);
++            slot[i].add(p, i < accepted);
++        }
++    }
++};
++} // namespace vegajet::hy41
+diff --git a/tests/test_hy41_width.cpp b/tests/test_hy41_width.cpp
+new file mode 100644
+index 00000000..eebdf698
+--- /dev/null
++++ b/tests/test_hy41_width.cpp
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// No cards. With --replay: read contiguous sequences of reference anchors, one
++// sequence per header (n, pass_us[4], draft+host_us, threshold, adaptive).
++#include "core/hy41_width.hpp"
++#include <cassert>
++#include <iostream>
++#include <random>
++#include <vector>
++using vegajet::hy41::WidthPolicy;
++struct Anchor { float c[3]; unsigned accepted; };
++int main(int argc, char**) {
++    WidthPolicy p;
++    float c[3] = {1,1,1};
++    for (unsigned m=1; m<=4; ++m) assert(p.choose(m,c)==m && !p.bypass());
++    for (int i=0; i<31; ++i) p.observe(1+i%4,0,c,10+6*(i%4),14+6*(i%4));
++    assert(p.bypass() && p.bypass() && p.bypass() && !p.bypass());
++    assert(p.choose(4,c)<4);
++    for (int i=0; i<64; ++i) p.observe(4,3,c,15,16);
++    assert(!p.bypass() && p.choose(4,c)==4);
++    std::mt19937 rnd(6);
++    for (unsigned i=0; i<10000; ++i) {
++        unsigned cap=1+rnd()%4;
++        for (auto& f:c) f=float(rnd()%1001)/1000;
++        unsigned w=p.choose(cap,c); assert(w>=1 && w<=cap);
++        p.observe(w,rnd()%w,c,100+w*40,160+w*40);
++    }
++    if (argc==1) { std::cout << "PASS width caps, recovery, bypass, exploration, 10000 random histories\n"; return 0; }
++    unsigned n, adaptive; double cost[4],extra; float threshold;
++    while (std::cin>>n>>cost[0]>>cost[1]>>cost[2]>>cost[3]>>extra>>threshold>>adaptive) {
++        WidthPolicy policy; std::vector<Anchor> anchors(n);
++        for (auto& a:anchors) if (!(std::cin>>a.c[0]>>a.c[1]>>a.c[2]>>a.accepted)) return 2;
++        double time=0; unsigned rounds=0, bypasses=0, shortened=0;
++        for (unsigned i=0; i<n;) {
++            auto& a=anchors[i]; unsigned cap=std::min(4u,n-i), width=1;
++            const bool bypass=cap==1 || (adaptive && cap==4 && policy.bypass());
++            if (!bypass) {
++                float pc=1;
++                while (width<cap && (pc*=a.c[width-1])>=threshold) ++width;
++                unsigned use=adaptive && cap==4 ? policy.choose(width,a.c) : width;
++                shortened+=use<width; width=use;
++            } else bypasses+=cap>1;
++            const unsigned take=std::min(width-1,a.accepted);
++            const double verify=cost[width-1], total=verify+(bypass ? 0 : extra);
++            if (cap==4) policy.observe(width,take,bypass ? nullptr : a.c,verify,total);
++            i+=1+take; ++rounds; time+=total;
++        }
++        std::cout<<n<<' '<<rounds<<' '<<time<<' '<<bypasses<<' '<<shortened<<'\n';
++    }
++}
+diff --git a/tools/hy41_engine.cpp b/tools/hy41_engine.cpp
+index ec76bfa0..6281fd2f 100644
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -26,6 +26,7 @@
+ #include "core/hy41_table_copy.hpp"
+ #include "core/hy41_draft_engine.hpp"
+ #include "core/hy41_row_steps.hpp"
++#include "core/hy41_width.hpp"
+ #include "core/hy41_copy_draft.hpp"
+ #include <functional>
+ #include <thread>
+diff --git a/tools/hy41_engine_rows.inc b/tools/hy41_engine_rows.inc
+index 73912c3c..65193f48 100644
+--- a/tools/hy41_engine_rows.inc
++++ b/tools/hy41_engine_rows.inc
+@@ -436,6 +436,9 @@
+         }
+         std::printf("MEASURED ROWS %u lists of every row count built and checked before the first new token in %.1f ms (once, not in the times below)\n", built, us(b0, Clock::now()) / 1000.0);
+     }
++    const char* width_env = std::getenv("VJ_HY41_WIDTH");
++    const bool adaptive = A.spec && A.k <= 4 && width_env && !std::strcmp(width_env, "1");
++    WidthPolicy width_policy;
+     draft_trace = {}, draft_trace.on = A.dmri;
+     const auto g0 = Clock::now();
+     const uint32_t from = pos;
+@@ -448,12 +451,16 @@
+         uint32_t k = most(pos, std::min(A.k, last_pos - pos));
+         if (any_draft && !drafter.refill(pos, [&](uint32_t c, uint64_t va, const float* v, size_t n) { return upload(c, drafter.c[c].rope, va - drafter.c[c].rope, v, n * 4u); })) die(drafter.error);
+         std::vector<uint32_t> toks{tokens[pos]};
++        Drafted q{};
++        bool learned = false, bypass = false;
+         if (A.spec) {                                             // the draft model on the hidden values of the row that chose tokens[pos]
+-            Drafted q{};
+             uint32_t copied[kSpecRows]{};
+             const uint32_t match = A.copy && k > 1u && (!serve.on() || ask.drafts) ? copy_drafts(tokens, k - 1u, copied) : 0u;
+             if (match) {                                          // no draft step: the text repeats itself
+                 std::copy(copied, copied + k - 1u, q.d), copy_round = true, ++copy_rounds, copy_offered += k - 1u;
++            } else if (adaptive && k == A.k && k > 1u && (!serve.on() || ask.drafts) && drafter.can(pos) &&
++                       row_age[A.k - 1u] < 500u && width_policy.bypass()) {
++                bypass = true; k = 1u;
+             } else if (k > 1u && (!serve.on() || ask.drafts) && drafter.can(pos)) {
+                 const float limit = row_age[A.k - 1u] >= 500u ? 0.0f : spec_conf;   // 0: all drafts are used, see row_age. One value for the cards (skipped slots) and for the rows below
+                 drafter.limit = limit;
+@@ -461,7 +468,9 @@
+                 if (!q.stamped) t_draft.push_back(q.us), t_host.push_back(q.build), t_steps.push_back({q.us, q.beside, q.card[0], q.card[1], q.card[2], double(pos)}), draft_empty += q.empty;
+                 const uint32_t n = drafter.sw.drafts();
+                 if (drafter.sw.skip) ++slots_run[draft::draft_slots_needed(q.conf, n, limit)];
++                learned = adaptive && k == A.k && row_age[A.k - 1u] < 500u && !q.stamped;
+                 k = std::min(k, rows_for(q.conf, n, limit));
++                if (learned) k = width_policy.choose(k, q.conf);
+             } else k = 1u;
+             for (uint32_t m = 1; m < k; ++m) toks.push_back(q.d[m - 1u]), ++offered;
+             meanwhile = [&, k, pos] { for (uint32_t m = 0; m < k; ++m) if (drafter.can(pos + 1u + m) && !drafter.prepare(pos + 1u + m, m, draft_ready[m])) die(drafter.error);
+@@ -487,6 +496,8 @@
+         if (serve.on()) serve.say("TOK " + ask.id + news);
+         if (copy_round) copy_taken += hidden_row, copy_round = false;
+         ++hist[hidden_row], t_round.push_back(us(r0, Clock::now()));
++        if ((learned || bypass) && !halt)
++            width_policy.observe(k, hidden_row, learned ? q.conf : nullptr, t_pass.back(), t_round.back());
+     }
+     meanwhile = nullptr;
+     const double loop_us = us(g0, Clock::now());
+diff --git a/tools/hy41_width_replay.py b/tools/hy41_width_replay.py
+new file mode 100644
+index 00000000..10df92e1
+--- /dev/null
++++ b/tools/hy41_width_replay.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: AGPL-3.0-only
++"""CPU proxy only. Price saved per-position reference drafts using MRI plain
++width medians and a residual fit to wall time (includes drafter, host, timing
++variation and pacing). Not an on-device or 1M-acceptance measurement.
++Usage: ... WIDTH_TEST MRI_DIR VERIFY_DIR
++"""
++import csv
++import itertools
++import math
++from pathlib import Path
++import re
++import subprocess
++import sys
++import numpy as np
++
++exe, mri, verify = sys.argv[1:]
++mri = Path(mri)
++steps = {(r['text'], int(r['words_in_a_pass'])): float(r['us_plain'])
++         for r in csv.DictReader((mri/'steps.csv').open())}
++logs = (mri/'runs.log').read_text()
++profiles = {}
++for context in ('8K', '1M'):
++    rows = [line for line in logs.splitlines() if f'drafts case {context}:' in line]
++    for i, line in enumerate(rows):
++        n, rounds, us = map(float, re.search(r'(\d+) tokens in (\d+) rounds, ([.\d]+) us',line).groups())
++        widths = list(map(int, line.split(' rows: ')[1].split(';')[0].split()))
++        accepted = list(map(int, line.split(' accepted: ')[1].split()))
++        assert sum(widths)==sum(accepted)==rounds and sum((j+1)*v for j,v in enumerate(accepted))==n
++        name = context+' drafts'+(' 2' if i else '')
++        costs = [steps[name,k] for k in range(1,5)]
++        residual = (us*n - sum(a*b for a,b in zip(widths,costs)))/rounds
++        assert residual>0
++        profiles[name] = (costs,residual)
++        rates = []
++        for cap in (2,3,4):  # frozen-round counterfactual, cannot recover new anchors
++            total = sum(v*costs[min(j,cap-1)] for j,v in enumerate(widths)) + residual*rounds
++            tokens = sum(min(j+1,cap)*v for j,v in enumerate(accepted))
++            rates.append(round(1e6*tokens/total,2))
++        print(name, 'actual committed/round',round(n/rounds,3),'residual us',round(residual),
++              'frozen-round caps 2/3/4 tok/s', rates)
++
++def sequences(dataset, hold):
++    z = np.load(Path(verify)/f'accept-draft_{dataset}.npz')
++    runs = np.split(np.arange(len(z['anchors'])), np.flatnonzero(np.diff(z['anchors'])!=1)+1)
++    for run in runs:
++        mid = len(run)//2
++        use = run[mid:] if hold else run[:mid]
++        if len(use)<4: continue
++        # Never charge missing anchors as accepted or advance through a gap.
++        lines=[]
++        for j in use:
++            count = np.cumprod(z['tokens'][j,:3]==z['truth'][j,:3]).sum()
++            lines.append(' '.join(map(str, [*z['conf'][j,:3],count])))
++        yield lines
++
++texts = ('code','en','de','tool')
++seq = {(t,h): list(sequences(t,h)) for t,h in itertools.product(texts,[False,True])}
++def score(name, hold, threshold, adaptive):
++    costs,extra = profiles[name]
++    data=[]; keys=[]
++    for t in texts:
++        for lines in seq[t,hold]:
++            data.append(' '.join(map(str,[len(lines),*costs,extra,threshold,int(adaptive)])))
++            data.extend(lines); keys.append(t)
++    rows = subprocess.check_output([exe,'--replay'],text=True,input='\n'.join(data)+'\n').splitlines()
++    assert len(rows)==len(keys)
++    totals = {t: np.zeros(5) for t in texts}
++    for t,line in zip(keys,rows): totals[t] += np.array(list(map(float,line.split())))
++    rates = [1e6*v[0]/v[2] for v in totals.values()]
++    return math.prod(rates)**.25, rates, sum(totals.values())[3:]
++
++for name in profiles:
++    print(name, 'proxy geomean tok/s (code/en/de/tool); first halves select, last halves held out')
++    candidates=[]
++    for threshold in (.4,.6,.8,.5,.7):
++        for adaptive in (False,True):
++            value,_,_ = score(name,False,threshold,adaptive)
++            candidates.append((value,threshold,adaptive))
++            print('select',threshold,'adaptive' if adaptive else 'fixed',round(value,2))
++    _,t,a = max(candidates)
++    for threshold,adaptive in dict.fromkeys([(.8,False),(.8,True),(t,a)]):
++        value,rates,counters = score(name,True,threshold,adaptive)
++        print('held',threshold,'adaptive' if adaptive else 'fixed',round(value,2),
++              [round(v,2) for v in rates],'bypassed/shortened',list(map(int,counters)))
+-- 
+2.43.0
+

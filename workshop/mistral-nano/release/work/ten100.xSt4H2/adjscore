@@ -1,0 +1,10 @@
+import sys,collections,statistics as st
+d=collections.defaultdict(list)
+for l in open(sys.argv[1]):
+ if l.startswith('FAIL'):print(l)
+ if not l.startswith('PASS'):continue
+ _,f,m,x,y,v,z=l.split();d[len(f),int(m),int(v)].append((float(x),float(y),float(z)))
+for k in sorted(set(a[:2]for a in d)):
+ L=[(st.median(x-y for x,y,z in d[g]),g[2],st.median(y for x,y,z in d[g])) for g in d if g[:2]==k]
+ print(*k,len(L),round(st.median(b+a for a,v,b in L),1), *[(v,round(x,2),round(y,2))for x,v,y in sorted(L,reverse=True)[:3]])
+print('worst',max(z for l in d.values() for _,_,z in l))

@@ -1,0 +1,67 @@
+{
+ "claim": "Whole three-card DFly2.1 draft step tail3 plus S4 split-column BF16 products: one WG per (64-row block, 1/4 columns), grid groups*4, 256 threads; four partials in scratch, last workgroup (atomic counter) reduces p0..p3 in fixed order into y and resets counter, so no extra launches and baseline kernels unchanged. One load, short and long context.",
+ "baseline_us": 3255,
+ "forecast_us": 2940,
+ "inputs": [
+  {
+   "value": 3255.4,
+   "label": "MEASURED",
+   "source": "draft/work/cards/whole10.log best6+tail3 case0 pos1 median 3255.4 us (long 3975.5)"
+  },
+  {
+   "value": 1485.2,
+   "label": "MEASURED",
+   "source": "draft/work/whole10 COST product chain short: mm7l8p 1040.8 + mm7l 287.8 + mm1l8 156.6 us"
+  },
+  {
+   "value": 70.77,
+   "label": "DERIVED",
+   "source": "simulator new version 8a40d2d72d96 mm7l8p 37.75MB shape (work/sim_s4f_vj_hy41_draft_mm7l8p.log)"
+  },
+  {
+   "value": 55.77,
+   "label": "DERIVED",
+   "source": "simulator mm7lS4 fused 55.77 us = -21.2% (work/sim_s4f_vj_hy41_draft_mm7lS4.log); old version partial-only S4 54.35 vs mm7l8p70.77=-23.2%"
+  },
+  {
+   "value": 315,
+   "label": "ESTIMATE",
+   "source": "21.2% of product chain1485.2 us =315 us saved along short chain; atomic reduction adds ~1.4us/kernel vs partial S4; no extra launches"
+  },
+  {
+   "value": 0,
+   "label": "DERIVED",
+   "source": "gate/math_engine kernel_model: BF16 no fit; launches/bytes unchanged"
+  }
+ ],
+ "iron_rule": [
+  [
+   "inspect",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "all"
+  ]
+ ],
+ "refuted_if": "best6+tail3+s4 is not at least 200 us faster than best6+tail3 at pos1 or pos2048, or any checked tokens/conf differ from reference, or cards disagree, or stored-row verifier fails limits 2e-5/5e-5",
+ "impact": {
+  "rows": 7,
+  "parts": [
+   {
+    "op": "draft_products",
+    "layers": 20,
+    "delta_us": 15
+   }
+  ],
+  "step_us_saved": 300
+ },
+ "checks": {
+  "correct": "tests/test_hy41_draft_l_emu.cpp mm7lS4f/mm1lS4f outputs relL2 <=1.92e-7/3.82e-7 vs double and counters reset 0; tests/test_hy41_draft_program.cpp scratch layout PASS (3.76MB<4MB); existing all-kernel proofs and whole10/11 stored-row VERIFY PASS; card job checks first3 tokens vs ref, cards equal, cross-arm; verifier --slots3 from stored rows enforces 2e-5/5e-5; whole-step CPU emulator tests/test_hy41_draft_emustep.cpp PASS: best6+tail3 vs best6+tail3+s4, 5 layers 3 cards, 2 consecutive steps, 125 launches/card each, plus s4+normf 120 launches/card, scratch/embeddings/caches equal after every launch (work/emustep11.log); normS precomputed lc hidden norms (NormSKA, relL2 5.82e-8, holes untouched) PASS (work/emu_normf.log); program12 scratch 3.76MB PASS",
+  "addresses": "tests/test_hy41_draft_addr.cpp 11 arms incl best6+tail3+s4 and +normf, both cases x 3 cards x stamped/plain PASS 28590 launches / 119778 addresses (work/addrcheck15.log); checker validates seg.d partial/counter extent inside scratch; negatives reject cross-card, null, foreign pointer, pool index, null pool list"
+ },
+ "cpu_check": {
+  "log": "draft/work/gpu-cpu.log"
+ }
+}

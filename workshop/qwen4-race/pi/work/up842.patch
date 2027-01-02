@@ -1,0 +1,85 @@
+--- a/ops/kernels/q4/vj_q4_moe_grp.hip
++++ b/ops/kernels/q4/vj_q4_moe_grp.hip
+@@ -253,14 +253,16 @@
+ // prefill reuses the activation for two passes when there are many tasks.
+ // ZERO LDS, ZERO barriers: reads MoeTask via 128-bit scalar load, L1D-cached activations,
+ // and overlaps gate+up HBM loads before first wait! Bit-exact vs vj_q4_moe_up_hiocc_*!
+-template <uint32_t ExpFmt, uint32_t ShFmt, bool Check = false>
++// Prefill tile: eight waves share the same four inputs, retaining the
++// two-pass grid but issuing all eight weight pairs in one pass.
++template <uint32_t ExpFmt, uint32_t ShFmt, bool Check = false, uint32_t Waves = 4>
+ __device__ __forceinline__ void moe_up_grp_f32_impl(const MoeGrpUpKA& a) {
+     const uint32_t by = blockIdx.y;
+     const uint32_t n_tasks = Q4_UNIFORM(VJ_GLOBAL_PTR(const uint32_t, a.n_tasks)[0]);
+     if (by >= n_tasks) return;
+ 
+     const uint32_t passes = Check || a.single_pass ? 1u : 2u;
+-    const uint32_t base = blockIdx.x * passes * 4u;
++    const uint32_t base = blockIdx.x * passes * Waves;
+     if (base >= a.ff) return;
+ 
+     const uint32_t tid = threadIdx.x;
+@@ -789,6 +791,8 @@
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_moe_up_grp_q5k_q8(const MoeGrpUpKA a) { moe_up_grp_impl<kWFmtQ5K, kWFmtQ8>(a); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_moe_up_grp_q5k_q5k(const MoeGrpUpKA a) { moe_up_grp_impl<kWFmtQ5K, kWFmtQ5K>(a); }
+ 
++extern "C" __global__ __launch_bounds__(512) void vj_q4_prefill_up_q4k(const MoeGrpUpKA a) { moe_up_grp_f32_impl<kWFmtQ4K, kWFmtQ8, true, 8>(a); }
++extern "C" __global__ __launch_bounds__(512) void vj_q4_prefill_up_q5k(const MoeGrpUpKA a) { moe_up_grp_f32_impl<kWFmtQ5K, kWFmtQ8, true, 8>(a); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_check_up_q4k(const MoeGrpUpKA a) { moe_up_grp_f32_impl<kWFmtQ4K, kWFmtQ8, true>(a); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_check_up_q5k(const MoeGrpUpKA a) { moe_up_grp_f32_impl<kWFmtQ5K, kWFmtQ8, true>(a); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_moe_up_grp_f32_q4_q8(const MoeGrpUpKA a) { moe_up_grp_f32_impl<kWFmtQ4, kWFmtQ8>(a); }
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -45,7 +45,7 @@
+     // Grouped-by-expert MoE kernels (M >= 2 multi-chat & prefill!)
+     vjhsa::Kernel moe_plan, moe_reduce;
+     vjhsa::Kernel moe_up_grp_q4_q8, moe_up_grp_q4_q4, moe_up_grp_q4k_q8, moe_up_grp_q5k_q8, moe_up_grp_q5k_q5k;
+-    vjhsa::Kernel check_up_q4k, check_up_q5k;
++    vjhsa::Kernel check_up_q4k, check_up_q5k, prefill_up_q4k, prefill_up_q5k;
+     vjhsa::Kernel moe_up_grp_f32_q4_q8, moe_up_grp_f32_q4k_q8, moe_up_grp_f32_q5k_q8, moe_up_grp_f32_q5k_q5k;
+     vjhsa::Kernel moe_dn_grp_q4_q8, moe_dn_grp_q4_q4, moe_dn_grp_q5k_q8, moe_dn_grp_q6k_q8, moe_dn_grp_q5k_q5k;
+     vjhsa::Kernel check_dn_q5k, check_dn_q6k;
+@@ -171,6 +171,8 @@
+         moe_up_grp_q4k_q8 = L("vj_q4_moe_grp", "vj_q4_moe_up_grp_q4k_q8");
+         moe_up_grp_q5k_q8 = L("vj_q4_moe_grp", "vj_q4_moe_up_grp_q5k_q8");
+         moe_up_grp_q5k_q5k = L("vj_q4_moe_grp", "vj_q4_moe_up_grp_q5k_q5k");
++        prefill_up_q4k = L("vj_q4_moe_grp", "vj_q4_prefill_up_q4k");
++        prefill_up_q5k = L("vj_q4_moe_grp", "vj_q4_prefill_up_q5k");
+         check_up_q4k = L("vj_q4_moe_grp", "vj_q4_check_up_q4k");
+         check_up_q5k = L("vj_q4_moe_grp", "vj_q4_check_up_q5k");
+         moe_up_grp_f32_q4_q8 = L("vj_q4_moe_grp", "vj_q4_moe_up_grp_f32_q4_q8");
+@@ -784,7 +786,11 @@
+                 const bool check = tile && uka.single_pass && L.sh_gate_up.fmt == kWFmtQ8 &&
+                     (L.exp_gate_up.fmt == kWFmtQ4K || L.exp_gate_up.fmt == kWFmtQ5K);
+                 const auto& kc = L.exp_gate_up.fmt == kWFmtQ4K ? R.k.check_up_q4k : R.k.check_up_q5k;
+-                R.q.dispatch(check ? kc : ku, uka, true, ff / (uka.single_pass ? 4u : 8u), max_tasks, 1, 256);
++                static const bool wide = !std::getenv("VJ_Q4_OLD_PREFILL_UP");
++                const bool prefill = wide && !uka.single_pass && L.sh_gate_up.fmt == kWFmtQ8 &&
++                    (L.exp_gate_up.fmt == kWFmtQ4K || L.exp_gate_up.fmt == kWFmtQ5K);
++                const auto& kp = L.exp_gate_up.fmt == kWFmtQ4K ? R.k.prefill_up_q4k : R.k.prefill_up_q5k;
++                R.q.dispatch(prefill ? kp : check ? kc : ku, uka, true, ff / (uka.single_pass ? 4u : 8u), max_tasks, 1, prefill ? 512 : 256);
+ 
+                 const auto& kd = (L.exp_down.fmt == kWFmtQ6K) ? R.k.moe_dn_grp_f32_q6k_q8
+                                : (L.exp_down.fmt == kWFmtQ5K) ? (L.sh_down.fmt == kWFmtQ5K ? R.k.moe_dn_grp_f32_q5k_q5k : R.k.moe_dn_grp_f32_q5k_q8)
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -1181,12 +1181,14 @@
+                            sh_wq, sh_wh, sh_wd,
+                            addr(xq.data()), addr(xd.data()), addr(xs.data()),
+                            addr(tasks.data()), addr(&n_tasks), addr(grp_h.data()), 0, 0, ff, 0};
+-            for (uint32_t single : {0u, 1u, 2u}) {
+-                if (single == 2 && mode == 2) continue;
+-                gka.single_pass = single != 0;
++            for (uint32_t single : {0u, 1u, 2u, 3u}) {
++                if (single >= 2 && mode == 2) continue;
++                gka.single_pass = single == 1 || single == 2;
+                 std::fill(grp_h.begin(), grp_h.end(), NAN);
+-                emu::launch(ff / (single ? 4u : 8u), n_tasks + 4u, 1, 256, [&] {
+-                    if (single == 2 && mode == 0) vj_q4_check_up_q4k(gka);
++                emu::launch(ff / (gka.single_pass ? 4u : 8u), n_tasks + 4u, 1, single == 3 ? 512 : 256, [&] {
++                    if (single == 3 && mode == 0) vj_q4_prefill_up_q4k(gka);
++                    else if (single == 3) vj_q4_prefill_up_q5k(gka);
++                    else if (single == 2 && mode == 0) vj_q4_check_up_q4k(gka);
+                     else if (single == 2) vj_q4_check_up_q5k(gka);
+                     else if (mode == 0) vj_q4_moe_up_grp_f32_q4k_q8(gka);
+                     else if (mode == 1) vj_q4_moe_up_grp_f32_q5k_q8(gka);

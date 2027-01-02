@@ -1,0 +1,81 @@
+{
+  "error": null,
+  "reasons": [
+    "test duration complete"
+  ],
+  "load_seconds": 606.8445117859999,
+  "samples": 621,
+  "requests": [
+    {
+      "request": 0,
+      "seconds": 73.97909246699987,
+      "ttft_s": 62.60766525500003,
+      "content_events": 488
+    },
+    {
+      "request": 1,
+      "seconds": 73.82689800899993,
+      "ttft_s": 63.25443549500005,
+      "content_events": 488
+    },
+    {
+      "request": 2,
+      "seconds": 74.7622192020001,
+      "ttft_s": 63.153773882999985,
+      "content_events": 485
+    },
+    {
+      "request": 3,
+      "seconds": 73.98519236799984,
+      "ttft_s": 63.014031929999874,
+      "content_events": 484
+    },
+    {
+      "request": 4,
+      "seconds": 73.85614136599997,
+      "ttft_s": 63.01088444600009,
+      "content_events": 489
+    },
+    {
+      "request": 5,
+      "seconds": 72.28936171199985,
+      "ttft_s": 62.81732298799989,
+      "content_events": 480
+    },
+    {
+      "request": 6,
+      "seconds": 73.48541621999993,
+      "ttft_s": 62.86689394199993,
+      "content_events": 484
+    },
+    {
+      "request": 7,
+      "seconds": 73.6624545919999,
+      "ttft_s": 62.86629808999987,
+      "content_events": 488
+    },
+    {
+      "request": 8,
+      "seconds": 15.556480027999896,
+      "ttft_s": null,
+      "content_events": 0
+    }
+  ],
+  "stop_returncode": 0,
+  "peak_temps": [
+    56.0,
+    74.0,
+    60.0,
+    65,
+    62,
+    44
+  ],
+  "rpm_range": [
+    1634,
+    3358
+  ],
+  "duty_range": [
+    45.88235294117647,
+    74.90196078431373
+  ]
+}

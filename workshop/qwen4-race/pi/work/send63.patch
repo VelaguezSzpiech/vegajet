@@ -1,0 +1,427 @@
+--- a/ops/kernels/q4/q4_dev.hiph
++++ b/ops/kernels/q4/q4_dev.hiph
+@@ -251,6 +251,33 @@
+     return v;
+ }
+ 
++// A 16-output raw producer owns four triples and two pairs, all at the
++// existing exchange addresses. Permute the row *requests*, not the stored
++// matrices, so all batch sizes continue sharing one weight allocation.
++__device__ __forceinline__ uint32_t producer_row(uint32_t group, uint32_t i) {
++    if (i < 12) return ((group>>6)*3 + (i>>2))*256u + (group&63u)*4u + (i&3u);
++    return (6u + ((i-12u)>>1))*256u + group*2u + (i&1u);
++}
++
++__device__ __forceinline__ void send_cells(const ProducerCells& dst, const float* values) {
++    const uint32_t i = threadIdx.x, group = blockIdx.x;
++    if (i >= 6) return;
++    auto bits = [](float x) {
++        const _Float16 h = static_cast<_Float16>(x);
++        return uint64_t(__builtin_bit_cast(uint16_t,h));
++    };
++    const uint32_t cell = i < 4 ? group*4u+i : 512u+group*2u+i-4u;
++    const uint32_t start = i < 4 ? i : 12u+i-4u;
++    const uint64_t value = bits(values[start]) | (bits(values[start+(i < 4 ? 4u : 2u)])<<16) |
++                           ((i < 4 ? bits(values[start+8]) : 0ull)<<32) | (uint64_t(dst.tag&65535u)<<48);
++#ifdef Q4_EMU
++    dst.peer0[cell] = dst.peer1[cell] = value;
++#else
++    __builtin_nontemporal_store(value, dst.peer0+cell);
++    __builtin_nontemporal_store(value, dst.peer1+cell);
++#endif
++}
++
+ __device__ __forceinline__ float apply_epilogue(float v, uint32_t flags) {
+     if (flags & kGemvScaleQuarter) v *= 0.25f;
+     if (flags & kGemvSilu) v = silu_dev(v);
+--- a/ops/kernels/q4/q4_abi.hpp
++++ b/ops/kernels/q4/q4_abi.hpp
+@@ -470,8 +470,17 @@
+     uint32_t pad0;
+ };
+ 
+-// Fused BAR0 self-validating cell AllReduce (ar_cells<2>) + HC combine + next-site grouped RMSNorm/Q8.
+-// Grid: (M, 1, 1), block: 1024 threads (supports M = 1..32 with zero flag overhead!).
++// Optional raw producer epilogue: two remote banks for this rank and tag.
++struct ProducerCells {
++    uint64_t* peer0;
++    uint64_t* peer1;
++    uint32_t tag;
++    uint32_t pad;
++};
++struct SendOutKA { GemvKA gemv; ProducerCells cells; };
++
++// Self-validating BAR0 cells + HC combine + next-site grouped RMSNorm/Q8.
++// Grid: (4, M, 1), block: 256 threads.
+ struct ArHcCombineKA {
+     vegajet::m5n::AllreduceKA ar;
+     HcCombineKA hc;
+@@ -589,6 +598,7 @@
+     uint32_t exp_fmt;  // kWFmtQ5K or kWFmtQ6K
+     uint32_t sh_fmt;   // kWFmtQ8 or kWFmtQ5K
+ };
++struct SendDownKA { MoeDownKKA down; ProducerCells cells; };
+ 
+ struct LmHeadQ6KKA {
+     uint64_t wq;       // [voc_local, 1024] uint8
+--- a/ops/kernels/q4/vj_q4_hc_ple.hip
++++ b/ops/kernels/q4/vj_q4_hc_ple.hip
+@@ -934,7 +934,7 @@
+ // Grid: (4 streams, M), block: 256 threads. Group s sends a quarter of row m's cells and reads all of them: thread t needs the values
+ // i * 256 + t, i = 0..7, which are the two values of the cells k * 256 + t, k = 0..3. No group waits for another one on its card.
+ // Ahead: the residual and the next norm's weights are read while the cells travel, not after the wait.
+-template<bool Ahead>
++template<bool Ahead, bool Sent = false>
+ __device__ __forceinline__ void ar_hc_combine_impl(const ArHcCombineKA& a) {
+     __shared__ float s_part[4];
+     const uint32_t s = blockIdx.x, m = blockIdx.y, ltid = threadIdx.x;
+@@ -968,7 +968,7 @@
+     auto bits = [](float x) { const _Float16 h = static_cast<_Float16>(x); uint16_t b; __builtin_memcpy(&b, &h, 2); return uint32_t(b); };
+     auto value = [](uint32_t b) { const uint16_t u = uint16_t(b); _Float16 h; __builtin_memcpy(&h, &u, 2); return static_cast<float>(h); };
+     const uint32_t row = m * 1024u + ltid;
+-    {
++    if constexpr (!Sent) {
+         // Cell: tag, then three fp16 values of the same thread. Groups 0..2 send values 3s..3s+2, group 3 sends nothing.
+         // One card has eight PCIe lanes: with 32 rows the time is the number of bytes.
+         float x = v[0], y = v[1], z = v[2];
+@@ -1058,5 +1058,6 @@
+     }
+ }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_ar_hc_combine(const ArHcCombineKA a) { ar_hc_combine_impl<false>(a); }
++extern "C" __global__ __launch_bounds__(256) void vj_q4_ar_hc_receive(const ArHcCombineKA a) { ar_hc_combine_impl<false,true>(a); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_ar_hc_ahead(const ArHcCombineKA a) { ar_hc_combine_impl<true>(a); }
+ #endif
+--- a/ops/kernels/q4/vj_q4_gemv.hip
++++ b/ops/kernels/q4/vj_q4_gemv.hip
+@@ -893,12 +893,14 @@
+ // One activation tile shared by four output waves. Load it first so
+ // LDS writes need not wait for the two cold weight stripes. All waves
+ // participate through the barrier, including a partial final group.
+-template<class Matrix>
++template<bool Send = false, class Matrix>
+ __device__ __forceinline__ void tile1_q8(const Matrix& seg, const int8_t* xq, const float* xd,
+-                                        uint32_t wg, uint32_t cols) {
++                                        uint32_t wg, uint32_t cols, ProducerCells cells = {}) {
++    __shared__ float values[Send ? 16 : 1];
+     __shared__ uint4 q[128];
+     __shared__ float d[64];
+-    const uint32_t t = threadIdx.x, lane = t & 63u, r = wg*4u + Q4_UNIFORM(t>>6);
++    const uint32_t t = threadIdx.x, lane = t & 63u, wave = Q4_UNIFORM(t>>6);
++    const uint32_t r = Send ? producer_row(wg,wave) : wg*4u + wave;
+     const uint32_t row = r < seg.rows ? r : 0u;
+     const Srd sq = make_srd(VJ_GLOBAL_PTR(const void, seg.wq), seg.rows * cols);
+     const Srd sd = make_srd(VJ_GLOBAL_PTR(const void, seg.wd), seg.rows * (cols >> 4));
+@@ -916,7 +918,7 @@
+     if (t*16u < cols) q[t] = x;
+     if (t*32u < cols) d[t] = scale;
+     __syncthreads();
+-    if (r >= seg.rows) return;
++    if (!Send && r >= seg.rows) return;
+     float v = fmaf(f16_bits_to_f32(s0)*d[lane>>1], float(dot16_q8_i32(w0, q[lane])), 0.f);
+     if (high) v = fmaf(f16_bits_to_f32(s1)*d[(lane>>1)+32u], float(dot16_q8_i32(w1, q[lane+64u])), v);
+     v = vjred::sum64_dpp(v);
+@@ -925,7 +927,17 @@
+         float* dst = VJ_GLOBAL_PTR(float, seg.y) + r;
+         if (seg.flags & kGemvAdd) *dst += y;
+         else *dst = y;
++        if constexpr (Send) values[wave] = y;
+     }
++    if constexpr (Send) {
++        __syncthreads();
++        send_cells(cells, values);
++    }
++}
++
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_send_out(const SendOutKA ka) {
++    const auto& a = ka.gemv;
++    tile1_q8<true>(a, VJ_GLOBAL_PTR(const int8_t,a.xq), VJ_GLOBAL_PTR(const float,a.xd), blockIdx.x, a.cols, ka.cells);
+ }
+ 
+ extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_out1_tile(const GemvKA a) {
+--- a/ops/kernels/q4/vj_q4_kquant.hip
++++ b/ops/kernels/q4/vj_q4_kquant.hip
+@@ -832,8 +832,9 @@
+ // TP3, one token, ff=160/192. Each of nine waves loads one slot's
+ // weights for eight outputs. Quantize only that slot while loads are in
+ // flight. Keep the final nine FMAs in slot order (not a tree).
+-template<uint32_t Fmt, uint32_t Tiles = 1, bool FullWave = false, bool SharedQ5 = false, bool Packed = false>
+-__device__ __forceinline__ void moe_down_slots(const MoeDownKKA& a) {
++template<uint32_t Fmt, uint32_t Tiles = 1, bool FullWave = false, bool SharedQ5 = false, bool Packed = false, bool Send = false>
++__device__ __forceinline__ void moe_down_slots(const MoeDownKKA& a, ProducerCells cells = {}) {
++    __shared__ float values[Send ? 16 : 1];
+     __shared__ uint4 q[9][12];
+     __shared__ float d[9][6], dots[9][8*Tiles], weights[9];
+     __shared__ int32_t sums[9][6];
+@@ -890,7 +891,8 @@
+     uint4 lo[Tiles]{}, hi[Tiles]{};
+     uint32_t meta[Tiles]{};
+ #pragma unroll
+-    for (uint32_t i=0; i<Tiles; ++i) load(first+i*8u, lo[i], hi[i], meta[i]);
++    for (uint32_t i=0; i<Tiles; ++i)
++        load(Send ? producer_row(blockIdx.x,j+i*8u) : first+i*8u, lo[i], hi[i], meta[i]);
+     Q4_SCHED_BARRIER();
+ #pragma unroll
+     for (uint32_t i = 0; !Packed && i < 192u; i += 64u) {
+@@ -924,9 +926,20 @@
+         float result = 0.f;
+ #pragma unroll
+         for (uint32_t s = 0; s < 9u; ++s) result = fmaf(weights[s], dots[s][lane], result);
+-        VJ_GLOBAL_PTR(float, a.out)[blockIdx.x * (8u*Tiles) + lane] = result;
++        const uint32_t row = Send ? producer_row(blockIdx.x,lane) : blockIdx.x*(8u*Tiles)+lane;
++        VJ_GLOBAL_PTR(float, a.out)[row] = result;
++        if constexpr (Send) values[lane] = result;
++    }
++    if constexpr (Send) {
++        static_assert(Tiles == 2);
++        __syncthreads();
++        send_cells(cells,values);
+     }
+ }
++extern "C" __global__ __launch_bounds__(576) void vj_q4_send_down_q5k(const SendDownKA a) { moe_down_slots<kWFmtQ5K,2,true,false,false,true>(a.down,a.cells); }
++extern "C" __global__ __launch_bounds__(576) void vj_q4_send_down_q6k(const SendDownKA a) { moe_down_slots<kWFmtQ6K,2,true,false,false,true>(a.down,a.cells); }
++extern "C" __global__ __launch_bounds__(576) void vj_q4_send_pack_q5k(const SendDownKA a) { moe_down_slots<kWFmtQ5K,2,true,false,true,true>(a.down,a.cells); }
++extern "C" __global__ __launch_bounds__(576) void vj_q4_send_pack_q6k(const SendDownKA a) { moe_down_slots<kWFmtQ6K,2,true,false,true,true>(a.down,a.cells); }
+ extern "C" __global__ __launch_bounds__(576) void vj_q4_pack_down_q5k(const MoeDownKKA a) { moe_down_slots<kWFmtQ5K,2,true,false,true>(a); }
+ extern "C" __global__ __launch_bounds__(576) void vj_q4_pack_down_q6k(const MoeDownKKA a) { moe_down_slots<kWFmtQ6K,2,true,false,true>(a); }
+ extern "C" __global__ __launch_bounds__(576) void vj_q4_draft_slots(const MoeDownKKA a) { moe_down_slots<kWFmtQ5K,2,true,true>(a); }
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -28,7 +28,8 @@
+     vjhsa::Kernel out1_full, out1_tile, set1_tile, set1_eight, set8_pair, set16_pair, gemv_set_m1_q8, gemv_set_m1_q4, gemv_set_m4_q8, gemv_set_m8_q8, gemv_set_m16_q8, gemv_set_m4_q4;
+     vjhsa::Kernel hc_full8, hc_down_quad4, draft_norm, norm_q8, hc_down_epi, hc_stripe1, hc_up_streams, hc_up_mix_q8, hc_up_mix_q4, hc_up_mix_m4_q8, hc_up_mix_m4_q4, hc_up_mix_m8_q8, hc_up_mix_m8_q4, hc_combine;
+     vjhsa::Kernel ple_gate, ple_conv, mtp_add_streams, lm_head_q8, lm_head_q4, lm_head_m4_q8, lm_head_m4_q4, lm_head_m8_q8, lm_head_m8_q4, argmax_final, allreduce;
+-    vjhsa::Kernel rollback_conv, ar_hc_combine;
++    vjhsa::Kernel rollback_conv, ar_hc_combine, ar_hc_receive, send_out;
++    vjhsa::Kernel send_down_q5k, send_down_q6k, send_pack_q5k, send_pack_q6k;
+     vjhsa::Kernel site_out, site_out_ar, site_moe_q5k, site_moe_ar_q5k, site_moe_q6k, site_moe_ar_q6k;
+     vjhsa::Kernel lin_conv_check8, lin_conv_check, lin_conv, lin_l2, lin_gdn_m1, lin_gdn, lin_gdn_verify, lin_norm, lin_conv_gdn_m1;
+     vjhsa::Kernel full_prep, full_prep_fused, idx_pool, qsa_score, qsa_blocks, qsa_prefill, qsa_select, sparse_scores, sparse_values, full_attn, dense_scores, dense_values, attn_scores, scores_six, attn_values, values_pairs, values_check, values_first;
+@@ -115,6 +116,12 @@
+         argmax_final = L("vj_q4_hc_ple", "vj_q4_argmax_final");
+         allreduce = L("vj_q4_hc_ple", "vj_q4_allreduce");
+         rollback_conv = L("vj_q4_hc_ple", "vj_q4_rollback_conv");
++        ar_hc_receive = L("vj_q4_hc_ple", "vj_q4_ar_hc_receive");
++        send_out = L("vj_q4_gemv", "vj_q4_send_out");
++        send_down_q5k = L("vj_q4_kquant", "vj_q4_send_down_q5k");
++        send_down_q6k = L("vj_q4_kquant", "vj_q4_send_down_q6k");
++        send_pack_q5k = L("vj_q4_kquant", "vj_q4_send_pack_q5k");
++        send_pack_q6k = L("vj_q4_kquant", "vj_q4_send_pack_q6k");
+         ar_hc_combine = L("vj_q4_hc_ple", std::getenv("VJ_Q4_OLD_EXCHANGE") ? "vj_q4_ar_hc_combine" : "vj_q4_ar_hc_ahead");
+ 
+         site_out = L("vj_q4_tp3_fused", "vj_q4_out_hc_down_m1_q8");
+@@ -739,7 +746,7 @@
+     // Fused BAR0 Cell AllReduce (ranks=3) + HC Combine + Next-Site Grouped RMSNorm/Q8 in ONE launch!
+     // Eliminates 80 launches/step on TP=3 and cuts BAR0 roundtrips in half via self-validating 8B cells.
+     template <class NextNormFn>
+-    void dispatch_ar_hc_combine(uint32_t M, NextNormFn&& next_norm_for_rank) {
++    void dispatch_ar_hc_combine(uint32_t M, NextNormFn&& next_norm_for_rank, bool sent = false) {
+         if (ranks == 1u) {
+             auto& R = rs[0];
+             HcCombineKA c{R.res_hc, R.blk_out, R.inject, next_norm_for_rank(0u), R.xn, R.xq, R.xd, R.xs, M, cfg.rms_eps};
+@@ -754,7 +761,7 @@
+             ka.hc = {R.res_hc, R.blk_out, R.inject, next_norm_for_rank(r), R.xn, R.xq, R.xd, R.xs, M, cfg.rms_eps};
+             // The cells are uncached VRAM and every access bypasses the L1, so no cache has to be flushed for the other cards.
+             // Measured: 0.3 ms less per token and 0.25 ms per check of 4, but 1 ms more with 32 rows, which keep the system scope.
+-            R.q.dispatch(R.k.ar_hc_combine, ka, true, kHc, M, 1, 256, 0, M > 8u);
++            R.q.dispatch(sent ? R.k.ar_hc_receive : R.k.ar_hc_combine, ka, true, kHc, M, 1, 256, 0, M > 8u);
+         }
+     }
+ 
+@@ -816,8 +823,17 @@
+         }
+     }
+ 
++    // All three producers peek at the next exchange. Only the matching
++    // consumer advances ar_tag; prepared steps therefore keep the same
++    // tag count, reset threshold and alternating banks as before.
++    ProducerCells producer_cells(uint32_t rank) {
++        vegajet::m5n::AllreduceKA ar{};
++        set_cells(ar, rank, 1u, ar_tag);
++        return {ar.tx[rank == 0 ? 1 : 0], ar.tx[rank == 2 ? 1 : 2], ar.tag, 0};
++    }
++
+     // skip_down: the merged launch does the product with exp_down.
+-    void dispatch_moe(RankState& R, const DevLayer& L, uint32_t M, bool skip_down = false) {
++    void dispatch_moe(RankState& R, const DevLayer& L, uint32_t M, bool skip_down = false, bool send = false) {
+         const bool can_grp = !one_row(M, kMultiMoe) && !(L.exp_gate_up.fmt == kWFmtQ8 || L.exp_down.fmt == kWFmtQ8);
+         static const bool join = !std::getenv("VJ_Q4_OLD_PLAN") && !std::getenv("VJ_Q4_ROUTER_CHECK");
+         static const bool pack8 = !std::getenv("VJ_Q4_OLD_PLAN8") && !std::getenv("VJ_Q4_OLD_PACKED_PLAN");
+@@ -947,7 +963,13 @@
+             const auto& kd = (L.exp_down.fmt == kWFmtQ6K) ? R.k.moe_down_f32_q6k_q8
+                            : (L.sh_down.fmt == kWFmtQ5K ? R.k.moe_down_f32_q5k_q5k : R.k.moe_down_f32_q5k_q8);
+             static const bool draft_slots = !std::getenv("VJ_Q4_OLD_DRAFT_SLOTS");
+-            if (packed) {
++            if (send) {
++                const bool q6 = L.exp_down.fmt == kWFmtQ6K;
++                const auto& kernel = packed ? (q6 ? R.k.send_pack_q6k : R.k.send_pack_q5k)
++                                            : (q6 ? R.k.send_down_q6k : R.k.send_down_q5k);
++                SendDownKA arg{dka, producer_cells(R.w.shard.rank)};
++                R.q.dispatch(kernel, arg, true, kD/16u, 1, 1, 576);
++            } else if (packed) {
+                 R.q.dispatch(L.exp_down.fmt == kWFmtQ6K ? R.k.pack_down_q6k : R.k.pack_down_q5k, dka, true, kD/16u, 1, 1, 576);
+             } else if (draft_slots && (ff == 160u || ff == 192u) && L.exp_down.fmt == kWFmtQ5K && L.sh_down.fmt == kWFmtQ5K) {
+                 R.q.dispatch(R.k.draft_slots, dka, true, kD / 16u, 1u, 1, 576);
+@@ -1109,6 +1131,23 @@
+             const bool fused_prev_norm = (il > 0 && !do_ple);
+             const DevLayer& L0 = rs[0].w.layers[il];
+             const bool merge_out = can_merge_out(is_full ? L0.full_o : L0.lin_out, &L0.hc_ffn, M);
++            // Decide for the entire rank set before recording any packets.
++            // A receive-only consumer is legal only if every peer sends.
++            static const bool push = !std::getenv("VJ_Q4_OLD_PRODUCER") && !std::getenv("VJ_Q4_OLD_EXCHANGE");
++            static const bool push_out = !std::getenv("VJ_Q4_OLD_SEND_OUT");
++            static const bool push_down = !std::getenv("VJ_Q4_OLD_SEND_DOWN") && !std::getenv("VJ_Q4_OLD_SLOTS");
++            const bool raw = push && !merge_sites && ranks == 3 && M == 1 && !verify_mode && compute_logits;
++            bool send_out = raw && push_out && one_row(M, kMultiGemv);
++            bool send_down = raw && push_down && one_row(M, kMultiMoe) && cfg.top_k == 8u;
++            if (raw) for (uint32_t r = 0; r < ranks; ++r) {
++                const auto& l = rs[r].w.layers[il];
++                const auto& o = is_full ? l.full_o : l.lin_out;
++                send_out &= o.fmt == kWFmtQ8 && o.rows == kD && o.cols >= 1024 && o.cols <= 2048;
++                const uint32_t ff = rs[r].w.shard.ff;
++                send_down &= (ff == 160 || ff == 192) && l.sh_down.fmt == kWFmtQ8 &&
++                    (l.exp_gate_up.fmt == kWFmtQ4K || l.exp_gate_up.fmt == kWFmtQ5K) &&
++                    (l.exp_down.fmt == kWFmtQ5K || l.exp_down.fmt == kWFmtQ6K);
++            }
+ 
+             for (uint32_t r = 0; r < ranks; ++r) {
+                 auto& R = rs[r];
+@@ -1161,7 +1200,6 @@
+                         R.q.dispatch(verify_mode ? R.k.lin_gdn_verify : R.k.lin_gdn, lka, true, 32u * R.w.shard.lin_v, n_seqs, 1, 64);
+                         R.q.dispatch(R.k.lin_norm, lka, true, R.w.shard.lin_v, M, 1, 128);
+                     }
+-                    if (!merge_out) dispatch_gemv(R, L.lin_out, 0, R.attn_xq, R.attn_xd, R.attn_xs, R.blk_out, M, vdim_loc, kD, true);
+                 } else {
+                     dispatch_gemv_set(R, {{&L.full_q_gate, R.full_qg}, {&L.full_k, R.full_k}, {&L.full_v, R.full_v}},
+                                       R.mixed, R.mix_xq, R.mix_xd, R.mix_xs, M, kD, true);
+@@ -1186,7 +1224,13 @@
+                                     reinterpret_cast<uint64_t>(R.d_seq_ids), reinterpret_cast<uint64_t>(R.d_positions),
+                                     M, R.w.shard.full_q, R.w.shard.full_q0, max_seq, cfg.idx_budget, 0};
+                     dispatch_full_attn(R, faka, need_qsa_score, !fused_prep);
+-                    if (!merge_out) dispatch_gemv(R, L.full_o, 0, R.attn_xq, R.attn_xd, R.attn_xs, R.blk_out, M, R.w.shard.full_q * 256u, kD, true);
++                }
++                const auto& o = is_full ? L.full_o : L.lin_out;
++                if (send_out) {
++                    SendOutKA arg{{o.wq,o.wd,R.attn_xq,R.attn_xd,R.attn_xs,R.blk_out,kD,o.cols,1,o.cols,kD,kWFmtQ8,0,1}, producer_cells(r)};
++                    R.q.dispatch(R.k.send_out, arg, true, kD/16, 1, 1, 1024);
++                } else if (!merge_out) {
++                    dispatch_gemv(R, o, 0, R.attn_xq, R.attn_xd, R.attn_xs, R.blk_out, M, o.cols, kD, true);
+                 }
+             }
+             if (!is_full) ++lin_i; else ++full_i;
+@@ -1196,7 +1240,7 @@
+                 dispatch_merged_site([&](uint32_t r) { const auto& L = rs[r].w.layers[il]; return is_full ? &L.full_o : &L.lin_out; },
+                                      [&](uint32_t r) -> const DevLayer& { return rs[r].w.layers[il]; }, [&](uint32_t r) { return &rs[r].w.layers[il].hc_ffn; });
+             else
+-                dispatch_ar_hc_combine(M, [&](uint32_t r) { return rs[r].w.layers[il].hc_ffn.norm; });
++                dispatch_ar_hc_combine(M, [&](uint32_t r) { return rs[r].w.layers[il].hc_ffn.norm; }, send_out);
+ 
+             const bool next_is_ple = cfg.has_ple && (il + 1u == cfg.ple_layer);
+             const bool fuse_next = (il + 1u < cfg.n_layers && !next_is_ple);
+@@ -1210,7 +1254,7 @@
+                 auto& R = rs[r];
+                 const auto& L = R.w.layers[il];
+                 dispatch_hc_mix(R, L.hc_ffn, M, false, merge_out); // norm already fused above!
+-                dispatch_moe(R, L, M, merge_moe);
++                dispatch_moe(R, L, M, merge_moe, send_down);
+             }
+ 
+             if (merge_moe)
+@@ -1219,7 +1263,7 @@
+                 dispatch_ar_hc_combine(M, [&](uint32_t r) -> uint64_t {
+                 return fuse_next ? rs[r].w.layers[il + 1u].hc_attn.norm
+                                  : (il + 1u == cfg.n_layers ? rs[r].w.hc_head.norm : 0ull);
+-            });
++            }, send_down);
+             have_mix = merge_moe && next_mix(0u);
+         }
+ 
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -183,6 +183,47 @@
+     std::puts("test_emu_bf16_exact: BIT-EXACT PASS");
+ }
+ 
++// Independent decoder for the original exchange wire format. Poison the
++// unused quarter and both guard cells, and verify both peers separately.
++struct SendTest {
++    uint64_t a[1026]{}, b[1026]{};
++    ProducerCells dst{a+1,b+1,63999u,0};
++    void check(const float* ref) const {
++        assert(!a[0] && !b[0] && !std::memcmp(a,b,sizeof(a)));
++        for (uint32_t lane = 0; lane < 256; ++lane) {
++            for (uint32_t i = 0; i < 3; ++i) {
++                uint64_t word = uint64_t(dst.tag)<<48;
++                for (uint32_t j = 0; j < 3 && i*3+j < 8; ++j) {
++                    const _Float16 h = static_cast<_Float16>(ref[(i*3+j)*256+lane]);
++                    word |= uint64_t(__builtin_bit_cast(uint16_t,h))<<(16*j);
++                }
++                assert(a[1+i*256+lane] == word);
++            }
++        }
++        for (uint32_t i = 769; i < 1026; ++i) assert(!a[i]);
++    }
++};
++
++static void test_send_out() {
++    for (uint32_t k : {1280u,1536u}) {
++        auto w = synth_qmat(kD,k,kWFmtQ8,8111,.03f);
++        auto x = synth_f32(k,8112,-1.f,1.f);
++        std::vector<int8_t> q(k);
++        std::vector<float> d(k/32), ref(kD), out(kD,NAN);
++        std::vector<int32_t> s(k/32);
++        quantize_act(x.data(),k,q.data(),d.data(),s.data());
++        GemvKA a{addr(w.wq.data()),addr(w.wd.data()),addr(q.data()),addr(d.data()),addr(s.data()),
++                 addr(ref.data()),kD,k,1,k,kD,kWFmtQ8,0,1};
++        emu::launch(kD/4,1,1,256,[&] { vj_q4_gemv_m1_q8(a); });
++        SendTest cells;
++        a.y = addr(out.data());
++        SendOutKA ka{a,cells.dst};
++        emu::launch(kD/16,1,1,1024,[&] { vj_q4_send_out(ka); });
++        assert(!std::memcmp(out.data(),ref.data(),kD*sizeof(float)));
++        cells.check(ref.data());
++    }
++}
++
+ static void test_emu_tile16() {
+     constexpr uint32_t rows = 29, ys = 32;
+     for (uint32_t k : {1280u, 1536u, 2048u}) {
+@@ -1821,6 +1862,23 @@
+                         else vj_q4_slots_full_q6k(one);
+                     });
+                     assert(!std::memcmp(ref_out.data(), wide.data(), kD*sizeof(float)));
++                    auto check_send = [&](bool packed) {
++                        SendTest cells;
++                        SendDownKA ka{one,cells.dst};
++                        std::fill(wide.begin(),wide.end(),NAN);
++                        emu::launch(kD/16,1,1,576,[&] {
++                            if (packed) {
++                                if (!mode) vj_q4_send_pack_q5k(ka);
++                                else vj_q4_send_pack_q6k(ka);
++                            } else {
++                                if (!mode) vj_q4_send_down_q5k(ka);
++                                else vj_q4_send_down_q6k(ka);
++                            }
++                        });
++                        assert(!std::memcmp(ref_out.data(),wide.data(),kD*sizeof(float)));
++                        cells.check(ref_out.data());
++                    };
++                    check_send(false);
+                     pack_ref(h_f32.data());
+                     one.h_xq = addr(rq.data()); one.h_xd = addr(rd.data()); one.h_xs = addr(rs.data());
+                     std::fill(wide.begin(), wide.end(), NAN);
+@@ -1829,6 +1887,7 @@
+                         else vj_q4_pack_down_q6k(one);
+                     });
+                     assert(!std::memcmp(ref_out.data(), wide.data(), kD*sizeof(float)));
++                    check_send(true);
+                 } else {
+                     emu::launch(kD / 16u, 1u, 1, 256, [&] {
+                         if (mode == 0) vj_q4_moe_down_f32_q5k_q8(one);
+@@ -1909,6 +1968,7 @@
+     test_emu_gemv_q8_q4();
+     test_emu_gemv_m4_exact();
+     test_emu_bf16_exact();
++    test_send_out();
+     test_emu_tile16();
+     test_emu_hc_streams();
+     test_emu_hc_and_ple();

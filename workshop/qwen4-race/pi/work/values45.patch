@@ -1,0 +1,87 @@
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -32,5 +32,5 @@
+     vjhsa::Kernel site_out, site_out_ar, site_moe_q5k, site_moe_ar_q5k, site_moe_q6k, site_moe_ar_q6k;
+     vjhsa::Kernel lin_conv_check, lin_conv, lin_l2, lin_gdn_m1, lin_gdn, lin_gdn_verify, lin_norm, lin_conv_gdn_m1;
+-    vjhsa::Kernel full_prep, full_prep_fused, idx_pool, qsa_score, full_attn, dense_scores, dense_values, attn_scores, attn_values;
++    vjhsa::Kernel full_prep, full_prep_fused, idx_pool, qsa_score, full_attn, dense_scores, dense_values, attn_scores, attn_values, values_first;
+     vjhsa::Kernel router_pair, router_logits, router_logits_pair8, router_logits_m8, router_topk, router_fused_m1, router_wave, router_fused_m4;
+     vjhsa::Kernel moe_up_q4_q8, moe_up_q4_q4, moe_up_q8_q8;
+@@ -131,4 +131,5 @@
+         attn_scores = L("vj_q4_full_attn", "vj_q4_attn_scores");
+         attn_values = L("vj_q4_full_attn", "vj_q4_attn_values");
++        values_first = L("vj_q4_full_attn", "vj_q4_values_first");
+ 
+         router_logits = L("vj_q4_moe", "vj_q4_router_logits");
+@@ -965,5 +966,7 @@
+             AttnSplitKA ka{a, R.dense_scores, R.attn_partial, R.attn_done};
+             R.q.dispatch(R.k.attn_scores, ka, true, a.q_heads, a.M, kDenseScoreGroups, 256);
+-            R.q.dispatch(R.k.attn_values, ka, true, a.q_heads, a.M, a.M >= 4u ? kAttnParts / 4u : kAttnParts, 256);
++            static const bool ahead = !std::getenv("VJ_Q4_OLD_VALUES1");
++            R.q.dispatch(ahead && a.M == 1u ? R.k.values_first : R.k.attn_values, ka, true,
++                         a.q_heads, a.M, a.M >= 4u ? kAttnParts / 4u : kAttnParts, 256);
+             return;
+         }
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -496,5 +496,8 @@
+         std::fill(part.begin(), part.end(), NAN);
+         emu::launch(H, k.M, kDenseScoreGroups, 256, [&] { vj_q4_attn_scores(ka); });
+-        emu::launch(H, k.M, k.M >= 4u ? kAttnParts / 4u : kAttnParts, 256, [&] { vj_q4_attn_values(ka); });
++        emu::launch(H, k.M, k.M >= 4u ? kAttnParts / 4u : kAttnParts, 256, [&] {
++            if (k.M == 1u) vj_q4_values_first(ka);
++            else vj_q4_attn_values(ka);
++        });
+         for (uint32_t v : done) assert(v == 0u);
+     };
+--- a/ops/kernels/q4/vj_q4_full_attn.hip
++++ b/ops/kernels/q4/vj_q4_full_attn.hip
+@@ -549,5 +549,5 @@
+ // score maximum and completion atomic. Keep the 32 separate partials and
+ // their original FMA order even when fewer groups are launched.
+-template<uint32_t P>
++template<uint32_t P, bool Ahead = false>
+ __device__ __forceinline__ void attn_values_impl(const AttnSplitKA& ka) {
+     __shared__ float s_w[4];
+@@ -560,5 +560,18 @@
+     const uint32_t need = (n + 3u) >> 2, parts = need < kAttnParts ? need : kAttnParts;
+     const float* scores = VJ_GLOBAL_PTR(const float, ka.scores) + row * kDenseScoreStride;
+-
++    const uint32_t sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m];
++    const uint16_t* values = VJ_GLOBAL_PTR(const uint16_t, a.v_cache) + uint64_t(sid) * a.max_seq * 512u + ((a.q_head0 + h) >> 3) * 256u + tid;
++    // The first four values and their scores do not depend on the maximum.
++    float sv[4], vv[4];
++    if constexpr (Ahead) {
++        static_assert(P == 1);
++#pragma unroll
++        for (uint32_t u = 0; u < 4; ++u) {
++            const uint32_t i = z * 4u, k = i + u < n ? i + u : i;
++            sv[u] = scores[k];
++            vv[u] = f16_bits_to_f32(values[R.token(k) * 512u]);
++        }
++        Q4_SCHED_BARRIER();
++    }
+     float mx = -3.40282347e+38f;
+ #pragma unroll 1
+@@ -570,9 +583,12 @@
+     mx = fmaxf(fmaxf(s_w[0], s_w[1]), fmaxf(s_w[2], s_w[3]));
+ 
+-    const uint32_t sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m];
+-    const uint16_t* values = VJ_GLOBAL_PTR(const uint16_t, a.v_cache) + uint64_t(sid) * a.max_seq * 512u + ((a.q_head0 + h) >> 3) * 256u + tid;
+     float accum[P] = {};
++    if constexpr (Ahead) {
++#pragma unroll
++        for (uint32_t u = 0; u < 4; ++u)
++            accum[0] = fmaf(z*4u + u < n ? expf(sv[u] - mx) : 0.f, vv[u], accum[0]);
++    }
+ #pragma unroll 1
+-    for (uint32_t base = z * P * 4u; base < n; base += 4u * kAttnParts) {
++    for (uint32_t base = z * P * 4u + (Ahead ? 4u * kAttnParts : 0u); base < n; base += 4u * kAttnParts) {
+ #pragma unroll
+       for (uint32_t p = 0; p < P; ++p) {
+@@ -627,4 +643,5 @@
+ }
+ 
++extern "C" __global__ __launch_bounds__(256) void vj_q4_values_first(const AttnSplitKA ka) { attn_values_impl<1, true>(ka); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_attn_values(const AttnSplitKA ka) {
+     if (ka.attn.M >= 4u) attn_values_impl<4>(ka);

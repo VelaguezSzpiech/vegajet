@@ -1,0 +1,51 @@
+diff --git a/ops/kernels/q4/vj_q4_hc_ple.hip b/ops/kernels/q4/vj_q4_hc_ple.hip
+index 232f2a93..583990e6 100644
+--- a/ops/kernels/q4/vj_q4_hc_ple.hip
++++ b/ops/kernels/q4/vj_q4_hc_ple.hip
+@@ -308,6 +308,8 @@ __device__ __forceinline__ void hc_up_streams(const HcUpMixKA& a) {
+                          active && !lane ? VJ_GLOBAL_PTR(int32_t, a.out_xs) + m*64u+blockIdx.x : nullptr);
+     }
+ }
++// Issue the output half-wave's four residual reads before the gate join.
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_gate_first(const HcUpMixKA a) { hc_up_streams<1, true, true>(a); }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_raw_first(const HcUpMixKA a) { hc_up_streams<1, true>(a); }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_up_streams(const HcUpMixKA a) { hc_up_streams<1>(a); }
+ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_gate_first_m4(const HcUpMixKA a) { hc_up_streams<4, true, true>(a); }
+diff --git a/tests/test_q4_tp3.cpp b/tests/test_q4_tp3.cpp
+index 4e1b6e2c..578ed790 100644
+--- a/tests/test_q4_tp3.cpp
++++ b/tests/test_q4_tp3.cpp
+@@ -213,14 +213,17 @@ int main() {
+                 HcUpMixKA ref{addr(uq), addr(ud), addr(x.lo), rows == 260u ? addr(inject) : 0u, addr(x.xn),
+                               addr(mixed), addr(q), addr(scales), addr(sums), 1u, rows, kWFmtQ8, 0};
+                 emu::launch(64, 1, 1, 256, [&] { vj_q4_hc_up_mix_q8(ref); });
+-                if (!kind && cards == 1) {
++                if (!kind && cards == 1) for (bool overlap : {false, true}) {
+                     float y[kD]{}, yd[64]{}, yi[4]{};
+                     int8_t yq[kD]{};
+                     int32_t ys[64]{};
+                     auto fast = ref;
+                     fast.out_f32 = addr(y); fast.out_xq = addr(yq); fast.out_xd = addr(yd); fast.out_xs = addr(ys);
+                     fast.inject = ref.inject ? addr(yi) : 0;
+-                    emu::launch(64, 1, 1, 1024, [&] { vj_q4_hc_raw_first(fast); });
++                    emu::launch(64, 1, 1, 1024, [&] {
++                        if (overlap) vj_q4_hc_gate_first(fast);
++                        else vj_q4_hc_raw_first(fast);
++                    });
+                     if (memcmp(mixed, y, sizeof y) || memcmp(q, yq, sizeof yq) || memcmp(scales, yd, sizeof yd) ||
+                         memcmp(sums, ys, sizeof ys) || (ref.inject && memcmp(inject, yi, sizeof yi))) {
+                         fprintf(stderr, "stream parallel mismatch rows=%u\n", rows);
+diff --git a/tools/q4/q4_runtime.hpp b/tools/q4/q4_runtime.hpp
+index 7389803e..b51949a9 100644
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -80,7 +80,8 @@ struct KernelSet {
+ 
+         norm_q8 = L("vj_q4_hc_ple", "vj_q4_norm_q8");
+         hc_down_epi = L("vj_q4_hc_ple", "vj_q4_hc_down_epi");
+-        hc_up_streams = L("vj_q4_hc_ple", std::getenv("VJ_Q4_OLD_HC1") ? "vj_q4_hc_up_streams" : "vj_q4_hc_raw_first");
++        hc_up_streams = L("vj_q4_hc_ple", std::getenv("VJ_Q4_OLD_HC1") ? "vj_q4_hc_up_streams" :
++                            std::getenv("VJ_Q4_OLD_GATE1") ? "vj_q4_hc_raw_first" : "vj_q4_hc_gate_first");
+         hc_up_mix_q8 = L("vj_q4_hc_ple", "vj_q4_hc_up_mix_q8");
+         hc_up_mix_q4 = L("vj_q4_hc_ple", "vj_q4_hc_up_mix_q4");
+         hc_up_mix_m4_q8 = L("vj_q4_hc_ple", std::getenv("VJ_Q4_OLD_HC4") ? "vj_q4_hc_up_mix_m4_q8" :

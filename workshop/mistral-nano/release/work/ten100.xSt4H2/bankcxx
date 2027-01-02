@@ -1,0 +1,4 @@
+set -eu
+export TMPDIR="$PWD"
+sed -e 's/ -Wall / -Wall -Ibank /' -e '<email> objs/\*.o@bank/tools/m5n/vj_m5n_engine.cpp "$src/core/gguf_reader.cpp"@' -e 's@out/trial@out/../n32bank/vj_m5n_engine@' btrial >bprod
+bash bprod

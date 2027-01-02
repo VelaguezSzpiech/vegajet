@@ -1,0 +1,61 @@
+{
+ "claim": "sparse attention half below the mirrored limit: query norm, q_b, k_b, attend and values in one launch",
+ "baseline_us": 1295.7,
+ "forecast_us": 827.9,
+ "inputs": [
+  {
+   "value": 1295.7,
+   "label": "MEASURED",
+   "source": "gate/math_engine/catalogs/critpath_hy41/pos66_m1.txt: the five launches, 12 of 42 layers"
+  },
+  {
+   "value": 69.0,
+   "label": "MEASURED",
+   "source": "attn/work/cards/n3.log: slowest arm, rounded up"
+  }
+ ],
+ "refuted_if": "whole step with switch attn saves less than half of step_us_saved, or logits differ from the plain arm beyond the FP16 cache effect",
+ "checks": {
+  "correct": "tests/test_hy41_synth_flow.cpp --arm attn --pair 1, limit 1e-6; tools/hy41_sparse_probe.cpp on the emulator, 10 positions, worst 7.1e-7",
+  "addresses": "same test with guard pages; hy41_sparse_probe --cpu"
+ },
+ "impact": {
+  "rows": 1,
+  "parts": [
+   {
+    "op": "q_b",
+    "block": "q_b",
+    "layers": 12,
+    "delta_us": 21.05
+   },
+   {
+    "op": "k_b",
+    "block": "k_b",
+    "layers": 12,
+    "delta_us": 18.4
+   },
+   {
+    "op": "values",
+    "block": "values",
+    "layers": 12,
+    "delta_us": 10.64
+   },
+   {
+    "op": "query_norm",
+    "block": "query_norm",
+    "layers": 12,
+    "delta_us": 4.9
+   },
+   {
+    "op": "attend",
+    "block": "attend",
+    "layers": 12,
+    "delta_us": -16.01
+   }
+  ],
+  "step_us_saved": 467.8
+ },
+ "cpu_check": {
+  "log": "attn/work/flow42.log"
+ }
+}

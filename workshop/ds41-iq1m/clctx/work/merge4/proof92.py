@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""proof92.py [LOG]: writes clctx/src/proofs/chat-slots92-1m. Numbers: sweep91b.log (dry runs, real Cache), chat-auto-1m, logs cs1_s36 to cs4_s36. LOG = CPU checks."""
+import json,sys
+from pathlib import Path
+D=Path('/srv/dev/projects/ds41-iq1m/clctx/src/proofs/chat-slots92-1m'); D.mkdir(exist_ok=True); s=1540.0; base=13908.907889629425
+ref=("One load with nothing named: chats of cs1_s36 (short, behind the kept state p1m = 1,047,552 words, short again), check of the state of every chat. Refuted if the program does not name 92 slots (36 full + 56 small) as default with normal matrices; or a short message is not read with the 8-bit bundle, or the 1,200 words of chat 1 or chat 3 at less than 490 words/s "
+"(547 to 603 MEASURED in chat2, chat4win and chatlong with 36 slots); or a state check fails (KL at most 0.15 nats, gap at most 0.5), short and behind 1M; or the short chat behind it is not as before; or the lowest free memory is under 64 MiB on a card; or behind 1M, at the same mix of rows, the wait for RAM experts is not at least 1,000 us per draft step lower than the mean of cs1_s36 and cs4_s36 "
+"(other loads, p8 matrices): these rules decide the run, program clctx/work/merge4/chatfast_read.py. The forecast itself is refuted if that mean lies outside of its range of 1,400 to 1,700 us.")
+c={'log':sys.argv[1]} if len(sys.argv)>1 else {'none':'the build comes with this proof'}
+p={'claim':"Default of --chat: 92 expert slots per card (36 full + 56 small) instead of 36, matrices as they are, so that messages up to 4,096 words of context are still read with the 8-bit bundle. That reading keeps 144.2 MB of Engram matrices per card, therefore 92 and not the 140 of chat-auto-1m (140 would pass the limit by 55 MB on card 0, DERIVED). Reserve as in chat-auto-1m plus these matrices: 900.5 MB. "
+"FORECAST at 1,047,744 words: 1,540 us less waiting for RAM experts per draft step, range 1,400 to 1,700. Simulated share 0.71 of the saving MEASURED for 64+124 slots (3,517 us per step in comb1m, 4,326 us over four places) = 2,483 to 3,054 us, times 0.56: the same method gave 3,081 to 3,789 us (middle 3,435) for 140 slots, "
+"and the two pairs of chat-auto-1m MEASURED 1,792 and 2,039 us (mean 1,916). Near 1M only: in short chats the K/V area lends 808 slots.",
+'baseline_us':base,'forecast_us':base-s/3,'inputs':[
+{'name':'wait for RAM experts per draft step, us, 36 slots and 64+124, same steps, 1,047,744 words','label':'MEASURED','value':[5506,1989],'source':'clprefill/work/cards/comb1m_a.log, comb1m_b.log; clctx/work/slots16k/forecast.log'},
+{'name':'saving 36 to 64+124 at the row mix of the 188-slot arm, us per step, four places of real prose; kernels also differ (p8), other loads','label':'DERIVED','value':[4333,4936,3167,4868],'source':'clctx/work/chatslots/waits.log'},
+{'name':'SIMULATED MB on the slowest link per step: 36, 36+56, 48+92, 64+124 slots','label':'DERIVED','value':[89.1,44.2,33.3,25.5],'source':'clctx/work/merge4/sweep91b.log, clctx/work/chatslots/forecast.log (real Cache, routes of p12k)'},
+{'name':'less waiting per step in real chats behind 1M, us, 140 against 36 slots, two pairs of chat-auto-1m; source of the factor 0.56 (mean 1,916 of 3,435 forecast)','label':'MEASURED','value':[1792,2039],'source':'clctx/work/cards/cs1_s36.log, cs2_auto.log, cs3_auto.log, cs4_s36.log'},
+{'name':'lowest free card memory with 140 slots and p8, bytes','label':'MEASURED','value':89436160,'source':'clctx/work/cards/cs3_auto.log'},
+{'name':'Engram matrices of the 8-bit reading per card, bytes','label':'DERIVED','value':144179200,'source':'4 x shard_room() in core/ds41_iq1m_tile.hpp; line DERIVED tile buffers of the dry run'}],
+'iron_rule':[['ram-prove','--model','ds41_iq1m_tp3','--proposal','p.json']],
+'impact':{'rows':3,'parts':[{'op':'ram_expert_slots_chat','mechanism':'placement','block':['copies and publishing'],'layers':40,'delta_us':s/40}],'step_us_saved':s},
+'cpu_check':c,'active':r'^MEASURED SPEC-SLOTS chat2-message2 chat: usable 92 per card of 92 92 92 in card memory','screen':{'none':'Every expert is split over three cards and the waits come from the whole model writing at 1,047,744 words; one card can show neither. No kernel is new.'},'refuted_if':ref}
+j={'id':'chat-slots92-1m','before':{'rows':3,'layer_overhead_us':800.0},'after':{'rows':3,'layer_overhead_us':800-s/40},'evidence':{'rows':{'label':'DERIVED','source':'median of the draft passes'},'layer_overhead_us':{'label':'DERIVED','source':'1,540 us less waiting for RAM experts (0.56 of 2,483 to 3,054), spread over 40 layers'}},'refuted_if':ref}
+(D/'proof.json').write_text(json.dumps(p,indent=1)+'\n'); (D/'p.json').write_text(json.dumps(j,indent=1)+'\n'); (D/'PROOF.md').write_text('# chat-slots92-1m: more expert slots in a chat, 8-bit reading kept\n\n- '+p['claim']+'\n- Refuted if: '+ref+'\n')

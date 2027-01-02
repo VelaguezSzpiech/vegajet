@@ -1,0 +1,22 @@
+set -eu
+gpuq verify
+B=/srv/dev-bulk/builds/m5n/fast
+R=/srv/dev-bulk/builds/m5n/release
+T=/srv/dev/opt/therock-7.12
+export VJ_ALLOW_GPU=1 LD_LIBRARY_PATH="$T/lib" TMPDIR="$B/joint/pmc/tmp"
+name=$1; mode=$2; shift 2
+target="$B/joint/pmc/results/$name"
+mkdir -p "$target"
+cd "$B/joint/solo"
+for arm in "$@"; do
+ sha256sum --quiet -c "$arm.sha256"
+ for i in 4 8 512 1280 1536 1600 1632 4096;do
+  k=down;n=3072;if ((i<10));then k=up;n=1024;fi
+  grep -q 'exact' "$arm-$i.log"
+  echo "TEST $arm $i"
+  a=("./cold-$arm-$k" "$R/work" "$i" real "$n")
+  if [[ $mode == pmc ]]; then
+   "$T/bin/rocprofv3" --output-format csv --output-directory "$target/$arm-$i" --output-file "nano" --kernel-include-regex '(base4|base8|reduce4|reduce8|solo4|solo8|solo_down)' --kernel-iteration-range 3-5 --pmc SQ_WAVES SQ_INSTS_VMEM_RD SQ_INSTS_VALU SQ_INSTS_LDS TCC_HIT TCC_MISS GRBM_COUNT -- "${a[@]}"
+  else "${a[@]}";fi
+ done
+done

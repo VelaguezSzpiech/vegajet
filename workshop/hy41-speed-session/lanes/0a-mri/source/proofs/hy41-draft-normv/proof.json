@@ -1,0 +1,57 @@
+{
+ "claim": "Whole three-card DFly2.1 draft step: float4-load, one-barrier wave-shuffle norm twins (vj_hy41_draft_normv, vj_hy41_draft_normFv, and strided vj_hy41_draft_normSv for the lc hidden norms) replace the scalar 8-barrier tree norm on 22 launches per step; same per-element arithmetic, deterministic reduction, normFv bit-identical to normv+normv and normSv bit-identical to normv rows; separate arm sw.normv, baseline kernels unchanged.",
+ "baseline_us": 3255,
+ "forecast_us": 3145,
+ "inputs": [
+  {
+   "value": 3255.4,
+   "label": "MEASURED",
+   "source": "draft/work/cards/whole10.log arm best6+tail3 case0 pos1 median 3255.4 us (long 3975.5)"
+  },
+  {
+   "value": 324.3,
+   "label": "MEASURED",
+   "source": "whole10 COST short card0: 29 norm launches total 324.3 us; M=7 n=3072 9.6-15.5 us, M=1 n=3072 10.0-12.2 us, M=7 n=1024 4.96-5.28 us"
+  },
+  {
+   "value": 22,
+   "label": "DERIVED",
+   "source": "normv-eligible launches: 2 initial + (in_norm+q_a_norm+normF)*5 + final_norm + NormS strided twin (normSv) + 3 tail embed norms"
+  },
+  {
+   "value": 110,
+   "label": "ESTIMATE",
+   "source": "22 launches x conservative 5 us saved (float4 chunks 12->3 loads/pass, one barrier/sum vs 8; measured per-launch times above)"
+  }
+ ],
+ "iron_rule": [
+  [
+   "inspect",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "all"
+  ]
+ ],
+ "refuted_if": "best6+tail3+normv is not at least 60 us faster than best6+tail3 at pos1 or pos2048, or any checked tokens/conf/cards differ, or stored-row verifier fails limits 2e-5/5e-5",
+ "impact": {
+  "rows": 7,
+  "parts": [
+   {
+    "op": "draft_normv",
+    "layers": 22,
+    "delta_us": 5
+   }
+  ],
+  "step_us_saved": 110
+ },
+ "checks": {
+  "correct": "tests/test_hy41_draft_emu.cpp normv add+sum relL2 2.68e-8..6.46e-8 vs double (M=7/1, n=3072/1024); normFv bit-identical to normv+normv and relL2 <=8.64e-8; normSv strided relL2 5.94e-8 vs double, bit-identical to normv rows, stride holes untouched; hy41_fp_check normFv vs normv, normv vs norm and normSv vs normv PASS same rounding kinds/mode (work/fpcheck_normfv.log, work/fpcheck_normsv.log); emustep15 two consecutive whole 3-card steps 4 arms (125/125/120/120 launches) all scratch/embeddings/caches equal after every aligned launch PASS; program16 PASS; stored-row verifier limits unchanged 2e-5/5e-5",
+  "addresses": "tests/test_hy41_draft_addr.cpp 17 arms incl normv/normSv both cases x 3 cards x stamped/plain PASS 41892 launches / 178080 addresses (work/addrcheck19.log); normv/normFv/normSv n%4, out_stride%4 and 16-byte alignment enforced, all x/add/w/out/sum_out/residual/w_post/w_mlp inside card allocations; negatives rejected"
+ },
+ "cpu_check": {
+  "log": "draft/work/gpu-cpu.log"
+ }
+}

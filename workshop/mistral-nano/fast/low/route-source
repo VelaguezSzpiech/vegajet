@@ -1,0 +1,40 @@
+from pathlib import Path
+p=Path('ops/kernels/m5n/vj_m5n_route.hip')
+s=p.read_text()
+s=s.replace('void pick_row_fast(', 'uint32_t pick_row_fast(')
+s=s.replace('    }\n}\n\nextern "C" __global__ __launch_bounds__(64)', '''    }
+    return my_id;
+}
+
+#ifndef M5N_DIRECT_ONLY
+extern "C" __global__ __launch_bounds__(64)''')
+s+='''#endif
+#if defined(M5N_DIRECT_ONLY) || defined(M5N_DIRECT_PROBE)
+// Low-M alternative. One contiguous record per (row, selected expert).
+// Expert order stays in the original top-10 order and the gather remains
+// identical. Separate records trade away cross-row weight sharing to avoid
+// a second dispatch. Outputs live in the regular compact buffers.
+#ifndef M5N_ROUTE_WAVES
+#define M5N_ROUTE_WAVES 1
+#endif
+struct DirectRoute { RouterArgs router; uint32_t rows; };
+static_assert(sizeof(DirectRoute)==72);
+extern "C" __global__ __launch_bounds__(64*M5N_ROUTE_WAVES)
+__attribute__((amdgpu_num_vgpr(48))) void vj_m5n_direct_route(const DirectRoute a){
+    const unsigned row=blockIdx.x*M5N_ROUTE_WAVES+(threadIdx.x>>6);
+    if(row>=a.rows)return;
+    const unsigned l=M5N_LANE;
+    const auto& r=a.router;
+    const unsigned id=pick_row_fast(r.logits,r.bias,r.ids,r.w,r.scale,row,l);
+    if(l<10){
+        const unsigned p=(row<<3)+(row<<1)+l;
+        auto& dst=r.items[p];
+        dst.expert=id;dst.ntok=1;dst.tok[0]=row;dst.pad[0]=p;
+        r.tokref[p]=p;
+    }
+    if(!row && !l)*r.nitems=(a.rows<<3)+(a.rows<<1);
+}
+#endif
+'''
+assert 'return my_id;' in s
+p.write_text(s)

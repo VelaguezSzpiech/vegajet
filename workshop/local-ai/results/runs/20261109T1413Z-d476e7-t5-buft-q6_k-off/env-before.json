@@ -1,0 +1,311 @@
+{
+ "time_utc": "2026-11-09T14:13:27Z",
+ "host": "workstation",
+ "kernel": "7.0.0-42-generic",
+ "os": "Ubuntu 24.04.5 LTS",
+ "uptime_s": 12108.47,
+ "rocm": "6.4.1-83",
+ "amdgpu_module": null,
+ "cpu": {
+  "model": "AMD Ryzen Threadripper 1920X 12-Core Processor",
+  "threads": 24,
+  "governors": [
+   "performance"
+  ],
+  "driver": "acpi-cpufreq",
+  "boost": "1",
+  "mhz_min_med_max": [
+   2903.03,
+   3682,
+   3693.82
+  ],
+  "temps_c": {
+   "k10temp0.Tctl": 80.62,
+   "k10temp0.Tdie": 53.62,
+   "k10temp0.Tccd1": 73.25,
+   "k10temp1.Tctl": 75.0,
+   "k10temp1.Tdie": 48.0
+  },
+  "loadavg": "3.33 3.18 5.74 5/4093 124446",
+  "smt": "on"
+ },
+ "memory": {
+  "total_gib": 62.67,
+  "available_gib": 46.49,
+  "swap_used_gib": 0.0,
+  "hugepages_total": 0,
+  "thp": "always [madvise] never",
+  "memlock_soft": 8411602944,
+  "memlock_hard": 8411602944,
+  "dimms": [
+   {
+    "Size": "16 GB",
+    "Locator": "DIMM 1",
+    "Type": "DDR4",
+    "Speed": "Unknown",
+    "Part Number": "CMK32GX4M2B3000C15  ",
+    "Configured Memory Speed": "Unknown"
+   },
+   {
+    "Size": "16 GB",
+    "Locator": "DIMM 1",
+    "Type": "DDR4",
+    "Speed": "Unknown",
+    "Part Number": "CMK32GX4M2B3000C15  ",
+    "Configured Memory Speed": "Unknown"
+   },
+   {
+    "Size": "8 GB",
+    "Locator": "DIMM 0",
+    "Type": "DDR4",
+    "Speed": "Unknown",
+    "Part Number": "KF3200C16D4/8GX     ",
+    "Configured Memory Speed": "Unknown"
+   },
+   {
+    "Size": "8 GB",
+    "Locator": "DIMM 1",
+    "Type": "DDR4",
+    "Speed": "Unknown",
+    "Part Number": "KF3200C16D4/8GX     ",
+    "Configured Memory Speed": "Unknown"
+   },
+   {
+    "Size": "8 GB",
+    "Locator": "DIMM 0",
+    "Type": "DDR4",
+    "Speed": "Unknown",
+    "Part Number": "KF3200C16D4/8GX     ",
+    "Configured Memory Speed": "Unknown"
+   },
+   {
+    "Size": "8 GB",
+    "Locator": "DIMM 1",
+    "Type": "DDR4",
+    "Speed": "Unknown",
+    "Part Number": "KF3200C16D4/8GX     ",
+    "Configured Memory Speed": "Unknown"
+   }
+  ]
+ },
+ "amd_gpus": [
+  {
+   "bdf": "<pci-0b>",
+   "vendor_device": "0x1002:0x66a1",
+   "driver": "amdgpu",
+   "vbios": "113-D1631711-100",
+   "pcie": [
+    {
+     "bdf": "<pci-00>",
+     "cur_speed": "8.0 GT/s PCIe",
+     "cur_width": "16",
+     "max_speed": "8.0 GT/s PCIe",
+     "max_width": "16"
+    },
+    {
+     "bdf": "<pci-09>",
+     "cur_speed": "8.0 GT/s PCIe",
+     "cur_width": "16",
+     "max_speed": "16.0 GT/s PCIe",
+     "max_width": "16"
+    },
+    {
+     "bdf": "<pci-0a>",
+     "cur_speed": "16.0 GT/s PCIe",
+     "cur_width": "16",
+     "max_speed": "16.0 GT/s PCIe",
+     "max_width": "16"
+    },
+    {
+     "bdf": "<pci-0b>",
+     "cur_speed": "16.0 GT/s PCIe",
+     "cur_width": "16",
+     "max_speed": "16.0 GT/s PCIe",
+     "max_width": "16"
+    }
+   ],
+   "dpm_level": "auto",
+   "sclk": {
+    "active": "1: 930Mhz *",
+    "levels": [
+     "0: 925Mhz ",
+     "1: 930Mhz *",
+     "2: 1032Mhz ",
+     "3: 1143Mhz ",
+     "4: 1282Mhz ",
+     "5: 1386Mhz ",
+     "6: 1485Mhz ",
+     "7: 1606Mhz ",
+     "8: 1725Mhz"
+    ]
+   },
+   "mclk": {
+    "active": "0: 350Mhz *",
+    "levels": [
+     "0: 350Mhz *",
+     "1: 800Mhz ",
+     "2: 1000Mhz"
+    ]
+   },
+   "fclk": {
+    "active": "0: 550Mhz *",
+    "levels": [
+     "0: 550Mhz *",
+     "1: 610Mhz ",
+     "2: 690Mhz ",
+     "3: 760Mhz ",
+     "4: 870Mhz ",
+     "5: 960Mhz ",
+     "6: 1080Mhz ",
+     "7: 1278Mhz"
+    ]
+   },
+   "socclk": {
+    "active": "0: 309Mhz *",
+    "levels": [
+     "0: 309Mhz *",
+     "1: 523Mhz ",
+     "2: 566Mhz ",
+     "3: 618Mhz ",
+     "4: 680Mhz ",
+     "5: 755Mhz ",
+     "6: 850Mhz ",
+     "7: 971Mhz"
+    ]
+   },
+   "pcie_dpm": {
+    "active": "1: 8.0GT/s, x16 773Mhz *",
+    "levels": [
+     "0: 2.5GT/s, x16 80Mhz ",
+     "1: 8.0GT/s, x16 773Mhz *"
+    ]
+   },
+   "power_profile": "0 BOOTUP_DEFAULT*:",
+   "vram_total_mib": 32752.0,
+   "vram_used_mib": 472.03,
+   "gtt_used_mib": 67.7,
+   "busy_pct": 0.0,
+   "hwmon": "hwmon7",
+   "temps_c": {
+    "edge": 36.0,
+    "junction": 38.0,
+    "mem": 38.0
+   },
+   "power_w": 15.0,
+   "power_cap_w": 100.0,
+   "power_cap_max_w": 225.0,
+   "sclk_mhz": 927.0,
+   "mclk_mhz": 350.0,
+   "gfx_act_pct": 0,
+   "umc_pct": 0,
+   "mm_pct": null,
+   "sock_power_w": null
+  }
+ ],
+ "nvidia_gpus": [
+  {
+   "name": "NVIDIA GeForce RTX 3070",
+   "driver_version": "615.71.09",
+   "pstate": "P5",
+   "clocks.sm": "495",
+   "clocks.mem": "5001",
+   "clocks.max.sm": "2100",
+   "clocks.max.mem": "7001",
+   "power.draw": "45.71",
+   "power.limit": "240.00",
+   "temperature.gpu": "55",
+   "utilization.gpu": "39",
+   "utilization.memory": "29",
+   "memory.used": "1380",
+   "memory.total": "8192",
+   "pcie.link.gen.current": "2",
+   "pcie.link.width.current": "16",
+   "pcie.link.gen.max": "3",
+   "fan.speed": "0"
+  }
+ ],
+ "nvidia_pcie": [
+  [
+   {
+    "bdf": "<pci-40>",
+    "cur_speed": "5.0 GT/s PCIe",
+    "cur_width": "16",
+    "max_speed": "8.0 GT/s PCIe",
+    "max_width": "16"
+   },
+   {
+    "bdf": "<pci-43>",
+    "cur_speed": "5.0 GT/s PCIe",
+    "cur_width": "16",
+    "max_speed": "16.0 GT/s PCIe",
+    "max_width": "16"
+   }
+  ]
+ ],
+ "fans": {
+  "it8686.fan1": {
+   "rpm": 658.0,
+   "pwm": 109.0,
+   "pwm_enable": "1"
+  },
+  "it8686.fan2": {
+   "rpm": 0.0,
+   "pwm": 70.0,
+   "pwm_enable": "2"
+  },
+  "it8686.fan3": {
+   "rpm": 0.0,
+   "pwm": 70.0,
+   "pwm_enable": "2"
+  },
+  "it8686.fan4": {
+   "rpm": 0.0,
+   "pwm": 70.0,
+   "pwm_enable": "2"
+  },
+  "it8686.fan5": {
+   "rpm": 971.0,
+   "pwm": 81.0,
+   "pwm_enable": "1"
+  },
+  "it8792.fan1": {
+   "rpm": 0.0,
+   "pwm": 115.0,
+   "pwm_enable": "1"
+  },
+  "it8792.fan2": {
+   "rpm": 1184.0,
+   "pwm": 56.0,
+   "pwm_enable": "1"
+  },
+  "it8792.fan3": {
+   "rpm": 0.0,
+   "pwm": 100.0,
+   "pwm_enable": "1"
+  }
+ },
+ "services": {
+  "mi50-guard": "active",
+  "mi50-fan-curve": "active",
+  "fan-quiet": "active",
+  "guard_heartbeat_age_s": 0.3,
+  "tripped": null,
+  "no_gpu_stop": false,
+  "gpu_lease": null
+ },
+ "storage": [],
+ "engines": [
+  {
+   "path": "$HOME/local-ai/run/bench/minexpert",
+   "exists": true,
+   "sha256": "be1c23875c434b0925c7ba7f172a8b184d1f569949a2ceb6ae932f77d45925fd",
+   "bytes": 27264
+  }
+ ],
+ "images": [
+  {
+   "image": "sha256:518cb8e6d34c833a4fac0062b9f451254ab550ffbf8bf429109c167710bda52c",
+   "id": "sha256:518cb8e6d34c833a4fac0062b9f451254ab550ffbf8bf429109c167710bda52c"
+  }
+ ]
+}

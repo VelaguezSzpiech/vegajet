@@ -1,0 +1,61 @@
+from pathlib import Path
+p=Path("ops/kernels/m5n/vj_m5n_route.hip")
+s=p.read_text()
+a=s.index('    const unsigned row=blockIdx.x*M5N_ROUTE_WAVES')
+b=s.index('\n}\n#endif',a)
+s=s[:a]+'''#if M5N_DIRECT_GROUPED
+    // A row selects ten distinct experts. A four-bit mask per expert is
+    // therefore sufficient to group every appearance across up to four rows.
+    // One wave handles prefix sums and emits the compact token lists.
+    static_assert(M5N_ROUTE_WAVES>=1 && M5N_ROUTE_WAVES<=4);
+    __shared__ unsigned mask[512],chosen[40],offset[512];
+    const unsigned i=threadIdx.x,row=i>>6,l=M5N_LANE;
+    const auto& r=a.router;
+    for(unsigned j=i;j<512;j+=M5N_ROUTE_WAVES*64)mask[j]=0;
+    __syncthreads();
+    if(row<a.rows){
+        const unsigned id=pick_row_fast(r.logits,r.bias,r.ids,r.w,r.scale,row,l);
+        if(l<10){
+            chosen[(row<<3)+(row<<1)+l]=id;
+            atomicOr(&mask[id],1u<<row);
+        }
+    }
+    __syncthreads();
+    const unsigned edges=a.rows*10;
+    unsigned id=0,local=0;
+    if(i<64){
+        bool valid=i<edges;
+        id=valid?chosen[i]:0;
+        const unsigned bits=valid?mask[id]:0;
+        const unsigned before=bits&((1u<<div10_fast(i))-1);
+        local=__popc(before);
+        bool head=valid && !before;
+        const unsigned cnt=__popc(bits);
+        const auto heads=wave_ballot(head);
+        const unsigned gid=__popcll(heads&((1ull<<l)-1));
+        unsigned prefix=head?cnt:0;
+#pragma unroll
+        for(unsigned k=1;k<64;k*=2){
+            unsigned prev=__shfl_up(prefix,k,64);
+            if(l>=k)prefix+=prev;
+        }
+        if(!i)*r.nitems=__popcll(heads);
+        if(head){
+            auto& dst=r.items[gid];
+            dst.expert=id;dst.ntok=cnt;
+            offset[id]=dst.pad[0]=prefix-cnt;
+            unsigned packed=0;
+#pragma unroll
+            for(unsigned k=0;k<4;++k){
+                if(bits&(1u<<k))packed|=k<<(8*__popc(bits&((1u<<k)-1)));
+            }
+            dst.tok[0]=packed&65535u;
+            dst.tok[1]=packed>>16;
+        }
+    }
+    __syncthreads();
+    if(i<edges)r.tokref[i]=offset[id]+local;
+#else
+'''+s[a:b]+'''
+#endif'''+s[b:]
+p.write_text(s)

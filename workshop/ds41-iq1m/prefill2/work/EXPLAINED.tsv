@@ -1,0 +1,1 @@
+sl1d_db1	12-25 02:02	CPU bounds check rejected layer 0 hot expert weight (552960 B) under shared holder because Tile lacked read-only imported_hot_va(r) span; adding add_import/weight_in and detached-hot CPU bounds test in Cycle 3

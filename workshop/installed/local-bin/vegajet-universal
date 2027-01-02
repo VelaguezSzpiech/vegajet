@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+root=/srv/dev/opt/vegajet-universal/846b9c5
+export VEGAJET_HSACO_DIR="$root/hsaco"
+exec "$root/vegajet" "$@"

@@ -4,6 +4,7 @@ Open a parent guide for the routing table, or go straight to a reference. Delega
 
 | Parent guide | References |
 |---|---|
+| [vegajet-offline-testing](vegajet-offline-testing/SKILL.md) | No MI50? Start here: [guide](../../docs/OFFLINE_TESTING.md) · [simulator](../../tools/irongate/README.md) |
 | [vegajet-mi50-runtime](vegajet-mi50-runtime/SKILL.md) | [BAR0 and TP=3](vegajet-mi50-runtime/references/bar0-tp3.md) · [DS4.1 lessons](vegajet-mi50-runtime/references/ds41-and-lessons.md) · [MTP and speculative decode](vegajet-mi50-runtime/references/mtp-and-spec.md) · [GGUF and kernel ABI](vegajet-mi50-runtime/references/gguf-kquant-abi.md) |
 | [vegajet-workflow-and-mri](vegajet-workflow-and-mri/SKILL.md) | [Worker contract](vegajet-workflow-and-mri/references/offline-gate.md) · [Fast debug loop](vegajet-workflow-and-mri/references/fast-debug-loop.md) · [MRI swarm loop](vegajet-workflow-and-mri/references/mri-swarm-loop.md) · [Verification and debugging](vegajet-workflow-and-mri/references/verification-and-debugging.md) · [Skill maintenance](vegajet-workflow-and-mri/references/self-healing-skills.md) |
 | [amd-mi50-hip-kernels](amd-mi50-hip-kernels/SKILL.md) | [gfx906 ISA](amd-mi50-hip-kernels/references/gfx906-mi50-isa.md) · [GPU architecture](amd-mi50-hip-kernels/references/gpu-architecture-fundamentals.md) · [HIP tuning](amd-mi50-hip-kernels/references/hip-kernel-optimization.md) · [CUDA to HIP](amd-mi50-hip-kernels/references/moat-cuda-to-rocm.md) |

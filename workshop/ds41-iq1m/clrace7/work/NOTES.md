@@ -1,0 +1,10 @@
+# NOTES clrace7
+## State at the user's reset, 25 December (track order: TRACK.md). No card run, nothing wired into the engine, nothing proved
+- Idea: six-row Down with ONE 16-byte local read per 8 weights (64 KB table of ready half-precision weights), rows of an expert share it, host-made plan for the 16 waves (IqDownSixPlan). Switch bit 49 was given back.
+- MEASURED (mega14 trace, 1,200 tokens, six rows): down_rows IQ1_S 90.7 us x 26; 73 us at 12 experts, 107 at 31. Down IQ1_M 166, IQ2_XS 160 us x 4 each (old kernels, before downtyped).
+- SIMULATED only (3d90b9a1ce3b), layer 4, 22 experts / 36 rows, all bit-equal to down_m6 or down_rows, add=0 only: down_rows 84.7; a19 (plan made in the kernel) 80.0; e19 (d6b.hip: host plan, explicit wait) 65.9; f19 (d6c.hip: up to 3 rows per read, shared strips through card memory) 64.2 us. About 20 us x 26 = 0.5 ms per six-row step, DERIVED. Target of half (45 us) NOT reached.
+- Limits: local memory 39 us and arithmetic 37 us of the 64, so about 50 us is what this structure can give (ESTIMATE). Rest is waiting: table barrier at 7.4 us, uneven waves 6.5 us, final sums 3 to 5 us.
+- Open risk: scalar loads (UPDATE 157): about 138,000 lines per launch (DERIVED), 33 us at 2.4 lines per cycle.
+- Finding: scalar and local loads share one counter; without s_waitcnt(0xC07F) at the START of a step, the compiler waits for the requests just issued. In b1 -> e19 both this and other things changed, its own share was not simulated.
+- Untested: h19e* / g19e* (staggered start, plan weight 60, atomic before the sums), current d6c.hip + down_probe2 (separate count and sums pointers; compiled h19e* still have the OLD arguments, probe down_probe_old). IQ1_M and IQ2_XS versions still spill at three rows. work/r1: dn1/dn2 (one-row Down with the explicit wait), gu2 (one-row gate/up): compiled, never simulated.
+- Next if called: 1. work/r1 and h19 in the simulator, 2. single-card test of f19 against down_rows, 3. only then wiring (plan at kDescLutOff, sums in csa_ws, counters need their own zeroed 1,280 bytes).

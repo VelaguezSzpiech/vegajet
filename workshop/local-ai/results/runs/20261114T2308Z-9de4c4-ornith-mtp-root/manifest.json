@@ -1,0 +1,365 @@
+{
+  "id": "20261114T2308Z-9de4c4-ornith-mtp-root",
+  "session": "9de4c4",
+  "purpose": "MTP break-even: n-max 1/2/3 vs none, at 1K and 16K depth, f16 KV",
+  "kind": "benchmark",
+  "uses_gpu": true,
+  "hypothesis": null,
+  "baseline_run": null,
+  "model": [
+    "$MNT/ai-active/LocalAI/models/ornith122b-ad-d4/Ornith-122B-AD-D4.gguf"
+  ],
+  "engine": [
+    "$HOME/src/llamacpp-gfx906-furnace/build-iq/bin/llama-server"
+  ],
+  "image": [],
+  "configs": [],
+  "context_tokens": 32768,
+  "flags_note": "-ngl 999 -sm layer -ts 1/1 -fa on -ctk f16 -ctv f16 ; spec none|mtp n1|n2|n3",
+  "mode": "wrapped",
+  "status": "done",
+  "started_utc": "2026-11-14T23:08:08Z",
+  "finished_utc": "2026-11-14T23:15:58Z",
+  "duration_s": 470.5,
+  "exit_code": 0,
+  "host": "workstation",
+  "command": [
+    "flock",
+    "-w",
+    "900",
+    "run/gpu.lock",
+    "bash",
+    "run/ornith-mtp-root-9de4c4.sh"
+  ],
+  "results": {
+    "none_p1k": 50.95,
+    "none_p16k": 45.29,
+    "n1_p1k": 44.14,
+    "n1_p16k": 41.29,
+    "n2_p1k": 39.93,
+    "n2_p16k": 43.55,
+    "n3_p1k": 41.2,
+    "n3_p16k": 38.03,
+    "mean_len_n1": 1.92,
+    "mean_len_n2": 2.44,
+    "mean_len_n3": 2.69
+  },
+  "correctness": null,
+  "verdict": "MTP loses at EVERY depth and n-max with f16 KV, and the pass-cost ratio is depth-INDEPENDENT: n1 2.22@1K vs 2.11@16K, n2 3.11 vs 2.54, n3 3.33 vs 3.20. So the overhead is a FIXED per-pass cost, not attention - my earlier attention-share explanation is REFUTED. Break-even needs mean_len > ratio and no arm clears it (n1 1.92/2.11, n2 2.44/2.54, n3 2.69/3.20). Smaller n-max lowers the ratio but also lowers mean_len, so it cannot win. MTP only pays when the single-row baseline is slow (q8_0's ratio 2.29 < mean 2.70)",
+  "notes": [
+    "POLICY: cap 150.0 W is above 100 W: burst of 3 min or less only, or approved: None"
+  ],
+  "power_cap_w_at_start": [
+    150.0,
+    150.0
+  ],
+  "pid": 182468,
+  "telemetry_summary": {
+    "samples": 93,
+    "t_s": {
+      "min": 5.0,
+      "median": 237.6,
+      "max": 470.0
+    },
+    "amd0_sclk_mhz": {
+      "min": 922.0,
+      "median": 1463.0,
+      "max": 1724.0
+    },
+    "amd0_mclk_mhz": {
+      "min": 1000.0,
+      "median": 1000.0,
+      "max": 1000.0
+    },
+    "amd0_power_w": {
+      "min": 24.0,
+      "median": 33.0,
+      "max": 182.0
+    },
+    "amd0_cap_w": {
+      "min": 150.0,
+      "median": 150.0,
+      "max": 150.0
+    },
+    "amd0_edge_c": {
+      "min": 32.0,
+      "median": 45.0,
+      "max": 51.0
+    },
+    "amd0_junction_c": {
+      "min": 34.0,
+      "median": 50.0,
+      "max": 72.0
+    },
+    "amd0_mem_c": {
+      "min": 36.0,
+      "median": 49.0,
+      "max": 54.0
+    },
+    "amd0_busy_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd0_vram_used_mib": {
+      "min": 20.22,
+      "median": 22290.46,
+      "max": 22449.21
+    },
+    "amd0_gfx_act_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 100.0
+    },
+    "amd0_umc_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 27.0
+    },
+    "amd1_sclk_mhz": {
+      "min": 923.0,
+      "median": 1495.0,
+      "max": 1723.0
+    },
+    "amd1_mclk_mhz": {
+      "min": 1000.0,
+      "median": 1000.0,
+      "max": 1000.0
+    },
+    "amd1_power_w": {
+      "min": 19.0,
+      "median": 134.0,
+      "max": 190.0
+    },
+    "amd1_cap_w": {
+      "min": 150.0,
+      "median": 150.0,
+      "max": 150.0
+    },
+    "amd1_edge_c": {
+      "min": 33.0,
+      "median": 49.0,
+      "max": 54.0
+    },
+    "amd1_junction_c": {
+      "min": 36.0,
+      "median": 63.0,
+      "max": 72.0
+    },
+    "amd1_mem_c": {
+      "min": 35.0,
+      "median": 50.0,
+      "max": 55.0
+    },
+    "amd1_busy_pct": {
+      "min": 0.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd1_vram_used_mib": {
+      "min": 20.18,
+      "median": 23079.66,
+      "max": 23276.22
+    },
+    "amd1_gfx_act_pct": {
+      "min": 0.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd1_umc_pct": {
+      "min": 0.0,
+      "median": 1.0,
+      "max": 42.0
+    },
+    "fan_it8686.fan1_rpm": {
+      "min": 420.0,
+      "median": 460.0,
+      "max": 707.0
+    },
+    "fan_it8686.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan4_rpm": {
+      "min": 1470.0,
+      "median": 1859.0,
+      "max": 2303.0
+    },
+    "fan_it8686.fan5_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan1_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "cpu_mhz_avg": {
+      "min": 3464.0,
+      "median": 3574.0,
+      "max": 3630.0
+    },
+    "cpu_mhz_max": {
+      "min": 3692.51,
+      "median": 3733.14,
+      "max": 4066.79
+    },
+    "cpu_busy_pct": {
+      "min": 6.3,
+      "median": 10.5,
+      "max": 13.2
+    },
+    "cpu_tdie_c": {
+      "min": 38.5,
+      "median": 42.25,
+      "max": 56.0
+    },
+    "ram_used_gib": {
+      "min": 5.97,
+      "median": 10.89,
+      "max": 11.78
+    },
+    "swap_used_gib": {
+      "min": 9.06,
+      "median": 9.08,
+      "max": 9.16
+    },
+    "nvme0n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.5,
+      "max": 81.9
+    },
+    "nvme0n1_write_mbs": {
+      "min": 0.1,
+      "median": 0.3,
+      "max": 7.2
+    },
+    "nvme1n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme1n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme2n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 1791.2
+    },
+    "nvme2n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 136.4
+    },
+    "sdc_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 106.9
+    },
+    "sdd_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdf_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdf_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nv_sm_mhz": {
+      "min": 285.0,
+      "median": 465.0,
+      "max": 1770.0
+    },
+    "nv_mem_mhz": {
+      "min": 405.0,
+      "median": 810.0,
+      "max": 7001.0
+    },
+    "nv_power_w": {
+      "min": 30.31,
+      "median": 31.64,
+      "max": 51.61
+    },
+    "nv_temp_c": {
+      "min": 30.0,
+      "median": 30.0,
+      "max": 32.0
+    },
+    "nv_util_pct": {
+      "min": 4.0,
+      "median": 25.0,
+      "max": 60.0
+    },
+    "nv_mem_used_mib": {
+      "min": 2139.0,
+      "median": 2166.0,
+      "max": 2226.0
+    }
+  }
+}

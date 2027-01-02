@@ -1,0 +1,10 @@
+M 2 pos 13 rank 2: 39 comparisons, 0 failed
+M 2 pos 0 rank 0: 39 comparisons, 0 failed
+M 3 pos 2 rank 1: 43 comparisons, 0 failed
+M 3 pos 7 rank 0: 43 comparisons, 0 failed
+M 4 pos 0 rank 1: 47 comparisons, 0 failed
+M 4 pos 1 rank 2: 47 comparisons, 0 failed
+M 4 pos 21 rank 0: 47 comparisons, 0 failed
+M 4 pos 32764 rank 2: 47 comparisons, 0 failed
+draft head: best row found 2 of 4, second 0 (random rows)
+draft head: 12 comparisons, 0 failed

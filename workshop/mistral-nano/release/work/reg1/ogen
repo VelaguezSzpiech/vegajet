@@ -1,0 +1,23 @@
+from pathlib import Path
+s=Path('wide.cpp').read_text()
+s=s[:s.index('   auto scratch')] + '''   for(unsigned m:{10,14,16,20})for(unsigned opt=0;opt<4;opt++){
+      a.m=m;
+      const unsigned variant=(m==10?0:m==14?4:m==16?8:12)+opt;
+      auto name="oa/v0"+std::string(variant<10?"0":"")+std::to_string(variant)+".hsaco";
+      if(!std::ifstream(name))continue;
+      auto direct=q.load(name,"opening",modules);
+      auto run=[&](int id){
+        bool first=true;
+        if(!id)for(unsigned j=0;j<m;){
+          auto b=lane_tile(a,j);q.dispatch(base[b.m],b,first,b.gate_wgs+b.router_wgs+grid);j+=b.m;first=false;
+        }
+        if(id){
+          auto b=a;b.gate_wgs=b.gdp.nh*((m+3)/4);b.router_wgs*=(m+7)/8;
+          unsigned end=b.gate_wgs+b.router_wgs;
+          for(unsigned j=0;j<b.nseg;j++)b.seg[j].wg_end=(end+=b.seg[j].rows/4);
+          q.dispatch(direct,b,true,end);
+        }
+      };
+''' + s[s.index('      std::vector<char>ref;'):]
+s=s.replace('%.3f %.3f\\n",argv[f],m,','%.3f %.3f %u\\n",argv[f],m,').replace('times[1].size()/2]);','times[1].size()/2],variant);')
+Path('open.cpp').write_text(s)

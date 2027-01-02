@@ -1,0 +1,19 @@
+{
+ "id": "hy41_split_r",
+ "changes": [
+  {
+   "op": "router",
+   "before_us": 29.6,
+   "after_us": 26.65,
+   "before": {
+    "label": "MEASURED",
+    "source": "core/work/cards/trace1.log ffn_in, 41 layers: 1212 to 1248 us per card and step"
+   },
+   "after": {
+    "label": "DERIVED",
+    "source": "irongate/judge.py less_work: 121 us per step to book, at most 682"
+   }
+  }
+ ],
+ "refuted_if": "under 100 us saved per step on the real model, or any bit of the router logits, u, the shared product, the 16 experts or their weights differs"
+}
