@@ -4,11 +4,13 @@ For cloud agents and contributors. Everything here runs on an x86-64 Linux CPU.
 
 ## Setup
 ```bash
-sudo apt-get install -y cmake ninja-build g++ llvm python3 python3-numpy zstd
+sudo apt-get install -y cmake ninja-build g++ llvm python3 python3-numpy python3-msgpack zstd
 python3 tools/irongate/selftest.py            # simulator against times measured on real cards
 for t in tools/iron_rule/tests/test_*.py; do PYTHONPATH=tools/iron_rule python3 "$t"; done
 cmake -S . -B build-cpu -G Ninja -DVEGAJET_CPU_ONLY=ON && cmake --build build-cpu -j && ctest --test-dir build-cpu -j4 --output-on-failure
 ```
+IronGate needs an AMDGPU-enabled `llvm-objdump` for instruction checks and MessagePack for kernel argument metadata. On Ubuntu 24.04, `llvm` supplies the disassembler. Use `IRONGATE_OBJDUMP` to select an installed AMDGPU-enabled disassembler when the default lookup is unsuitable. The bundled self-test does not require ROCm. Do not count passing timing rows as a passing self-test; look for `ALL PASS`. The full host build also needs CMake 3.21+ for presets, a C++23/`_Float16` compiler (GCC 13+ or Clang 15+), and Python with NumPy.
+
 To compile kernels you also need a HIP compiler with the gfx906 target. No GPU is needed:
 ```bash
 sudo apt-get install -y hipcc libamdhip64-dev     # Ubuntu 24.04; the project's own kernels are built with ROCm 6.3 or later

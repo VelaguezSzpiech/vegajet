@@ -78,12 +78,33 @@ Source: https://github.com/openai/gpt-2.
 - Recorded reference token ids (`models/ornith/ornith_golden.hpp`) are outputs recorded from llama.cpp greedy runs on
   the reference GGUF; they are measurement data, not third-party code.
 
+## Imported AMD agent skills (MIT License)
+
+Copyright (c) 2026 Advanced Micro Devices, Inc. (Moat)
+Copyright (C) Advanced Micro Devices, Inc. (ROCm Compute Profiler)
+
+Each import is identified by its local `.federated.json` manifest, including the
+upstream repository, exact commit, original skill path, and content hash:
+
+- `.agents/skills/amd-mi50-hip-kernels/references/moat/`: [AMD-Ecosystem/moat, commit 337a3c413ae79560b67e352dfdd4054b4b52e405](https://github.com/AMD-Ecosystem/moat/blob/337a3c413ae79560b67e352dfdd4054b4b52e405/LICENSE),
+  CUDA-to-ROCm skill references, assets, and evaluations.
+- `.agents/skills/amd-rocprof-compute/references/roofline/`: [ROCm/rocm-systems, commit 19556598e68c24caf4f071f6fe68fc86a260dbf4](https://github.com/ROCm/rocm-systems/blob/19556598e68c24caf4f071f6fe68fc86a260dbf4/projects/rocprofiler-compute/LICENSE.md),
+  the profiler roofline skill, references, and samples.
+- `.agents/skills/amd-rocprof-compute/references/kernel-bottleneck/`: [ROCm/rocm-systems, commit 295a25d5b8660e2016273d8fc0e6af6fb59b7338](https://github.com/ROCm/rocm-systems/blob/295a25d5b8660e2016273d8fc0e6af6fb59b7338/projects/rocprofiler-compute/LICENSE.md),
+  the profiler kernel bottleneck skill, references, and samples.
+
+The MIT license text below is shared by these imports. The pinned upstream
+license files confirm the applicable copyright statements; keep existing
+sample-file notices and SPDX headers intact.
+
 ## License texts
 
 ### MIT License
 
 Copyright (c) 2023-2026 The ggml authors
 Copyright (c) 2026 Z Lab
+Copyright (c) 2026 Advanced Micro Devices, Inc.
+Copyright (C) Advanced Micro Devices, Inc.
 
 Each copyright line above applies to the material of that holder listed in this file.
 
@@ -141,7 +162,7 @@ OR OTHER DEALINGS IN THE SOFTWARE.
 This audit found no third-party reciprocal copyleft-licensed code in the repository. First-party sources are licensed
 under `AGPL-3.0-only`, and `core/ggml_iq_tables.hpp` carries an `MIT` SPDX header; build files, docs, CI
 configuration and any remaining first-party sources without an explicit header are covered by the repository
-`LICENSE` and this notice. The Python tooling imports only the standard library, and a token-level overlap scan
+`LICENSE` and this notice. The core C++ runtime does not require Python packages. The full CPU test suite and several offline Python tools require NumPy; selected research/reference tools also require PyTorch and other optional dependencies. A separate token-level overlap scan
 against the ggml/llama.cpp sources matched only the material described above. Build and test container images
 (the `rocm/dev-ubuntu-24.04` and `ubuntu:24.04` bases in `Dockerfile`) are pulled at build time and are not
 redistributed here.
