@@ -1,0 +1,32 @@
+{
+  "repo": "$HOME/.hermes/profiles/vegajet/plugins/mistral-vibe",
+  "seconds": 180,
+  "attempts": 1,
+  "tasks": [
+    {
+      "id": "proof",
+      "goal": "Create PROOF.txt containing exactly the single word verified followed by a newline.",
+      "model": "haiku",
+      "files": [
+        "PROOF.txt"
+      ],
+      "verify": [
+        "/usr/bin/python3",
+        "-I",
+        "-c",
+        "from pathlib import Path;assert Path(\"PROOF.txt\").read_text()==\"verified\\n\""
+      ],
+      "review": "sonnet"
+    },
+    {
+      "id": "independent",
+      "goal": "Validate checkout isolation",
+      "verify": [
+        "/usr/bin/python3",
+        "-I",
+        "-c",
+        "import subprocess; assert not subprocess.check_output([\"git\",\"remote\"])"
+      ]
+    }
+  ]
+}

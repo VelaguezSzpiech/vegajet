@@ -19,11 +19,14 @@ FAKE = r'''
 import json, os, signal, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-model, port = sys.argv[1:]
+model, port, *flags = sys.argv[1:]
 class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200 if self.path == ('/health' if model == 'hy41' else '/v1/models') else 404)
         self.end_headers()
+        if model == 'hy41':
+            self.wfile.write(json.dumps(dict(status='ok', model=model, context=int(flags[flags.index('--ctx') + 1]),
+                                             active_slots=int(flags[flags.index('--chats') + 1]))).encode())
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.send_response(200)

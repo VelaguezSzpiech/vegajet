@@ -4,9 +4,9 @@
 // No group waits for another one: each leaves its 64 block sums in card memory and counts; the group that counts to 32 reads them all and adds.
 // Compile with -ffp-contract=off. VJ_HY_FMT 23 IQ4_XS, 21 IQ3_S, 18 IQ3_XXS.
 // VJ_X64_GU=1: expert gate/up in the same form, bit for bit vj_hy41_exp_row1.hip without VJ_HY_DOWN; also 22 IQ2_S and 16 IQ2_XXS.
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #include "core/ggml_iq_tables.hpp"
-#include "ops/kernels/vj_hy41_down_x64_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_down_x64_abi.hpp"
 #ifndef VJ_X64_WAVES
 #define VJ_X64_WAVES 2                                     // 1: one wave does all 256 columns of its group, no barrier at all
 #endif

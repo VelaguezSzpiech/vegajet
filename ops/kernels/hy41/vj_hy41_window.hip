@@ -2,7 +2,7 @@
 // Hy4.1 Flash window attention of one card in one launch: q norm, q_b, k_b and rope, scores, values, v_b and output gate.
 // Lanes are rows while scoring and dimensions while summing values, the other factor sits in scalar registers,
 // so every multiply-add is one v_fma_mix_f32 on the FP16 cache and no loop ends in a horizontal sum.
-#include "ops/kernels/vj_hy41_attn_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_attn_common.hiph"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::attn;
 namespace {

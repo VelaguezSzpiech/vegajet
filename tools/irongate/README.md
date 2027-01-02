@@ -1,6 +1,6 @@
 # IronGate simulator: MI50 kernel times on any x86 Linux CPU
 
-Executes compiled gfx906 kernels (`.hsaco`) instruction by instruction on the CPU and forecasts their time on an AMD MI50. Needs Python 3, numpy and g++. No GPU, no ROCm.
+Executes compiled gfx906 kernels (`.hsaco`) instruction by instruction on the CPU and forecasts their time on an AMD MI50. Needs Python 3, numpy, g++ and any LLVM with the AMDGPU target (`llvm` on Ubuntu). No GPU, no ROCm.
 
 ```bash
 python3 tools/irongate/selftest.py                 # about a minute: does this copy work here, and how exact is it?

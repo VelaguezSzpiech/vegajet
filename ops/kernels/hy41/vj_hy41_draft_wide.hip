@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Launch mm_plan(a) * (64/R) groups of 256. Same 64x8 tiles as the loader.
-#include "ops/kernels/vj_hy41_draft_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_draft_common.hiph"
 #include "core/hy41_draft.hpp"
 using namespace vegajet::hy41;
 using namespace vegajet::hy41::draft;

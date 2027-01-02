@@ -17,7 +17,7 @@
 #define VJ_HY_ARGS vegajet::hy41::FfnInKA
 #define VJ_HY_TAIL(args, segment, thread, lds) if ((segment) + 1u == (args).nseg) router_tail(args, thread, lds)
 #endif
-#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/hy41/vj_hy41_simd.hiph"
 #ifdef HY41_EMU
 #include "tests/hy41_emu_amd.hpp"
 #endif
@@ -25,7 +25,7 @@
 #ifdef VJ_SPLIT_LOG
 #include "core/hy41_split_abi.hpp"
 #endif
-#include "ops/kernels/vj_hy41_choice.hiph"
+#include "ops/kernels/hy41/vj_hy41_choice.hiph"
 
 namespace {
 using namespace vegajet::hy41;
@@ -79,4 +79,4 @@ __device__ __forceinline__ void log_tail(const FfnInLogKA& k, uint32_t segment, 
 }
 #endif
 }  // namespace
-#include "ops/kernels/vj_hy41_q8_row1.hip"
+#include "ops/kernels/hy41/vj_hy41_q8_row1.hip"

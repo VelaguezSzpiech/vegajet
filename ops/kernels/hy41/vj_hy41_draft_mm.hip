@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DFly2.1: y[m][r] = sum_c W[r][c] x[m][c], W in BF16, x and y FP32, M <= 8 rows, several matrices with one x.
 // Launch: {mm_plan() groups} x 256. Addressing: core/hy41_draft.hpp (the CPU test walks the same functions).
-#include "ops/kernels/vj_hy41_draft_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_draft_common.hiph"
 #include "core/hy41_draft.hpp"
 
 using namespace vegajet::hy41;

@@ -1,0 +1,263 @@
+--- a/test_native_batch.cpp
++++ b/test_native_batch.cpp
+@@ -231,14 +231,21 @@
+     struct Replay {
+         std::array<uint32_t, 4> pos{};
+         std::array<std::vector<RowLaunch>, kCards> rank;
++        std::map<std::tuple<uint32_t,uint32_t,uint32_t>,Launch> premerge;
+     };
+     std::map<std::tuple<size_t,bool,uint32_t>, Replay> replay;
+     uint64_t copied_bytes = 0, skipped_bytes = 0;
++    uint64_t rejects_copy = 0, rejects_route = 0, rejects_ordinary = 0;
+     for (uint32_t c = 0; c < kCards; ++c) {
+         auto& w = plan.weights[c];
+         uint64_t clear = 0;
+-        stripes.register_rank(c,[&](uint64_t va, uint64_t n) { plan.guard.add(c,va,n); },
+-                              [&](uint64_t va, uint64_t n) { plan.guard.span(c,va,n); clear += n; });
++        stripes.register_rank(c,[&](uint64_t va, uint64_t n) { plan.guard.add(c,va,n);
++            plan.guard.protect_packed(c,va,n);
++            rejects([&] { plan.guard.span(c,va,4); }); ++rejects_ordinary;
++            const CopyKA bad{va,0,1};
++            rejects([&] { plan.guard.dispatch(c,"vj_hy41_copy",1,1,256,&bad,sizeof bad); });
++            ++rejects_ordinary; },
++                              [&](uint64_t va, uint64_t n) { assert(va); clear += n; });
+         assert(clear == Store::peer_bytes);
+         const auto one = [&](uint64_t n) { return plan.get(c, n); };
+         const auto allocate = [&](const char*, uint64_t bytes) { return one(bytes); };
+@@ -294,27 +301,67 @@
+             b[m].best = base_result + c * 64u + m * 256u;
+             f[m] = rows.row(f0, m);
+             slots::separate_inbox(f[m], m);
++            const auto start = plan.next[c];
++            if (m) stripes.bind(c,m,b[m],f[m],allocate);
++            const auto x=rows.row(x0,m);
++            stripes.remember(c,m,b[m],f[m],x.inputs,x.tmp,x.done,x.qd,x.part);
++            rejects([&]{ stripes.remember(c,m,b[m],f[m],x.inputs,x.tmp,x.done,x.qd,x.part); });
+             if (!m) continue;
+-            const auto start = plan.next[c];
+-            stripes.bind(c,m,b[m],f[m],allocate);
+             assert(plan.next[c] - start == Store::local_bytes()/3);
+             uint64_t copied = 0, expect = 0;
+             assert(batch.layout.walk(batch.result(m).first, c, [&](slots::NativeSpan s) {
+                 expect += s.bytes;
+                 return true;
+             }));
+-            batch.snapshot(m, c, b[0], f[0], b[m], f[m], [&](CopyKA op) {
+-                if (!stripes.copy_on_rank(c,m,op)) {
+-                    skipped_bytes += op.words * 4;
+-                    expect -= op.words * 4;
+-                    return;
+-                }
++            std::vector<CopyKA> transfers;
++            batch.snapshot(m,c,b[0],f[0],b[m],f[m],[&](CopyKA op) { transfers.push_back(op); });
++            const auto verify=[&] { return stripes.checked_copies(c,m,batch.result(m).first,transfers); };
++            const auto bound=verify();
++            for (const auto& entry:bound) {
++                const auto op=entry.ka;
+                 assert(op.dst >= start && op.src < start && op.src + op.words * 4 <= start);
+                 assert(op.words > 0 && op.words <= (1u << 20));
+-                plan.guard.dispatch(c, "vj_hy41_copy", (op.words + 255) / 256, 1, 256, &op, sizeof op);
++                const auto gx=uint32_t((op.words+255)/256);
++                if (entry.packed) plan.guard.packed_copy(c,gx,op);
++                else plan.guard.dispatch(c,"vj_hy41_copy",gx,1,256,&op,sizeof op);
+                 copied += op.words * 4;
+                 ++total_copies;
+-            });
++            }
++            const auto skipped=uint64_t(kSparseLayers-kSparseLayers/kCards) *
++                               far::packed_bytes(batch.result(m).first,fmt);
++            assert(expect>=skipped);
++            skipped_bytes+=skipped;
++            expect-=skipped;
++            const auto valid=transfers;
++            auto fail=[&] { rejects([&]{(void)verify();}); ++rejects_copy; transfers=valid; };
++            transfers.pop_back(); fail();
++            transfers.push_back(valid.front()); fail();
++            std::swap(transfers.front(),transfers.back()); fail();
++            for (size_t j:{size_t(0),size_t(1),valid.size()/2,valid.size()-1}) {
++                transfers[j].src+=4; fail();
++                transfers[j].dst+=4; fail();
++                --transfers[j].words; fail();
++                transfers[j].src=valid[(j+1)%valid.size()].src; fail();
++                transfers[j].dst=valid[(j+1)%valid.size()].dst; fail();
++                std::swap(transfers[j].dst,transfers[j].src); fail();
++                transfers[j].dst=stripes.home((m%3)+1,0); fail();
++            }
++            // Same owner, different layer. Both spans and the copy grid
++            // remain legal. A membership-only test would pass.
++            std::vector<size_t> first;
++            for (uint32_t l=0;l<kLayers;++l) if (is_sparse(l) && Store::owner(m,l)==c) {
++                const auto it=std::find_if(valid.begin(),valid.end(),[&](auto q){
++                    return q.dst==stripes.home(m,l);
++                });
++                assert(it!=valid.end());
++                first.push_back(size_t(it-valid.begin()));
++            }
++            assert(first.size()==4);
++            transfers[first[0]].dst=valid[first[1]].dst; fail();
++            transfers[first[0]].src=valid[first[1]].src; fail();
++            std::swap(transfers[first[2]],transfers[first[3]]); fail();
++            rejects([&] { (void)stripes.checked_copies((c+1)%3,m,batch.result(m).first,transfers); });
++            ++rejects_copy;
+             copied_bytes += copied; assert(copied == expect);
+             rejects([&] { batch.snapshot(m, c, b[0], f[0], b[0], f[0], [](CopyKA) { std::abort(); }); });
+         }
+@@ -515,6 +562,13 @@
+                                 x.pos[m] = pos[m] + reuse;
+                             }
+                             x.rank[c] = out;
++                            for (uint32_t j=0;j<4;++j)
++                                for (uint32_t si=0;si<l[j].size();++si) {
++                                    const auto& a=l[j][si];
++                                    if (far::is_far_kernel(a.kernel) || is_lin_core(a.kernel) ||
++                                        !std::strncmp(a.kernel,"vj_hy41_lin_qk",14))
++                                        assert(x.premerge.emplace(std::make_tuple(c,j,si),a).second);
++                                }
+                         }
+                         ++total_graphs;
+                     }
+@@ -529,11 +583,14 @@
+         for (auto p : r.pos)
+             items.push_back(Case{"x" + std::to_string(items.size()), std::vector<uint32_t>(p+1),1});
+         RawBatch run(4,context,fmt,items);
++        const auto scalar=[&](uint32_t c,uint32_t m,uint32_t site)->const Launch& {
++            return r.premerge.at({c,m,site});
++        };
+         auto original = r.rank;
+         const auto check = [&](uint32_t c, const Launch& x) {
+             plan.guard.dispatch(c,x.kernel,x.gx,x.gy,x.block,x.ka,x.bytes); ++checked;
+         };
+-        auto marks = stripes.route(run,r.rank,check);
++        auto marks = stripes.route(run,r.rank,check,scalar);
+         bool dirty[kLayers]{};
+         unsigned n = 0;
+         for (size_t i = 0; i < marks.size(); ++i) {
+@@ -564,20 +621,117 @@
+         assert(n == kSparseLayers);
+         fences += n;
+         auto corrupt = original;
+-        auto& v = corrupt[2];
+-        auto i = std::find_if(v.begin(),v.end(),[](auto& q){return q.row == 2 &&
+-                                !std::strcmp(q.x.kernel,"vj_hy41_far_gather");});
+-        assert(i != v.end());
+-        auto a = args<far::GatherKA>(i->x);
+-        a.packed = stripes.home(1,i->x.layer);
+-        std::memcpy(i->x.ka,&a,sizeof a);
+-        rejects([&]{(void)stripes.route(run,corrupt,[](auto...){ });});
++        // Change the same field on all ranks to avoid relying on rank
++        // disagreement. Includes every regression from the second audit.
++        for (int mode=0;mode<7;++mode) {
++            for (auto& v:corrupt) {
++                const auto where=[&](const char* name,int row,int layer) {
++                    const auto i=std::find_if(v.begin(),v.end(),[&](const auto& e){
++                        return e.row==row && e.x.layer==layer && !std::strcmp(e.x.kernel,name);
++                    });
++                    assert(i!=v.end());
++                    return i;
++                };
++                if (mode<2) {
++                    auto& x=where("vj_hy41_lin_qk",2,0)->x;
++                    auto a=args<LinQkKA>(x),b=args<LinQkKA>(where("vj_hy41_lin_qk",1,0)->x);
++                    if (mode) { assert(a.rope!=b.rope); a.rope=b.rope; }
++                    else { assert(a.kv!=b.kv); a.kv=b.kv; }
++                    std::memcpy(x.ka,&a,sizeof a);
++                } else if (mode==2) {
++                    auto& x=where("vj_hy41_far_merge",2,0)->x;
++                    auto a=args<attn::IndexMergeKA>(x);
++                    a.tag=a.tag==1 ? 2 : 1;
++                    std::memcpy(x.ka,&a,sizeof a);
++                } else if (mode==3) {
++                    auto early=where("vj_hy41_far_pack",2,0),later=where("vj_hy41_lin_qk",2,1);
++                    assert(early<later);
++                    std::rotate(early,later,later+1);
++                } else if (mode==4) {
++                    auto& x=where("vj_hy41_stripe_scan",1,0)->x;
++                    auto s=args<attn::IndexScanKA>(x);
++                    s.tag=s.tag==1 ? 2 : 1;
++                    std::memcpy(x.ka,&s,sizeof s);
++                } else if (mode==5) {
++                    std::iter_swap(where("vj_hy41_lin_qk",1,0),where("vj_hy41_lin_qk",3,0));
++                } else {
++                    auto& x=where("vj_hy41_far_merge",1,0)->x;
++                    ++x.gx;
++                }
++            }
++            rejects([&]{(void)stripes.route(run,corrupt,check,scalar);});
++            ++rejects_route;
++            corrupt=original;
++        }
++        // Re-run the exact mutation from audit_stripes1 plus legal local
++        // substitutions. Include row zero, every private row and rank.
++        if (&r==&replay.begin()->second) {
++            for (uint32_t c=0;c<kCards;++c) for (uint32_t m=0;m<4;++m) {
++                auto& v=corrupt[c];
++                const auto find=[&](uint32_t row,const char* name) -> Launch& {
++                    auto i=std::find_if(v.begin(),v.end(),[&](auto& q){
++                        return q.row==row && !std::strcmp(q.x.kernel,name) && q.x.layer==0;
++                    });
++                    assert(i!=v.end());
++                    return i->x;
++                };
++                const auto swap=[&](Launch& x, size_t offset, uint64_t replacement) {
++                    const auto old=x;
++                    assert(offset+8 <= x.bytes);
++                    std::memcpy(x.ka+offset,&replacement,8);
++                    assert(std::memcmp(x.ka,old.ka,x.bytes));
++                    rejects([&] { (void)stripes.route(run,corrupt,check,scalar); });
++                    ++rejects_route;
++                    corrupt=original;
++                };
++                // Restore in place as route can rewrite earlier nonowner packs.
++                for (auto name : {"vj_hy41_far_gather", "vj_hy41_far_pack"}) {
++                    const size_t fields=std::string_view(name)=="vj_hy41_far_gather" ? 4 : 2;
++                    for (size_t j=0;j<fields;++j) {
++                        auto va=stripes.home(m==1 ? 2 : 1,0);
++                        swap(find(m,name),j*8,va);
++                        swap(find(m,name),j*8,va+4);
++                        uint64_t adjacent=0;
++                        std::memcpy(&adjacent,find((m+1)%4,name).ka+j*8,8);
++                        swap(find(m,name),j*8,adjacent);
++                        swap(find(m,name),j*8,UINT64_MAX-7);
++                    }
++                }
++                swap(find(m,"vj_hy41_far_store"),offsetof(far::StoreKA,keys),stripes.home(1,0));
++                swap(find(m,"vj_hy41_far_merge"),offsetof(attn::IndexMergeKA,sel),stripes.home(2,0));
++                swap(find(m,"vj_hy41_stripe_scan"),offsetof(attn::IndexScanKA,list),stripes.home(3,0));
++                const auto foreign=args<far::StoreKA>(find((m+1)%4,"vj_hy41_far_store"));
++                swap(find(m,"vj_hy41_far_store"),offsetof(far::StoreKA,raw),foreign.raw);
++                swap(find(m,"vj_hy41_far_store"),offsetof(far::StoreKA,screen),foreign.screen);
++                swap(find(m,"vj_hy41_far_store"),offsetof(far::StoreKA,keys),foreign.keys);
++                const auto merge=args<attn::IndexMergeKA>(find((m+1)%4,"vj_hy41_far_merge"));
++                swap(find(m,"vj_hy41_far_merge"),offsetof(attn::IndexMergeKA,sel),merge.sel);
++                swap(find(m,"vj_hy41_far_merge"),offsetof(attn::IndexMergeKA,rx),merge.rx[0]);
++                const auto scan=args<attn::IndexScanKA>(find((m+1)%4,"vj_hy41_stripe_scan"));
++                swap(find(m,"vj_hy41_stripe_scan"),offsetof(attn::IndexScanKA,tx),scan.tx[0]);
++                swap(find(m,"vj_hy41_stripe_scan"),offsetof(attn::IndexScanKA,list),scan.list);
++                swap(find(m,"vj_hy41_stripe_scan"),offsetof(attn::IndexScanKA,tmp),scan.tmp);
++                swap(find(m,"vj_hy41_stripe_scan"),offsetof(attn::IndexScanKA,sync),scan.sync);
++            }
++            for (uint32_t c=0;c<kCards;++c) {
++                auto& x=corrupt[c].front().x;
++                const auto va=stripes.home(1,0);
++                assert(x.bytes>=8);
++                std::memcpy(x.ka,&va,8);
++                rejects([&] { (void)stripes.route(run,corrupt,check,scalar); });
++                ++rejects_route;
++                corrupt=original;
++            }
++        }
+         corrupt = original; corrupt[1].pop_back();
+-        rejects([&]{(void)stripes.route(run,corrupt,[](auto...){ });});
++        rejects([&]{(void)stripes.route(run,corrupt,[](auto...){ },scalar);});
+     }
+     assert(remote == 2*writes && fences == kSparseLayers * replay.size() &&
+-           checked == replay.size()*kCards*4*kSparseLayers*2);
+-    std::cout << "PASS M03 actual graphs=" << replay.size() << " pack+gather checks=" << checked
++           checked >= replay.size()*kCards*4*kSparseLayers*2);
++    std::cout << "PASS rejected private endpoint mutations=" << rejects_route
++              << " full-copy mutations=" << rejects_copy
++              << " ordinary access to protected span=" << rejects_ordinary << '\n';
++    std::cout << "PASS M03 actual graphs=" << replay.size() << " guarded far checks (including mutation prefixes)=" << checked
+               << " all-rank fences=" << fences << " peer gathers=" << remote
+               << " owner packs=" << writes << " private local B=" << Store::local_bytes()
+               << " mapped B=" << Store::peer_bytes << " cold DMA B=" << copied_bytes

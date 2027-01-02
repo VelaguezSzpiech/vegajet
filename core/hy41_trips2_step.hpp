@@ -5,7 +5,7 @@
 #pragma once
 #include "core/hy41_lin.hpp"
 #include "core/hy41_split_last.hpp"
-#include "ops/kernels/vj_hy41_q8_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_q8_abi.hpp"
 #include <cstring>
 namespace vegajet::hy41 {
 struct Trips2Name { const char *base, *trips; uint32_t block, bytes; };

@@ -4,7 +4,7 @@
 //   vj_hy41_draft_pick   best token across the three cards' vocabulary shares (one line)
 //   vj_hy41_draft_embed  FP32 row of the target's Q8_0 token_embd for the picked token
 //   vj_hy41_draft_copy   word copy for step inputs
-#include "ops/kernels/vj_hy41_draft_common.hiph"
+#include "ops/kernels/hy41/vj_hy41_draft_common.hiph"
 #include "core/hy41_draft_gpu.hpp"
 
 using namespace vegajet::hy41;

@@ -7,7 +7,7 @@
 #pragma once
 #include "core/hy41_engram2_abi.hpp"
 #include "core/hy41_line.hpp"
-#include "ops/kernels/vj_hy41_rows_abi.hpp"
+#include "ops/kernels/hy41/vj_hy41_rows_abi.hpp"
 namespace vegajet::hy41 {
 constexpr uint32_t kEn3SendGroups = 2u * kSiteRowsMax, kEn3SendWaves = 8u;      // group 2 r + h: waves h * 8 .. h * 8 + 7 of the columns of row r; idle for rows that are not there
 static_assert(kEn3SendWaves * 2u == kCells / 64u);
