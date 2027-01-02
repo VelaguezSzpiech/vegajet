@@ -407,6 +407,7 @@ int main(int argc, char** argv) {
     sys.init();
     m5n::HeatGuard heat;
     Q4Instance eng;
+    eng.trial.conv = true;  // Proven 3x MI50 prefill win (PR #35: -1.70..-1.81% prefill, exact parity)
     eng.saved_bytes = size_t(cache_gb * 1e9);
     eng.init_gguf(sys, heat, kdir, gguf, ple, devs, max_chats, max_seq);
     // The word table is read at every step: from the drive that costs 3 to 7 ms, so it gets memory of its own before the first request.
